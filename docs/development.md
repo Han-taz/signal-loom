@@ -46,6 +46,22 @@ Once `backend/` and `frontend/` workspaces are initialized, add and run:
 3. When adding a new mechanically checkable convention, add its check to `scripts/` in the same PR ([G.2](core-guidelines/general.md#g2)).
 4. Update the owning doc in `docs/subsystems/` or `.agents/notes/implemented/` in the same commit as any structural or contract change.
 
+## Branching, PR, and CI/CD workflow
+
+SignalLoom uses a **GitHub Flow into `develop` -> release promotion into `main`** model:
+
+1. **Daily development (`feature/*` -> `develop`):**
+   - Branch off `develop` using Conventional prefixes (`feat/<topic>`, `fix/<topic>`, `docs/<topic>`, `chore/<topic>`).
+   - Never push directly to `develop`; open a pull request targeting `develop`.
+   - Required CI checks (`verify-harness`, `verify-backend`, `verify-frontend`) must pass before merging.
+2. **Production promotion (`develop` -> `main`):**
+   - Never push directly to `main` and never open feature PRs directly against `main`.
+   - Open a pull request from `develop` to `main`.
+   - GitHub branch protection enforces `require-develop-source` (`.github/workflows/branch-policy.yml`) plus all CI checks (`ci.yml`) before merging.
+3. **CD & Releases (`.github/workflows/cd-release.yml`):**
+   - Every merge into `main` re-runs the deterministic verification gates (`verify-release-candidate`).
+   - Pushing a SemVer tag (`vX.Y.Z`) on `main` or triggering `CD & Release` via `workflow_dispatch` with `release_tag` creates a GitHub Release automatically after all gates pass.
+
 ## Commit and marker conventions
 
 - Use Conventional Commits (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`).
