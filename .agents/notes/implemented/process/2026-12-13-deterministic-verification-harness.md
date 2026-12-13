@@ -13,7 +13,7 @@ SignalLoom combines the `deepseek-harness` documentation/gate architecture with 
 1. **Five-layer deterministic verification ladder:** Type/schema proofs (L1), static linters and AST invariant gates (L2), behavioral and rejection-path tests (L3), property-based / state-machine / formal verification (L4), and real-artifact / reproducible-number proofs (L5).
 2. **Mechanical AST gate from Day 1 (`scripts/verify_invariants.py`):** Statically rejects direct `.submit_order()` / `.cancel_order()` calls outside `ExecutionEngine` (`B.1`), naive `datetime.now()` / `utcnow()` (`B.2`), `float` financial fields (`G.6`), and bare `# type: ignore` / `# noqa` / `@ts-ignore` / `eslint-disable` suppressions (`G.8`).
 3. **Able-to-fail self-tests (`scripts/test_harness_gates.py`):** Proves every static gate actually fails on deliberate violations and passes on compliant code.
-4. **CI enforcement:** `.github/workflows/docs-gate.yml` runs `verify_docs.py`, `verify_invariants.py`, and `test_harness_gates.py` on every push and pull request.
+4. **CI enforcement:** `.github/workflows/ci.yml` runs `verify_docs.py`, `verify_invariants.py`, and `test_harness_gates.py` on every push and pull request targeting `develop` or `main`.
 
 ## Alternatives considered
 
