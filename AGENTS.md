@@ -54,6 +54,7 @@ Add backend (`uv run pytest`, `uv run ruff check`, `uv run mypy`) and frontend (
 
 ## Workflow and change discipline
 
+- **Branching discipline.** Never push directly to `main` or `develop`. Branch from `develop` (`feat/*`, `fix/*`, `docs/*`, `chore/*`), merge into `develop` via PR, and promote `develop` -> `main` via PR only ([docs/development.md](docs/development.md)).
 - **Record non-trivial decisions.** Before introducing a new architectural boundary, persistence schema, or broker/risk contract, write an Agent Note under [.agents/notes/](.agents/notes/README.md) with explicit `## Alternatives considered`.
 - **Update docs with code.** Every change that alters a subsystem contract, node schema, broker quirk, or guideline updates its owning doc and passes `python3 scripts/verify_docs.py` in the same commit.
 - **Prove rejection paths.** Every new or modified risk rule, input validator, or trading-mode guard must include a test proving an invalid or unsafe case is rejected ([docs/testing.md](docs/testing.md)).

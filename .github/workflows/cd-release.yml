@@ -1,0 +1,77 @@
+name: CD & Release
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional SemVer tag to create a GitHub Release (e.g. v0.1.0)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cd-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify-release-candidate:
+    name: verify-release-candidate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Re-run deterministic harness gates on main/tag
+        run: |
+          python3 scripts/verify_docs.py
+          python3 scripts/verify_invariants.py
+          python3 scripts/test_harness_gates.py
+      - name: Verify backend suite if present
+        if: hashFiles('backend/pyproject.toml') != ''
+        working-directory: backend
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          export PATH="$HOME/.local/bin:$PATH"
+          uv sync --frozen
+          uv run ruff check .
+          uv run mypy --strict app
+          uv run pytest
+
+  publish-release:
+    name: publish-release
+    needs: verify-release-candidate
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Determine release tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.release_tag }}"
+            if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+              echo "::error::Invalid SemVer tag: $TAG (expected vX.Y.Z)"
+              exit 1
+            fi
+            git tag "$TAG" "${{ github.sha }}"
+            git push origin "$TAG"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "value=${TAG}" >> "$GITHUB_OUTPUT"
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ steps.tag.outputs.value }}" \
+            --generate-notes \
+            --title "SignalLoom ${{ steps.tag.outputs.value }}"
