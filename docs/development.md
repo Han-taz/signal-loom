@@ -19,8 +19,10 @@ Local workflow, environment conventions, and change discipline for SignalLoom.
 Run every applicable check before opening a PR or pushing to `main`:
 
 ```sh
-# Documentation & harness integrity gate (always required)
+# Documentation & static harness gates (always required)
 python3 scripts/verify_docs.py
+python3 scripts/verify_invariants.py
+python3 scripts/test_harness_gates.py
 
 # Whitespace & trailing-newline check
 git diff --check

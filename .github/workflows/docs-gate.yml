@@ -1,4 +1,4 @@
-name: Docs & Harness Gate
+name: Harness & Static Verification Gate
 
 on:
   push:
@@ -6,7 +6,7 @@ on:
   pull_request:
 
 jobs:
-  verify-docs:
+  verify-harness:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -15,5 +15,9 @@ jobs:
           python-version: "3.12"
       - name: Verify documentation & harness rules
         run: python3 scripts/verify_docs.py
+      - name: Verify static AST invariants (B.1, B.2, G.6, G.8)
+        run: python3 scripts/verify_invariants.py
+      - name: Prove static gates fail on deliberate violations
+        run: python3 scripts/test_harness_gates.py
       - name: Check trailing whitespace and newlines
         run: git diff --check HEAD~1 2>/dev/null || true

@@ -14,6 +14,8 @@ Numbered coding conventions for writing SignalLoom code, modeled after the [C++ 
   - [G.5: Make invalid states unrepresentable](general.md#g5)
   - [G.6: Use Decimal for money, prices, quantities, and weights](general.md#g6)
   - [G.7: Do not implement broker-specific or strategy-specific branches inside core infrastructure](general.md#g7)
+  - [G.8: Prove correctness with deterministic static checks and executable tests, never LLM or agent self-attestation](general.md#g8)
+  - [G.9: Test observable behavior and rejection paths, not internal implementation details](general.md#g9)
 - [B: Backend](backend.md)
   - [B.1: Route every order through RiskManager and ExecutionEngine, never directly to a BrokerAdapter](backend.md#b1)
   - [B.2: Use timezone-aware UTC and IANA exchange timestamps, never naive datetimes](backend.md#b2)

@@ -1,13 +1,13 @@
 # Testing Policy
 
-Testing strategy and verification gates for SignalLoom. Because trading bugs cause direct financial loss, tests prioritize **fail-closed risk enforcement**, **broker contract accuracy**, and **deterministic backtest replay**.
+Testing strategy and test layers for SignalLoom. All verification adheres to the zero-LLM-as-judge proof standards in [docs/verification.md](verification.md) and behavioral testing rule [G.9](core-guidelines/general.md#g9).
 
 ## Test layers
 
 | Layer | Scope | External network? | Required in CI |
 |---|---|---|---|
-| **Harness / Doc gate** | `python3 scripts/verify_docs.py` (links, `G.1` format, Agent Notes, budgets, trailing newlines) | No | Yes |
-| **Unit tests** | Domain types, `Decimal` math, `RiskManager` rules, rate limiter, token cache, DAG topological runner, indicator calculations | No | Yes |
+| **Harness & Static AST gates** | `scripts/verify_docs.py`, `scripts/verify_invariants.py`, `scripts/test_harness_gates.py` | No | Yes |
+| **Unit & Property tests** | Domain types, `Decimal` math, `RiskManager` rules, rate limiter, token cache, DAG topological runner, `Hypothesis` stateful/property invariants | No | Yes |
 | **Contract / Replay tests** | Mocked KIS HTTP/WebSocket payloads (`respx`/recorded JSON fixtures) verifying KR/US exchange mapping, `tr_id` selection, error-code retries (`EGW00123`, `EGW00201`), and deterministic backtest outputs | No | Yes |
 | **Paper integration tests** | Real KIS Paper server (`openapivts:29443`) smoke tests: token fetch, quote read, balance read, limit order + cancel | Yes (Paper only) | Opt-in (`KIS_PAPER_APP_KEY` set) |
 | **Frontend tests** | Component tests for Kill Switch, order confirmation dialogs, and `@xyflow/react` graph serialization round-trips | No | Yes |

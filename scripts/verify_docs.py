@@ -21,6 +21,7 @@ WORD_BUDGETS: dict[str, int] = {
     "AGENTS.md": 1200,
     "docs/AGENTS.md": 1000,
     "docs/architecture.md": 1800,
+    "docs/verification.md": 1000,
 }
 
 AGENT_NOTE_CLASSES = {

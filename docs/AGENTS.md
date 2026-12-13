@@ -17,6 +17,7 @@ Each fact has one owning tier; every other document links to that home rather th
 | [cookbook/](cookbook/README.md) | Step-by-step how-to guides with numbered verification steps | Design rationale (-> link the owning Agent Note) |
 | [postmortem/](postmortem/README.md) | Incident write-ups: what broke, root cause, why guardrails missed it, and new gates added | Planned architecture proposals (-> `.agents/notes/proposed/`) |
 | [Agent Notes](../.agents/notes/README.md) | Decision records (`proposed/`, `implemented/`, `rejected/`, `archived/`): problem, decision, alternatives considered, consequences | Current API reference (-> `subsystems/`), incident war stories (-> `postmortem/`) |
+| [verification.md](verification.md) | Deterministic 5-layer verification policy (zero LLM-as-judge, anti-gaming, able-to-fail standards) | Per-layer test commands (-> `testing.md`), coding rules (-> `core-guidelines/`) |
 | [development.md](development.md) / [testing.md](testing.md) / [glossary.md](glossary.md) | Local dev workflow, test strategy, and canonical domain vocabulary | Subsystem schemas (-> `subsystems/`) |
 
 ## Writing rules
@@ -33,6 +34,7 @@ Each fact has one owning tier; every other document links to that home rather th
 - Root `AGENTS.md`: <= 1,200 words
 - `docs/AGENTS.md`: <= 1,000 words
 - `docs/architecture.md`: <= 1,800 words
+- `docs/verification.md`: <= 1,000 words
 
 When a document approaches its ceiling, relocate detail to its owning tier first, condense redundant wording second, and raise the ceiling only when justified.
 

@@ -239,3 +239,75 @@ async def submit(broker: BrokerAdapter, order: ApprovedOrder) -> OrderResult:
 ### Enforcement
 
 Review: flag broker names, TR IDs, or specific strategy names branched on inside `backend/app/engine/` or `backend/app/workflow/runner.py`.
+
+<a id="g8"></a>
+## G.8: Prove correctness with deterministic static checks and executable tests, never LLM or agent self-attestation
+
+### Reason
+
+LLMs and coding agents exhibit sycophancy, miss edge cases on visual inspection, and can hallucinate pass claims. Financial software must never depend on an agent saying "I reviewed it and it looks safe"; only reproducible static analyzers, type checkers, AST gates, and executable tests establish proof.
+
+### Example, bad
+
+```md
+PR Verification:
+- Asked an LLM reviewer to inspect the RiskManager diff; confirmed no issues.
+- File compiles locally.
+```
+
+No deterministic check executed, no rejection case tested, and no reproducible artifact produced.
+
+### Example
+
+```sh
+python3 scripts/verify_docs.py
+python3 scripts/verify_invariants.py
+python3 scripts/test_harness_gates.py
+uv run mypy --strict app && uv run ruff check . && uv run pytest
+```
+
+Every invariant is verified by deterministic, re-runnable tools and tests whose failure blocks merge.
+
+### Note
+
+See [docs/verification.md](../verification.md) for the five-layer deterministic verification ladder, anti-gaming rules, and "able to fail" standard.
+
+### Enforcement
+
+CI and review: reject PRs that rely on LLM review summaries without passing static/test gates, or that weaken assertions or add bare `# type: ignore` / `# noqa` suppressions (`scripts/verify_invariants.py`).
+
+<a id="g9"></a>
+## G.9: Test observable behavior and rejection paths, not internal implementation details
+
+### Reason
+
+Tests pinned to private helper calls or mock call counts break during harmless refactors while still passing when real user-facing behavior breaks. Conversely, tests that only check the happy path leave risk guards and validators unproven.
+
+### Example, bad
+
+```python
+def test_submit_calls_helper(mocker):
+    spy = mocker.spy(engine, "_format_kis_payload")
+    engine.execute(order)
+    spy.assert_called_once()  # proves nothing about actual order safety or broker request
+```
+
+### Example
+
+```python
+async def test_risk_manager_rejects_order_when_kill_switch_active(fake_broker):
+    await risk_store.set_kill_switch(active=True)
+    result = await execution_service.handle_intent(valid_buy_intent)
+    assert result.status == OrderStatus.REJECTED
+    assert fake_broker.submitted_orders == []
+```
+
+Driving the public interface and asserting observable state and external side effects catches behavioral regressions while surviving internal refactors.
+
+### Note
+
+Pair every positive path with a negative rejection test (invalid state, Kill Switch active, limit exceeded, duplicate `idempotency_key`). Verify every new gate or critical test fails when its guard is broken ("able to fail").
+
+### Enforcement
+
+Review: flag tests that assert private method calls, compute expected values using the code under test, or omit rejection tests for new guards and validators.

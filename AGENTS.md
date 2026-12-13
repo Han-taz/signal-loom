@@ -15,12 +15,19 @@ Read [docs/defensive-patterns/README.md](docs/defensive-patterns/README.md) befo
 - **Exact decimal arithmetic.** Represent money, prices, quantities, fees, taxes, and weights with `Decimal` on the backend and string-encoded decimals over JSON; never use binary `float` for financial calculations ([G.6](docs/core-guidelines/general.md#g6)).
 - **Idempotent order submission.** Every execution request carries a deterministic `idempotency_key` persisted before calling the broker so retries and duplicate triggers cannot submit duplicate orders ([broker defensive patterns](docs/defensive-patterns/broker-and-execution.md)).
 
+## Deterministic verification (no LLM-as-judge)
+
+- **Static and test proofs only.** Never rely on LLM or agent self-review, prose assurances, or proxies ("it compiles") to certify correctness. Every claim must be backed by static analysis, type checks, AST gates, and executable tests ([docs/verification.md](docs/verification.md), [G.8](docs/core-guidelines/general.md#g8)).
+- **Encode recurring rules in code.** When a check can be verified mechanically, enforce it in `scripts/` or linter config rather than relying on prose instructions ([G.2](docs/core-guidelines/general.md#g2)).
+- **No gate weakening.** Never silence or weaken tests, risk assertions, or linter/type checks (no bare `# type: ignore` or `# noqa`) to make a run pass; prove every new gate fails on a broken case.
+
 ## Repository layout
 
 ```text
 AGENTS.md          Standing orders for agents (CLAUDE.md symlinks here)
 docs/              Human- and agent-facing technical docs (docs/AGENTS.md)
   architecture.md        Ordered system map and data flow
+  verification.md        Deterministic 5-layer verification policy (zero LLM-as-judge)
   development.md         Local setup, git workflow, TODO/FIXME semantics
   testing.md             Testing policy, replay determinism, risk-rejection proofs
   glossary.md            Canonical domain vocabulary
@@ -30,7 +37,7 @@ docs/              Human- and agent-facing technical docs (docs/AGENTS.md)
   cookbook/              Step-by-step extension guides
   postmortem/            Incident write-ups and motivated guardrails
 .agents/notes/     Active decision records (proposed / implemented / rejected / archived)
-scripts/           Mechanical verification gates (verify_docs.py, ...)
+scripts/           Mechanical verification gates (verify_docs.py, verify_invariants.py, ...)
 backend/           Python 3.12+ FastAPI trading core, workflow engine, broker adapters
 frontend/          Next.js App Router dashboard and React Flow strategy studio
 ```
@@ -38,7 +45,9 @@ frontend/          Next.js App Router dashboard and React Flow strategy studio
 ## Commands
 
 ```sh
-python3 scripts/verify_docs.py   # Mechanical harness gate: links, G.1 format, Agent Notes, budgets
+python3 scripts/verify_docs.py         # Doc harness gate: links, G.1 format, Agent Notes, budgets
+python3 scripts/verify_invariants.py   # Static AST gate: B.1, B.2, G.6, no bare suppressions
+python3 scripts/test_harness_gates.py  # Able-to-fail self-tests proving gates reject violations
 ```
 
 Add backend (`uv run pytest`, `uv run ruff check`, `uv run mypy`) and frontend (`pnpm test`, `pnpm typecheck`, `pnpm lint`) commands here as each workspace is scaffolded; keep [docs/development.md](docs/development.md) as the setup home.

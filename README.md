@@ -40,6 +40,7 @@ SignalLoom is an open-source stock auto-trading platform that unifies **visual n
 
 - [AGENTS.md](./AGENTS.md) — Agent standing orders & trading safety invariants
 - [Architecture Overview](./docs/architecture.md)
+- [Deterministic Verification Policy](./docs/verification.md)
 - [Core Coding Guidelines](./docs/core-guidelines/README.md)
 - [Defensive Patterns (Review Checklist)](./docs/defensive-patterns/README.md)
 - [Documentation Standard](./docs/AGENTS.md)
