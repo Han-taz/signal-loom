@@ -28,6 +28,12 @@ python3 scripts/test_harness_gates.py
 git diff --check
 ```
 
+To run these gates automatically on every commit via [lefthook.yml](../lefthook.yml):
+
+```sh
+lefthook install
+```
+
 Once `backend/` and `frontend/` workspaces are initialized, add and run:
 
 - Backend: `uv run ruff check .`, `uv run mypy app`, `uv run pytest`
