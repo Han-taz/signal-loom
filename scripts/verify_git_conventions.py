@@ -31,7 +31,9 @@ BRANCH_RE = re.compile(
 COMMIT_HEADER_RE = re.compile(
     rf"^({'|'.join(COMMIT_TYPES)})(\([a-z0-9]+(-[a-z0-9]+)*\))?(!)?: ([a-z0-9].*)$"
 )
-MERGE_EXEMPT_RE = re.compile(r"^Merge (pull request #\d+|branch '|remote-tracking branch ')")
+MERGE_EXEMPT_RE = re.compile(
+    r"^Merge (pull request #\d+|branch '|remote-tracking branch '|[0-9a-f]{40} into [0-9a-f]{40}$)"
+)
 
 
 def validate_branch_name(branch: str) -> list[str]:
@@ -151,7 +153,7 @@ def main() -> int:
         checked.append("pr-title")
 
     if args.commit_range:
-        raw_log = git_output(["log", "--format=%s", args.commit_range])
+        raw_log = git_output(["log", "--no-merges", "--format=%s", args.commit_range])
         subjects = [line for line in raw_log.splitlines() if line.strip()]
         for subj in subjects:
             errors.extend(validate_commit_header(subj, label="commit"))
