@@ -9,8 +9,9 @@ Direct pushes to `main` or `develop` bypass automated static checks, AST invaria
 ## Decision
 
 1. **Two protected long-lived branches (`develop` and `main`):**
-   - Daily work follows GitHub Flow into `develop`: create a short-lived branch (`feat/*`, `fix/*`, `docs/*`, `chore/*`) from `develop` and merge back via PR after CI passes.
+   - Daily work follows GitHub Flow into `develop`: create a short-lived branch `<type>/[<issue>-]<short-kebab-slug>` (`feat`, `fix`, `docs`, `refactor`, `test`, `perf`, `ci`, `chore`) from `develop` and squash-merge back via PR after CI passes.
    - `main` accepts PRs **only from `develop`**, mechanically enforced by `.github/workflows/branch-policy.yml` (`require-develop-source`) combined with GitHub branch protection (`enforce_admins: true`, no force pushes, no branch deletion).
+   - Branch names, Conventional Commit messages, and PR titles are mechanically validated by `scripts/verify_git_conventions.py` locally (`lefthook.yml`) and in CI (`.github/workflows/ci.yml`).
 2. **Automated CI/CD workflows:**
    - `.github/workflows/ci.yml` runs `verify-harness`, `verify-backend`, and `verify-frontend` on all PRs and pushes to `develop` and `main`.
    - `.github/workflows/cd-release.yml` re-verifies every `main` merge and automates GitHub Release creation on SemVer tags (`v*.*.*`) or manual `workflow_dispatch`.

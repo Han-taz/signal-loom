@@ -5,6 +5,7 @@ on:
     branches: [main, develop]
   pull_request:
     branches: [main, develop]
+    types: [opened, edited, reopened, synchronize]
 
 permissions:
   contents: read
@@ -30,6 +31,17 @@ jobs:
         run: python3 scripts/verify_invariants.py
       - name: Prove static gates reject violations (able-to-fail)
         run: python3 scripts/test_harness_gates.py
+      - name: Verify branch name, PR title, and commit conventions
+        if: github.event_name == 'pull_request'
+        env:
+          PR_HEAD_REF: ${{ github.head_ref }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BASE_REF: ${{ github.base_ref }}
+        run: |
+          python3 scripts/verify_git_conventions.py \
+            --branch "$PR_HEAD_REF" \
+            --pr-title "$PR_TITLE" \
+            --commit-range "origin/${PR_BASE_REF}..HEAD"
       - name: Check whitespace and trailing newlines
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then

@@ -11,6 +11,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from verify_git_conventions import (
+    extract_first_subject,
+    validate_branch_name,
+    validate_commit_header,
+)
 from verify_invariants import run_checks
 
 
@@ -118,6 +123,68 @@ class TestStaticInvariantGate(unittest.TestCase):
             )
             violations, _, _ = run_checks(root)
             self.assertEqual(violations, [])
+
+
+class TestGitConventionGate(unittest.TestCase):
+    def test_branch_names_accept_valid_and_reject_invalid(self) -> None:
+        valid = [
+            "main",
+            "develop",
+            "feat/kis-oauth-cache",
+            "fix/42-us-exchange-code",
+            "docs/git-conventions",
+            "refactor/risk-rules",
+            "test/kis-fixtures",
+            "perf/token-bucket",
+            "ci/branch-policy",
+            "chore/lefthook-setup",
+        ]
+        for name in valid:
+            self.assertEqual(validate_branch_name(name), [], name)
+
+        invalid = [
+            "feature/kis-oauth",  # wrong prefix (must be feat/)
+            "Feat/kis-oauth",  # uppercase type
+            "feat/KIS_OAuth",  # uppercase and underscore
+            "my-random-branch",  # missing type prefix
+            "release/v1.0.0",  # release is not a working branch type
+            "feat/" + "a" * 60,  # exceeds 60 chars
+            "feat/bad--slug",  # consecutive hyphens
+        ]
+        for name in invalid:
+            self.assertTrue(validate_branch_name(name), f"Expected failure for {name}")
+
+    def test_commit_headers_accept_valid_and_reject_invalid(self) -> None:
+        valid = [
+            "feat(kis): add persistent OAuth token cache",
+            "fix(risk)!: reject orders when kill switch is active",
+            "docs: document branch naming rules",
+            "release: promote develop to main",
+            "revert: revert feat(kis): experimental ws client",
+            "Merge pull request #2 from Han-taz/develop",
+            "Merge branch 'develop' into main",
+        ]
+        for header in valid:
+            self.assertEqual(validate_commit_header(header), [], header)
+
+        invalid = [
+            "added kis adapter",  # missing type
+            "feature(kis): add adapter",  # unknown type
+            "feat(KIS): add adapter",  # uppercase scope
+            "feat(kis): Add adapter",  # uppercase subject start
+            "feat(kis): add adapter.",  # trailing period
+            "feat(kis): " + "x" * 70,  # exceeds 72 chars
+        ]
+        for header in invalid:
+            self.assertTrue(
+                validate_commit_header(header), f"Expected failure for {header}"
+            )
+
+    def test_extract_first_subject_ignores_git_comments(self) -> None:
+        raw = "# Please enter the commit message\n\nfix(api): return 423 on kill switch\n\n# comment\n"
+        self.assertEqual(
+            extract_first_subject(raw), "fix(api): return 423 on kill switch"
+        )
 
 
 if __name__ == "__main__":

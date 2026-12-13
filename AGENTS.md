@@ -45,16 +45,17 @@ frontend/          Next.js App Router dashboard and React Flow strategy studio
 ## Commands
 
 ```sh
-python3 scripts/verify_docs.py         # Doc harness gate: links, G.1 format, Agent Notes, budgets
-python3 scripts/verify_invariants.py   # Static AST gate: B.1, B.2, G.6, no bare suppressions
-python3 scripts/test_harness_gates.py  # Able-to-fail self-tests proving gates reject violations
+python3 scripts/verify_docs.py             # Doc harness gate: links, G.1 format, Agent Notes, budgets
+python3 scripts/verify_invariants.py       # Static AST gate: B.1, B.2, G.6, no bare suppressions
+python3 scripts/verify_git_conventions.py  # Branch name & Conventional Commit message gate
+python3 scripts/test_harness_gates.py      # Able-to-fail self-tests proving gates reject violations
 ```
 
 Add backend (`uv run pytest`, `uv run ruff check`, `uv run mypy`) and frontend (`pnpm test`, `pnpm typecheck`, `pnpm lint`) commands here as each workspace is scaffolded; keep [docs/development.md](docs/development.md) as the setup home.
 
 ## Workflow and change discipline
 
-- **Branching discipline.** Never push directly to `main` or `develop`. Branch from `develop` (`feat/*`, `fix/*`, `docs/*`, `chore/*`), merge into `develop` via PR, and promote `develop` -> `main` via PR only ([docs/development.md](docs/development.md)).
+- **Branching & commit discipline.** Never push directly to `main` or `develop`. Branch from `develop` as `<type>/<short-kebab-slug>` (`feat`, `fix`, `docs`, `refactor`, `test`, `perf`, `ci`, `chore`), squash-merge via PR to `develop`, promote `develop` -> `main` via merge PR, and use Conventional Commits (`<type>[(<scope>)]: <subject>`) enforced by `scripts/verify_git_conventions.py` ([docs/development.md](docs/development.md)).
 - **Record non-trivial decisions.** Before introducing a new architectural boundary, persistence schema, or broker/risk contract, write an Agent Note under [.agents/notes/](.agents/notes/README.md) with explicit `## Alternatives considered`.
 - **Update docs with code.** Every change that alters a subsystem contract, node schema, broker quirk, or guideline updates its owning doc and passes `python3 scripts/verify_docs.py` in the same commit.
 - **Prove rejection paths.** Every new or modified risk rule, input validator, or trading-mode guard must include a test proving an invalid or unsafe case is rejected ([docs/testing.md](docs/testing.md)).
