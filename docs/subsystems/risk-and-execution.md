@@ -1,0 +1,34 @@
+# Subsystem: Risk Manager and Execution Engine
+
+Reference contract for `backend/app/engine/risk.py` and `backend/app/engine/execution.py`. This subsystem is the mandatory safety barrier between strategy output (`OrderIntent`) and broker order submission ([B.1](../core-guidelines/backend.md#b1)).
+
+## Order pipeline
+
+```text
+OrderIntent
+  -> RiskManager.evaluate(intent, account_snapshot, risk_config, kill_switch)
+       -> Rejected(reasons[]) -> Persist Audit -> Notify -> Stop
+       -> ApprovedOrder(idempotency_key)
+            -> ExecutionEngine.execute(approved_order)
+                 -> Persist PENDING_SUBMIT
+                 -> Re-check Kill Switch
+                 -> BrokerAdapter.submit_order(...)
+                 -> Persist SUBMITTED / REJECTED / UNKNOWN_SUBMIT
+                 -> Reconcile Fills -> Notify
+```
+
+## Mandatory risk rules (fail closed)
+
+1. **Kill Switch check:** Reject immediately if global Kill Switch is active.
+2. **Symbol whitelist / blacklist:** Reject symbols outside allowed markets or on the denylist.
+3. **Market-hours guard:** Reject regular-session orders outside exchange hours (using `Asia/Seoul` / `America/New_York` calendars) unless extended-hours execution is explicitly enabled for that strategy.
+4. **Per-order & single-symbol exposure cap:** Reject if order notional exceeds `max_order_notional` or projected post-trade position weight exceeds `max_symbol_weight`.
+5. **Daily loss & MDD circuit breaker:** Reject new opening orders once realized + unrealized daily loss or peak-to-trough drawdown crosses configured thresholds.
+6. **Optional Human-in-the-Loop gate:** When strategy execution policy is `APPROVAL_REQUIRED`, transition to `AWAITING_APPROVAL` and wait for signed operator approval (Web/Telegram) before broker submission.
+
+## Order state machine
+
+`PENDING_SUBMIT` -> `SUBMITTED` -> (`PARTIALLY_FILLED` ->) `FILLED` | `CANCELLED` | `REJECTED` | `UNKNOWN_SUBMIT`.
+
+- `UNKNOWN_SUBMIT` occurs on transport timeout after dispatch and blocks automatic resubmission until broker open-order reconciliation resolves the state.
+- All financial fields (`quantity`, `limit_price`, `filled_qty`, `avg_fill_price`, `fee`, `tax`) use `Decimal` ([G.6](../core-guidelines/general.md#g6)).

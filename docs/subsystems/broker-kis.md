@@ -1,0 +1,40 @@
+# Subsystem: KIS Broker Adapter
+
+Reference contract for `backend/app/brokers/kis/`, implementing `BrokerAdapter` for **Korea Investment & Securities (KIS Developers)** across **KR and US equities** in both `PAPER` and `LIVE` modes.
+
+## Environments and credentials
+
+| Mode | Base URL | Credentials env prefix | Default Rate Limit |
+|---|---|---|---|
+| `TradingMode.PAPER` | `https://openapivts.koreainvestment.com:29443` | `KIS_PAPER_*` | 1.8 TPS (KIS hard cap: 2 TPS) |
+| `TradingMode.LIVE` | `https://openapi.koreainvestment.com:9443` | `KIS_LIVE_*` | 18.0 TPS (KIS hard cap: 20 TPS) |
+
+`TradingMode.LIVE` requires both `TRADING_MODE=live` and `LIVE_TRADING_ENABLED=true`.
+
+## Authentication and token lifecycle
+
+- **REST OAuth Token:** Valid for 24 hours. Persisted in storage keyed by `(broker="kis", mode)` with `expires_at` (UTC). Reused across restarts; refreshed only inside an async/process lock when within 1 hour of expiry or on explicit `EGW00123`.
+- **WebSocket Approval Key:** Issued separately via `/oauth2/Approval` and cached independently per mode.
+- **No secret logging:** Request headers (`authorization`, `appkey`, `appsecret`) are masked before any log or error serialization.
+
+## Exchange code normalization
+
+All domain callers use canonical `Exchange` values ([G.4](../core-guidelines/general.md#g4)). `KISAdapter` translates internally:
+
+| Canonical `Exchange` | KIS Quote API (`EXCD`) | KIS Order / Balance API (`OVRS_EXCG_CD`) |
+|---|---|---|
+| `KRX` | Domestic endpoint (`J`) | Domestic endpoint (`KRX`) |
+| `NXT` | Domestic endpoint (`NX`) | Domestic endpoint (`NXT`) |
+| `NASDAQ` | `NAS` | `NASD` |
+| `NYSE` | `NYS` | `NYSE` |
+| `AMEX` | `AMS` | `AMEX` |
+
+## Mode-specific `tr_id` mapping
+
+Paper and Live use distinct `tr_id` values (for example, US buy/sell orders use `V`-prefixed paper TR IDs on `openapivts:29443` and live TR IDs on `openapi:9443`). `KISAdapter` looks up `tr_id` strictly from a `(mode, market, action)` table; callers never pass raw `tr_id` strings.
+
+## Error handling contract
+
+- `EGW00123` (expired token): force-refresh token once under lock, then retry idempotent read calls.
+- `EGW00201` (rate limit exceeded): bounded exponential backoff retry for read calls; never blindly retry order submission without first querying open orders ([broker defensive patterns](../defensive-patterns/broker-and-execution.md)).
+- Any non-zero KIS `rt_cd` translates into a typed domain exception (`BrokerRejectedError`, `BrokerAuthError`, `BrokerRateLimitError`, `BrokerUnavailableError`).

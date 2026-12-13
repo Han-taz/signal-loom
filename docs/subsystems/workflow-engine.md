@@ -1,0 +1,29 @@
+# Subsystem: Workflow DAG Engine
+
+Reference contract for `backend/app/workflow/`, executing visual and code-defined trading strategies identically across `BACKTEST`, `PAPER`, and `LIVE` modes.
+
+## Graph schema contract
+
+Every persisted strategy is a `WorkflowGraph` JSON object validated by Pydantic v2 (`extra="forbid"` on node configs, [D.2](../core-guidelines/data-exchange.md#d2)):
+
+- `schema_version`: positive integer (initial version `1`).
+- `id`, `name`, `execution_policy` (`AUTO` | `APPROVAL_REQUIRED` | `DRY_RUN`).
+- `nodes[]`: `{ id, type, config, ui_position }` where `type` must exist in `NODE_REGISTRY` ([B.4](../core-guidelines/backend.md#b4)).
+- `edges[]`: `{ id, source, source_handle, target, target_handle }`.
+
+Load-time validation rejects cyclic graphs, missing node types, disconnected required inputs, and unknown config keys.
+
+## Execution semantics
+
+1. `WorkflowRunner` computes a deterministic topological order of `nodes`.
+2. Each node receives an immutable `NodeContext` containing `run_id`, `mode`, `as_of_utc`, resolved upstream outputs, read-only market/portfolio accessors, and a node timeout budget.
+3. Nodes emit typed `NodeOutput(data, signals, intents, telemetry)` and never invoke `BrokerAdapter.submit_order` directly ([B.1](../core-guidelines/backend.md#b1)).
+4. Every node invocation writes a `NodeRunRecord` (inputs hash, outputs, latency, LLM token usage if applicable, errors) to the audit trail.
+5. Collected `OrderIntent` values pass to `RiskManager` -> `ExecutionEngine` after graph evaluation (or at an explicit `risk_gate` / `order_intent` terminal node).
+
+## Supported strategy families
+
+- **Quantitative / Indicator:** `ohlcv_data` -> `indicator` -> `condition_filter` -> `position_sizer` -> `order_intent`.
+- **Multi-Agent AI:** `ohlcv_data` + `news_sentiment` -> `llm_analyst` -> `multi_agent_debate` -> `llm_signal_synthesizer` (emits `AgentSignal` per [P.1](../core-guidelines/prompt.md#p1)) -> deterministic `position_sizer` -> `order_intent`.
+- **DCA / Portfolio Rebalancing:** `schedule_trigger` -> `account_portfolio` -> `rebalance_allocator` -> `order_intent`.
+- **Hybrid & Custom:** Any combination above, optionally extended via sandboxed `python_code` (`CodeNode`).
