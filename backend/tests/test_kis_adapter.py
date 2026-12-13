@@ -1,0 +1,355 @@
+"""HTTP contract tests for KISAdapter using respx recorded fixtures (KR + US, Paper + Live)."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+
+import httpx
+import pytest
+import respx
+
+from app.brokers.kis.adapter import (
+    KIS_LIVE_BASE_URL,
+    KIS_PAPER_BASE_URL,
+    KISAdapter,
+    KISCredentials,
+)
+from app.db.store import StateStore
+from app.domain.errors import (
+    BrokerRateLimitError,
+    BrokerRejectedError,
+    LiveTradingDisabledError,
+)
+from app.domain.models import (
+    ApprovedOrder,
+    Currency,
+    Exchange,
+    LimitOrderSpec,
+    MarketOrderSpec,
+    OrderIntent,
+    OrderSide,
+    OrderStatus,
+    Symbol,
+    TradingMode,
+)
+
+PAPER_CREDS = KISCredentials(
+    app_key="paper-key",
+    app_secret="paper-secret",
+    account_no="50001234",
+)
+LIVE_CREDS = KISCredentials(
+    app_key="live-key",
+    app_secret="live-secret",
+    account_no="60009999",
+)
+
+
+def _approved_order(
+    symbol: Symbol,
+    *,
+    side: OrderSide = OrderSide.BUY,
+    limit_price: Decimal | None = Decimal("200.50"),
+) -> ApprovedOrder:
+    spec = (
+        LimitOrderSpec(limit_price=limit_price)
+        if limit_price is not None
+        else MarketOrderSpec()
+    )
+    intent = OrderIntent(
+        strategy_id="test",
+        run_id="run-1",
+        symbol=symbol,
+        side=side,
+        quantity=Decimal("2"),
+        spec=spec,
+        reference_price=limit_price or Decimal("70000"),
+    )
+    return ApprovedOrder(
+        idempotency_key="0" * 64,
+        intent=intent,
+        approved_at_utc=datetime(2026, 12, 14, 15, 0, tzinfo=UTC),
+    )
+
+
+async def test_live_adapter_rejected_without_explicit_opt_in(tmp_path: Path) -> None:
+    store = StateStore(tmp_path / "kis.db")
+    await store.open()
+    try:
+        with pytest.raises(LiveTradingDisabledError):
+            KISAdapter(
+                mode=TradingMode.LIVE,
+                credentials=LIVE_CREDS,
+                store=store,
+                live_trading_enabled=False,
+            )
+    finally:
+        await store.close()
+
+
+@respx.mock
+async def test_token_persists_across_restarts_and_refreshes_on_egw00123(
+    tmp_path: Path,
+) -> None:
+    store = StateStore(tmp_path / "kis.db")
+    await store.open()
+    try:
+        token_route = respx.post(f"{KIS_PAPER_BASE_URL}/oauth2/tokenP").mock(
+            side_effect=[
+                httpx.Response(200, json={"access_token": "tok-1", "expires_in": 86400}),
+                httpx.Response(200, json={"access_token": "tok-2", "expires_in": 86400}),
+            ]
+        )
+        quote_route = respx.get(
+            f"{KIS_PAPER_BASE_URL}/uapi/domestic-stock/v1/quotations/inquire-price"
+        ).mock(
+            side_effect=[
+                httpx.Response(
+                    200,
+                    json={
+                        "rt_cd": "0",
+                        "output": {"stck_prpr": "71200", "acml_vol": "12345"},
+                    },
+                ),
+                httpx.Response(
+                    200,
+                    json={"rt_cd": "1", "msg_cd": "EGW00123", "msg1": "expired token"},
+                ),
+                httpx.Response(
+                    200,
+                    json={
+                        "rt_cd": "0",
+                        "output": {"stck_prpr": "71500", "acml_vol": "23456"},
+                    },
+                ),
+            ]
+        )
+
+        # First adapter issues tok-1
+        adapter1 = KISAdapter(
+            mode=TradingMode.PAPER, credentials=PAPER_CREDS, store=store, rate_limit_tps=100.0
+        )
+        q1 = await adapter1.get_quote(Symbol(exchange=Exchange.KRX, ticker="005930"))
+        await adapter1.close()
+        assert q1.last_price == Decimal("71200")
+        assert q1.currency == Currency.KRW
+        assert token_route.call_count == 1
+
+        # Second adapter reuses persisted tok-1, then refreshes once on EGW00123 -> tok-2
+        adapter2 = KISAdapter(
+            mode=TradingMode.PAPER, credentials=PAPER_CREDS, store=store, rate_limit_tps=100.0
+        )
+        q2 = await adapter2.get_quote(Symbol(exchange=Exchange.KRX, ticker="005930"))
+        await adapter2.close()
+        assert q2.last_price == Decimal("71500")
+        assert token_route.call_count == 2
+        assert quote_route.call_count == 3
+    finally:
+        await store.close()
+
+
+@respx.mock
+async def test_us_exchange_code_translation_nas_for_quote_and_nasd_for_order(
+    tmp_path: Path,
+) -> None:
+    store = StateStore(tmp_path / "kis.db")
+    await store.open()
+    try:
+        respx.post(f"{KIS_PAPER_BASE_URL}/oauth2/tokenP").mock(
+            return_value=httpx.Response(200, json={"access_token": "tok-us", "expires_in": 86400})
+        )
+        us_quote_route = respx.get(
+            f"{KIS_PAPER_BASE_URL}/uapi/overseas-price/v1/quotations/price"
+        ).mock(
+            return_value=httpx.Response(
+                200, json={"rt_cd": "0", "output": {"last": "212.34", "tvol": "98765"}}
+            )
+        )
+        us_order_route = respx.post(
+            f"{KIS_PAPER_BASE_URL}/uapi/overseas-stock/v1/trading/order"
+        ).mock(
+            return_value=httpx.Response(
+                200, json={"rt_cd": "0", "msg1": "ok", "output": {"ODNO": "US-001"}}
+            )
+        )
+
+        adapter = KISAdapter(
+            mode=TradingMode.PAPER, credentials=PAPER_CREDS, store=store, rate_limit_tps=100.0
+        )
+        try:
+            sym = Symbol(exchange=Exchange.NASDAQ, ticker="AAPL")
+            quote = await adapter.get_quote(sym)
+            assert quote.last_price == Decimal("212.34")
+            assert quote.currency == Currency.USD
+            assert us_quote_route.calls[0].request.url.params["EXCD"] == "NAS"
+
+            ack = await adapter.submit_order(_approved_order(sym, limit_price=Decimal("210.00")))
+            assert ack.broker_order_id == "US-001"
+            assert ack.status == OrderStatus.SUBMITTED
+            req = us_order_route.calls[0].request
+            assert req.headers["tr_id"] == "VTTT1002U"
+            assert b'"OVRS_EXCG_CD":"NASD"' in req.content or b'"OVRS_EXCG_CD": "NASD"' in req.content
+
+            # Market orders on US fail closed
+            with pytest.raises(BrokerRejectedError):
+                await adapter.submit_order(_approved_order(sym, limit_price=None))
+        finally:
+            await adapter.close()
+    finally:
+        await store.close()
+
+
+@respx.mock
+async def test_live_mode_uses_live_url_and_live_tr_id(tmp_path: Path) -> None:
+    store = StateStore(tmp_path / "kis.db")
+    await store.open()
+    try:
+        respx.post(f"{KIS_LIVE_BASE_URL}/oauth2/tokenP").mock(
+            return_value=httpx.Response(200, json={"access_token": "tok-live", "expires_in": 86400})
+        )
+        live_order = respx.post(
+            f"{KIS_LIVE_BASE_URL}/uapi/overseas-stock/v1/trading/order"
+        ).mock(
+            return_value=httpx.Response(
+                200, json={"rt_cd": "0", "msg1": "ok", "output": {"ODNO": "LIVE-99"}}
+            )
+        )
+
+        adapter = KISAdapter(
+            mode=TradingMode.LIVE,
+            credentials=LIVE_CREDS,
+            store=store,
+            live_trading_enabled=True,
+            rate_limit_tps=100.0,
+        )
+        try:
+            ack = await adapter.submit_order(
+                _approved_order(Symbol(exchange=Exchange.NYSE, ticker="KO"))
+            )
+            assert ack.broker_order_id == "LIVE-99"
+            assert live_order.calls[0].request.headers["tr_id"] == "TTTT1002U"
+        finally:
+            await adapter.close()
+    finally:
+        await store.close()
+
+
+@respx.mock
+async def test_rate_limit_retries_reads_but_never_retries_order_submit(
+    tmp_path: Path,
+) -> None:
+    store = StateStore(tmp_path / "kis.db")
+    await store.open()
+    try:
+        respx.post(f"{KIS_PAPER_BASE_URL}/oauth2/tokenP").mock(
+            return_value=httpx.Response(200, json={"access_token": "tok", "expires_in": 86400})
+        )
+        read_route = respx.get(
+            f"{KIS_PAPER_BASE_URL}/uapi/domestic-stock/v1/quotations/inquire-price"
+        ).mock(
+            side_effect=[
+                httpx.Response(200, json={"rt_cd": "1", "msg_cd": "EGW00201", "msg1": "tps"}),
+                httpx.Response(
+                    200, json={"rt_cd": "0", "output": {"stck_prpr": "70000", "acml_vol": "10"}}
+                ),
+            ]
+        )
+        order_route = respx.post(
+            f"{KIS_PAPER_BASE_URL}/uapi/domestic-stock/v1/trading/order-cash"
+        ).mock(
+            return_value=httpx.Response(
+                200, json={"rt_cd": "1", "msg_cd": "EGW00201", "msg1": "tps"}
+            )
+        )
+
+        adapter = KISAdapter(
+            mode=TradingMode.PAPER,
+            credentials=PAPER_CREDS,
+            store=store,
+            rate_limit_tps=100.0,
+            backoff_base_seconds=0.001,
+        )
+        try:
+            q = await adapter.get_quote(Symbol(exchange=Exchange.KRX, ticker="005930"))
+            assert q.last_price == Decimal("70000")
+            assert read_route.call_count == 2
+
+            with pytest.raises(BrokerRateLimitError):
+                await adapter.submit_order(
+                    _approved_order(
+                        Symbol(exchange=Exchange.KRX, ticker="005930"),
+                        limit_price=Decimal("70000"),
+                    )
+                )
+            # Non-idempotent order submit must NEVER blindly retry
+            assert order_route.call_count == 1
+        finally:
+            await adapter.close()
+    finally:
+        await store.close()
+
+
+@respx.mock
+async def test_account_snapshot_combines_kr_and_us_balances_and_positions(
+    tmp_path: Path,
+) -> None:
+    store = StateStore(tmp_path / "kis.db")
+    await store.open()
+    try:
+        respx.post(f"{KIS_PAPER_BASE_URL}/oauth2/tokenP").mock(
+            return_value=httpx.Response(200, json={"access_token": "tok", "expires_in": 86400})
+        )
+        respx.get(f"{KIS_PAPER_BASE_URL}/uapi/domestic-stock/v1/trading/inquire-balance").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "rt_cd": "0",
+                    "output1": [
+                        {
+                            "pdno": "005930",
+                            "hldg_qty": "10",
+                            "pchs_avg_pric": "68000",
+                            "prpr": "70000",
+                        }
+                    ],
+                    "output2": [{"dnca_tot_amt": "3000000", "tot_evlu_amt": "3700000"}],
+                },
+            )
+        )
+        respx.get(f"{KIS_PAPER_BASE_URL}/uapi/overseas-stock/v1/trading/inquire-balance").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "rt_cd": "0",
+                    "output1": [
+                        {
+                            "ovrs_pdno": "AAPL",
+                            "ovrs_excg_cd": "NASD",
+                            "ovrs_cblc_qty": "2",
+                            "pchs_avg_pric": "190.00",
+                            "now_pric2": "210.00",
+                        }
+                    ],
+                    "output2": {"frcr_dncl_amt_2": "1500.00"},
+                },
+            )
+        )
+
+        adapter = KISAdapter(
+            mode=TradingMode.PAPER, credentials=PAPER_CREDS, store=store, rate_limit_tps=100.0
+        )
+        try:
+            snap = await adapter.get_account_snapshot()
+            assert snap.balances[Currency.KRW].cash_available == Decimal("3000000")
+            assert snap.balances[Currency.USD].cash_available == Decimal("1500.00")
+            assert snap.balances[Currency.USD].total_equity == Decimal("1920.00")
+            assert len(snap.positions) == 2
+            aapl = snap.position_for(Symbol(exchange=Exchange.NASDAQ, ticker="AAPL"))
+            assert aapl is not None
+            assert aapl.unrealized_pnl == Decimal("40.00")
+        finally:
+            await adapter.close()
+    finally:
+        await store.close()

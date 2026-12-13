@@ -1,0 +1,326 @@
+"""Canonical domain models for SignalLoom (G.3, G.4, G.5, G.6, B.2)."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from decimal import Decimal
+from enum import StrEnum
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+class Exchange(StrEnum):
+    """Canonical market exchange identifiers (vendor codes never escape adapters)."""
+
+    KRX = "KRX"
+    NXT = "NXT"
+    NASDAQ = "NASDAQ"
+    NYSE = "NYSE"
+    AMEX = "AMEX"
+
+    @property
+    def is_domestic_kr(self) -> bool:
+        return self in {Exchange.KRX, Exchange.NXT}
+
+    @property
+    def is_us(self) -> bool:
+        return self in {Exchange.NASDAQ, Exchange.NYSE, Exchange.AMEX}
+
+    @property
+    def currency(self) -> Currency:
+        return Currency.KRW if self.is_domestic_kr else Currency.USD
+
+
+class Currency(StrEnum):
+    KRW = "KRW"
+    USD = "USD"
+
+
+class TradingMode(StrEnum):
+    BACKTEST = "backtest"
+    PAPER = "paper"
+    LIVE = "live"
+
+
+class OrderSide(StrEnum):
+    BUY = "buy"
+    SELL = "sell"
+
+
+class OrderStatus(StrEnum):
+    PENDING_SUBMIT = "pending_submit"
+    SUBMITTED = "submitted"
+    PARTIALLY_FILLED = "partially_filled"
+    FILLED = "filled"
+    CANCELLED = "cancelled"
+    REJECTED = "rejected"
+    UNKNOWN_SUBMIT = "unknown_submit"
+
+
+def _require_tz_aware(value: datetime) -> datetime:
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("Timestamp must be timezone-aware (UTC recommended).")
+    return value.astimezone(UTC)
+
+
+class Symbol(BaseModel):
+    """Canonical instrument identifier (e.g. KRX:005930, NASDAQ:AAPL)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    exchange: Exchange
+    ticker: str = Field(min_length=1, max_length=16)
+
+    @field_validator("ticker")
+    @classmethod
+    def _normalize_ticker(cls, v: str) -> str:
+        cleaned = v.strip().upper()
+        if not cleaned or not cleaned.replace(".", "").isalnum():
+            raise ValueError(f"Invalid ticker format: {v!r}")
+        return cleaned
+
+    @property
+    def canonical(self) -> str:
+        return f"{self.exchange.value}:{self.ticker}"
+
+    @classmethod
+    def parse(cls, value: str) -> Symbol:
+        if ":" not in value:
+            raise ValueError(f"Expected '<EXCHANGE>:<TICKER>', got {value!r}")
+        exch_raw, ticker_raw = value.split(":", 1)
+        return cls(exchange=Exchange(exch_raw.strip().upper()), ticker=ticker_raw)
+
+
+class MarketOrderSpec(BaseModel):
+    """Market order variant (cannot carry a limit price; G.5)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["market"] = "market"
+
+
+class LimitOrderSpec(BaseModel):
+    """Limit order variant (requires a strictly positive limit price; G.5)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["limit"] = "limit"
+    limit_price: Decimal = Field(gt=Decimal("0"))
+
+
+OrderSpec = Annotated[MarketOrderSpec | LimitOrderSpec, Field(discriminator="kind")]
+
+
+class Quote(BaseModel):
+    """Normalized market quote snapshot."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    symbol: Symbol
+    last_price: Decimal = Field(gt=Decimal("0"))
+    currency: Currency
+    volume: int = Field(ge=0)
+    as_of_utc: datetime
+
+    @field_validator("as_of_utc")
+    @classmethod
+    def _check_tz(cls, v: datetime) -> datetime:
+        return _require_tz_aware(v)
+
+
+class Position(BaseModel):
+    """Held equity position storing raw state and computing derived values (G.3)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    symbol: Symbol
+    quantity: Decimal = Field(ge=Decimal("0"))
+    avg_cost: Decimal = Field(ge=Decimal("0"))
+    last_price: Decimal = Field(ge=Decimal("0"))
+    currency: Currency
+
+    @property
+    def market_value(self) -> Decimal:
+        return self.quantity * self.last_price
+
+    @property
+    def unrealized_pnl(self) -> Decimal:
+        return (self.last_price - self.avg_cost) * self.quantity
+
+
+class Balance(BaseModel):
+    """Account cash and equity snapshot for one currency."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    currency: Currency
+    cash_available: Decimal = Field(ge=Decimal("0"))
+    total_equity: Decimal = Field(ge=Decimal("0"))
+    daily_pnl: Decimal = Decimal("0")
+    peak_equity: Decimal = Field(ge=Decimal("0"))
+    as_of_utc: datetime
+
+    @field_validator("as_of_utc")
+    @classmethod
+    def _check_tz(cls, v: datetime) -> datetime:
+        return _require_tz_aware(v)
+
+    @property
+    def drawdown_pct(self) -> Decimal:
+        if self.peak_equity <= Decimal("0") or self.total_equity >= self.peak_equity:
+            return Decimal("0")
+        return (self.peak_equity - self.total_equity) / self.peak_equity
+
+    @property
+    def daily_loss_pct(self) -> Decimal:
+        if self.total_equity <= Decimal("0") or self.daily_pnl >= Decimal("0"):
+            return Decimal("0")
+        return (-self.daily_pnl) / self.total_equity
+
+
+class AccountSnapshot(BaseModel):
+    """Combined balances and open positions for risk evaluation."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    balances: dict[Currency, Balance]
+    positions: tuple[Position, ...] = ()
+
+    def position_for(self, symbol: Symbol) -> Position | None:
+        for pos in self.positions:
+            if pos.symbol == symbol:
+                return pos
+        return None
+
+
+class OrderIntent(BaseModel):
+    """Strategy-emitted trading intent prior to deterministic RiskManager approval."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    strategy_id: str = Field(min_length=1, max_length=64)
+    run_id: str = Field(min_length=1, max_length=64)
+    symbol: Symbol
+    side: OrderSide
+    quantity: Decimal = Field(gt=Decimal("0"))
+    spec: OrderSpec
+    reference_price: Decimal = Field(gt=Decimal("0"))
+    rationale: str = Field(default="", max_length=1000)
+    created_at_utc: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @field_validator("created_at_utc")
+    @classmethod
+    def _check_tz(cls, v: datetime) -> datetime:
+        return _require_tz_aware(v)
+
+    @property
+    def estimated_price(self) -> Decimal:
+        if isinstance(self.spec, LimitOrderSpec):
+            return self.spec.limit_price
+        return self.reference_price
+
+    @property
+    def estimated_notional(self) -> Decimal:
+        return self.quantity * self.estimated_price
+
+
+class RiskConfig(BaseModel):
+    """Hard deterministic risk limits enforced by RiskManager."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    max_order_notional_krw: Decimal = Field(gt=Decimal("0"))
+    max_order_notional_usd: Decimal = Field(gt=Decimal("0"))
+    max_symbol_weight: Decimal = Field(gt=Decimal("0"), le=Decimal("1"))
+    max_daily_loss_pct: Decimal = Field(gt=Decimal("0"), le=Decimal("1"))
+    max_drawdown_pct: Decimal = Field(gt=Decimal("0"), le=Decimal("1"))
+    enforce_market_hours: bool = True
+    allowed_symbols: frozenset[str] = frozenset()
+    blocked_symbols: frozenset[str] = frozenset()
+
+    def max_notional_for(self, currency: Currency) -> Decimal:
+        return (
+            self.max_order_notional_krw
+            if currency == Currency.KRW
+            else self.max_order_notional_usd
+        )
+
+
+class ApprovedOrder(BaseModel):
+    """Proof that an OrderIntent passed RiskManager and received an idempotency key."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    idempotency_key: str = Field(min_length=16, max_length=128)
+    intent: OrderIntent
+    approved_at_utc: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @field_validator("approved_at_utc")
+    @classmethod
+    def _check_tz(cls, v: datetime) -> datetime:
+        return _require_tz_aware(v)
+
+
+class RiskApproved(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    decision: Literal["approved"] = "approved"
+    approved_order: ApprovedOrder
+
+
+class RiskRejected(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    decision: Literal["rejected"] = "rejected"
+    reasons: tuple[str, ...] = Field(min_length=1)
+
+
+RiskVerdict = Annotated[RiskApproved | RiskRejected, Field(discriminator="decision")]
+
+
+class BrokerOrderAck(BaseModel):
+    """Normalized broker acknowledgement after order submission."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    broker_order_id: str = Field(min_length=1, max_length=64)
+    status: OrderStatus
+    message: str = ""
+    submitted_at_utc: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @field_validator("submitted_at_utc")
+    @classmethod
+    def _check_tz(cls, v: datetime) -> datetime:
+        return _require_tz_aware(v)
+
+
+class OrderRecord(BaseModel):
+    """Persisted order lifecycle record."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    idempotency_key: str
+    strategy_id: str
+    run_id: str
+    symbol: Symbol
+    side: OrderSide
+    quantity: Decimal
+    order_kind: Literal["market", "limit"]
+    limit_price: Decimal | None = None
+    status: OrderStatus
+    broker_order_id: str | None = None
+    rejection_reason: str | None = None
+    rationale: str = ""
+    created_at_utc: datetime
+    updated_at_utc: datetime
+
+
+class KillSwitchState(BaseModel):
+    """Persisted global emergency Kill Switch state."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    active: bool
+    reason: str = ""
+    updated_at_utc: datetime
