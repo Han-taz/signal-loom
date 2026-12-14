@@ -1,0 +1,160 @@
+/* SignalLoom Design System Tokens (Single Source of Truth)
+ *
+ * Themes:
+ *   [data-theme="dark"]  (default — institutional dark trading desk)
+ *   [data-theme="light"] (high-contrast daylight workspace)
+ *
+ * Market palettes:
+ *   [data-market-palette="kr"]     (default — KR convention: up=red, down=blue)
+ *   [data-market-palette="global"] (global convention: up=green, down=red)
+ */
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Surfaces & Ink */
+  --sl-canvas: #090d16;
+  --sl-surface: #111827;
+  --sl-surface-elevated: #172033;
+  --sl-surface-muted: #1e293b;
+  --sl-foreground: #f1f5f9;
+  --sl-muted-foreground: #94a3b8;
+  --sl-border: #1e293b;
+  --sl-border-strong: #334155;
+  --sl-ring: #38bdf8;
+  --sl-overlay: rgb(2 6 23 / 0.72);
+
+  /* Brand / Primary Action */
+  --sl-accent: #0284c7;
+  --sl-accent-hover: #0ea5e9;
+  --sl-accent-foreground: #f8fafc;
+
+  /* Trading Mode & Safety Tones */
+  --sl-paper: #fbbf24;
+  --sl-paper-surface: rgb(120 53 15 / 0.35);
+  --sl-paper-border: rgb(245 158 11 / 0.5);
+
+  --sl-live: #fda4af;
+  --sl-live-surface: rgb(136 19 55 / 0.55);
+  --sl-live-border: rgb(244 63 94 / 0.65);
+
+  --sl-backtest: #7dd3fc;
+  --sl-backtest-surface: rgb(12 74 110 / 0.45);
+  --sl-backtest-border: rgb(14 165 233 / 0.5);
+
+  --sl-danger: #e11d48;
+  --sl-danger-hover: #f43f5e;
+  --sl-danger-text: #fda4af;
+  --sl-danger-surface: rgb(136 19 55 / 0.32);
+  --sl-danger-border: rgb(244 63 94 / 0.55);
+  --sl-danger-foreground: #ffffff;
+
+  --sl-success: #10b981;
+  --sl-success-hover: #34d399;
+  --sl-success-text: #6ee7b7;
+  --sl-success-surface: rgb(6 78 59 / 0.28);
+  --sl-success-border: rgb(16 185 129 / 0.45);
+  --sl-success-foreground: #ffffff;
+
+  --sl-warning-text: #fde68a;
+  --sl-warning-surface: rgb(120 53 15 / 0.35);
+  --sl-warning-border: rgb(245 158 11 / 0.45);
+
+  /* Default Market Palette (KR on Dark: up=red, down=blue) */
+  --sl-profit: #f87171;
+  --sl-profit-surface: rgb(127 29 29 / 0.32);
+  --sl-profit-border: rgb(248 113 113 / 0.45);
+
+  --sl-loss: #60a5fa;
+  --sl-loss-surface: rgb(30 58 138 / 0.32);
+  --sl-loss-border: rgb(96 165 250 / 0.45);
+
+  /* Radius Scale */
+  --sl-radius-sm: 0.375rem;
+  --sl-radius-md: 0.5rem;
+  --sl-radius-lg: 0.75rem;
+  --sl-radius-full: 9999px;
+}
+
+[data-theme="dark"][data-market-palette="global"],
+:root[data-market-palette="global"] {
+  --sl-profit: #34d399;
+  --sl-profit-surface: rgb(6 78 59 / 0.32);
+  --sl-profit-border: rgb(52 211 153 / 0.45);
+
+  --sl-loss: #fb7185;
+  --sl-loss-surface: rgb(136 19 55 / 0.32);
+  --sl-loss-border: rgb(251 113 133 / 0.45);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+
+  /* Surfaces & Ink */
+  --sl-canvas: #f8fafc;
+  --sl-surface: #ffffff;
+  --sl-surface-elevated: #f1f5f9;
+  --sl-surface-muted: #e2e8f0;
+  --sl-foreground: #0f172a;
+  --sl-muted-foreground: #475569;
+  --sl-border: #e2e8f0;
+  --sl-border-strong: #cbd5e1;
+  --sl-ring: #0284c7;
+  --sl-overlay: rgb(15 23 42 / 0.48);
+
+  /* Brand / Primary Action */
+  --sl-accent: #0369a1;
+  --sl-accent-hover: #0284c7;
+  --sl-accent-foreground: #ffffff;
+
+  /* Trading Mode & Safety Tones */
+  --sl-paper: #b45309;
+  --sl-paper-surface: #fef3c7;
+  --sl-paper-border: #f59e0b;
+
+  --sl-live: #be123c;
+  --sl-live-surface: #ffe4e6;
+  --sl-live-border: #f43f5e;
+
+  --sl-backtest: #0369a1;
+  --sl-backtest-surface: #e0f2fe;
+  --sl-backtest-border: #38bdf8;
+
+  --sl-danger: #be123c;
+  --sl-danger-hover: #e11d48;
+  --sl-danger-text: #9f1239;
+  --sl-danger-surface: #fff1f2;
+  --sl-danger-border: #fda4af;
+  --sl-danger-foreground: #ffffff;
+
+  --sl-success: #047857;
+  --sl-success-hover: #059669;
+  --sl-success-text: #065f46;
+  --sl-success-surface: #ecfdf5;
+  --sl-success-border: #6ee7b7;
+  --sl-success-foreground: #ffffff;
+
+  --sl-warning-text: #92400e;
+  --sl-warning-surface: #fffbeb;
+  --sl-warning-border: #fcd34d;
+
+  /* Default Market Palette (KR on Light: up=red, down=blue) */
+  --sl-profit: #dc2626;
+  --sl-profit-surface: #fef2f2;
+  --sl-profit-border: #fca5a5;
+
+  --sl-loss: #2563eb;
+  --sl-loss-surface: #eff6ff;
+  --sl-loss-border: #93c5fd;
+}
+
+[data-theme="light"][data-market-palette="global"] {
+  --sl-profit: #059669;
+  --sl-profit-surface: #ecfdf5;
+  --sl-profit-border: #6ee7b7;
+
+  --sl-loss: #e11d48;
+  --sl-loss-surface: #fff1f2;
+  --sl-loss-border: #fda4af;
+}

@@ -24,6 +24,9 @@ class Settings(BaseSettings):
     trading_mode: TradingMode = TradingMode.PAPER
     live_trading_enabled: bool = False
     database_path: Path = Path("data/signalloom.db")
+    cors_allow_origins: list[str] = Field(
+        default_factory=lambda: ["http://localhost:3000", "http://127.0.0.1:3000"]
+    )
 
     # Separate KIS credentials per mode (never shared across paper and live)
     kis_paper_app_key: SecretStr = SecretStr("")
