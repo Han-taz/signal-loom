@@ -52,9 +52,13 @@ python3 scripts/test_harness_gates.py      # Able-to-fail self-tests proving gat
 uv --directory backend run ruff check .    # Backend lint (including DTZ timezone rules)
 uv --directory backend run mypy --strict app  # Backend strict static type check
 uv --directory backend run pytest          # Backend unit, contract, property, and API tests
+pnpm --dir frontend lint                   # Frontend ESLint check
+pnpm --dir frontend typecheck              # Frontend strict TypeScript check
+pnpm --dir frontend test                   # Frontend behavioral Vitest suite
+pnpm --dir frontend build                  # Frontend production Next.js build
 ```
 
-Add frontend (`pnpm test`, `pnpm typecheck`, `pnpm lint`) commands here when `frontend/` is scaffolded; keep [docs/development.md](docs/development.md) as the setup home.
+Keep [docs/development.md](docs/development.md) as the setup home.
 
 ## Workflow and change discipline
 

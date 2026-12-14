@@ -164,6 +164,7 @@ class TestGitConventionGate(unittest.TestCase):
             "Merge pull request #2 from Han-taz/develop",
             "Merge branch 'develop' into main",
             "Merge 462d443257b11dc246742830233d32b9a961f4a8 into dbb0727dfdf2f8d9e3a773e906ecae939c053cc4",
+            "feat(kis): implement phase 1 backend core, risk engine, and KIS adapter (#5)",
         ]
         for header in valid:
             self.assertEqual(validate_commit_header(header), [], header)

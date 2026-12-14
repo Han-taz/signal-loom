@@ -1,0 +1,43 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+}
+
+body {
+  background-color: #090d16;
+  color: #e2e8f0;
+  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+/* F.1: CSS container query for responsive metrics grid without JS DOM calibration */
+.sl-panel-container {
+  container-type: inline-size;
+}
+
+.sl-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+@container (max-width: 560px) {
+  .sl-metrics-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@keyframes sl-pulse-dot {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+}
+
+.sl-live-dot {
+  animation: sl-pulse-dot 1.8s ease-in-out infinite;
+}

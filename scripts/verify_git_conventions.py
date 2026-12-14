@@ -34,6 +34,7 @@ COMMIT_HEADER_RE = re.compile(
 MERGE_EXEMPT_RE = re.compile(
     r"^Merge (pull request #\d+|branch '|remote-tracking branch '|[0-9a-f]{40} into [0-9a-f]{40}$)"
 )
+GITHUB_SQUASH_PR_SUFFIX_RE = re.compile(r"\s+\(#\d+\)$")
 
 
 def validate_branch_name(branch: str) -> list[str]:
@@ -63,13 +64,15 @@ def validate_commit_header(header: str, *, label: str = "commit") -> list[str]:
         return []
 
     errors: list[str] = []
-    if len(line) > HEADER_MAX_LEN:
+    # Strip GitHub's auto-appended squash PR number suffix (` (#123)`) for length/punctuation checks.
+    effective_line = GITHUB_SQUASH_PR_SUFFIX_RE.sub("", line)
+    if len(effective_line) > HEADER_MAX_LEN:
         errors.append(
-            f"[{label}] '{line}' is {len(line)} chars (max {HEADER_MAX_LEN})"
+            f"[{label}] '{line}' is {len(effective_line)} chars (max {HEADER_MAX_LEN})"
         )
-    if line.endswith("."):
+    if effective_line.endswith("."):
         errors.append(f"[{label}] '{line}' must not end with a trailing period")
-    if not COMMIT_HEADER_RE.match(line):
+    if not COMMIT_HEADER_RE.match(effective_line):
         errors.append(
             f"[{label}] '{line}' must match '<type>[(<scope>)][!]: <lowercase-subject>' "
             f"with type in {{{', '.join(COMMIT_TYPES)}}}"
