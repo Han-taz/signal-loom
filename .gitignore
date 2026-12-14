@@ -18,9 +18,12 @@ build/
 
 # Node / Next.js
 node_modules/
+.pnpm-store/
 .next/
 out/
 .turbo/
+next-env.d.ts
+*.tsbuildinfo
 npm-debug.log*
 pnpm-debug.log*
 

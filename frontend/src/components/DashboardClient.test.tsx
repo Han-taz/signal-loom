@@ -1,0 +1,272 @@
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { DashboardClient } from "@/components/DashboardClient";
+import { ThemeProvider } from "@/design-system/theme-provider";
+import { SignalLoomApiClient, type FetchLike } from "@/lib/api";
+
+afterEach(() => {
+  cleanup();
+  if (typeof window.localStorage?.clear === "function") {
+    window.localStorage.clear();
+  }
+  delete document.documentElement.dataset.theme;
+  delete document.documentElement.dataset.marketPalette;
+});
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+function defaultAccountPayload(krwEquity = "3700000") {
+  return {
+    balances: {
+      KRW: {
+        currency: "KRW",
+        cash_available: "3000000",
+        total_equity: krwEquity,
+        daily_pnl: "0",
+        peak_equity: krwEquity,
+        as_of_utc: "2026-12-14T01:00:00+00:00",
+      },
+      USD: {
+        currency: "USD",
+        cash_available: "1500.00",
+        total_equity: "1920.00",
+        daily_pnl: "0",
+        peak_equity: "1920.00",
+        as_of_utc: "2026-12-14T01:00:00+00:00",
+      },
+    },
+    positions: [
+      {
+        symbol: { exchange: "NASDAQ", ticker: "AAPL" },
+        quantity: "2",
+        avg_cost: "190.00",
+        last_price: "210.00",
+        currency: "USD",
+      },
+    ],
+  };
+}
+
+function renderDashboard(client: SignalLoomApiClient) {
+  return render(
+    <ThemeProvider>
+      <DashboardClient apiClient={client} pollIntervalMs={0} />
+    </ThemeProvider>,
+  );
+}
+
+describe("DashboardClient behavioral & safety guarantees (F.2, F.3, D.1)", () => {
+  it("renders PAPER mode badge, balances, positions, and keeps Kill Switch non-optimistic on failure", async () => {
+    let ksFailNext = true;
+    const fakeFetch: FetchLike = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/system/status")) {
+        return jsonResponse({
+          trading_mode: "paper",
+          broker: "kis",
+          kill_switch: {
+            active: false,
+            reason: "",
+            updated_at_utc: "2026-12-14T01:00:00+00:00",
+          },
+        });
+      }
+      if (url.endsWith("/api/v1/account/summary")) {
+        return jsonResponse(defaultAccountPayload());
+      }
+      if (url.includes("/api/v1/orders?")) {
+        return jsonResponse([]);
+      }
+      if (url.endsWith("/api/v1/risk/kill-switch") && init?.method === "POST") {
+        if (ksFailNext) {
+          ksFailNext = false;
+          return jsonResponse(
+            { code: "db_error", message: "sqlite busy", detail: null },
+            500,
+          );
+        }
+        return jsonResponse({
+          active: true,
+          reason: "volatility halt",
+          updated_at_utc: "2026-12-14T01:05:00+00:00",
+        });
+      }
+      return jsonResponse({ code: "not_found", message: "missing" }, 404);
+    };
+
+    const user = userEvent.setup();
+    const client = new SignalLoomApiClient("http://test", fakeFetch);
+    renderDashboard(client);
+
+    expect(await screen.findByTestId("trading-mode-badge")).toHaveTextContent(
+      "PAPER MODE",
+    );
+    expect(screen.getByTestId("krw-equity")).toHaveTextContent("3,700,000 KRW");
+    expect(screen.getByTestId("usd-equity")).toHaveTextContent("$1,920.00");
+    expect(screen.getByText("NASDAQ:AAPL")).toBeInTheDocument();
+    expect(screen.getByText("+$40.00")).toBeInTheDocument();
+
+    // Attempt Kill Switch activation via Radix AlertDialog when backend fails -> MUST NOT optimistically flip (F.2)
+    await user.click(
+      screen.getByRole("button", { name: "Activate Kill Switch..." }),
+    );
+    await user.type(screen.getByLabelText(/Audit reason/i), "volatility halt");
+    await user.click(
+      screen.getByRole("button", { name: "Confirm Activate Kill Switch" }),
+    );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("sqlite busy");
+    expect(screen.getByTestId("kill-switch-status")).toHaveTextContent(
+      "DISARMED — RISK ENGINE ARMED",
+    );
+
+    // Retry when backend confirms -> state flips strictly from backend truth
+    await user.click(
+      screen.getByRole("button", { name: "Confirm Activate Kill Switch" }),
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("kill-switch-status")).toHaveTextContent(
+        "ACTIVE — ALL NEW ORDERS BLOCKED",
+      );
+    });
+  });
+
+  it("switches Dark/Light theme and KR/Global market palette via DOM data attributes", async () => {
+    const fakeFetch: FetchLike = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/system/status")) {
+        return jsonResponse({
+          trading_mode: "paper",
+          broker: "kis",
+          kill_switch: {
+            active: false,
+            reason: "",
+            updated_at_utc: "2026-12-14T01:00:00+00:00",
+          },
+        });
+      }
+      if (url.endsWith("/api/v1/account/summary")) {
+        return jsonResponse(defaultAccountPayload());
+      }
+      return jsonResponse([]);
+    };
+
+    const user = userEvent.setup();
+    const client = new SignalLoomApiClient("http://test", fakeFetch);
+    renderDashboard(client);
+
+    await screen.findByTestId("trading-mode-badge");
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(document.documentElement.dataset.marketPalette).toBe("kr");
+
+    await user.click(screen.getByTestId("theme-toggle"));
+    expect(document.documentElement.dataset.theme).toBe("light");
+
+    await user.click(screen.getByTestId("market-palette-toggle"));
+    expect(document.documentElement.dataset.marketPalette).toBe("global");
+  });
+
+  it("surfaces backend risk rejection (422) on OrderIntent submission", async () => {
+    const fakeFetch: FetchLike = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/system/status")) {
+        return jsonResponse({
+          trading_mode: "paper",
+          broker: "kis",
+          kill_switch: {
+            active: true,
+            reason: "halt",
+            updated_at_utc: "2026-12-14T01:00:00+00:00",
+          },
+        });
+      }
+      if (url.endsWith("/api/v1/account/summary")) {
+        return jsonResponse(defaultAccountPayload());
+      }
+      if (url.includes("/api/v1/orders?")) {
+        return jsonResponse([]);
+      }
+      if (url.endsWith("/api/v1/orders/intents") && init?.method === "POST") {
+        return jsonResponse(
+          {
+            code: "risk_rejected",
+            message: "kill_switch_active (halt)",
+            detail: ["kill_switch_active (halt)"],
+          },
+          422,
+        );
+      }
+      return jsonResponse({}, 404);
+    };
+
+    const user = userEvent.setup();
+    const client = new SignalLoomApiClient("http://test", fakeFetch);
+    renderDashboard(client);
+
+    await screen.findByTestId("trading-mode-badge");
+    await user.click(
+      screen.getByRole("button", { name: "Submit OrderIntent" }),
+    );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "risk_rejected: kill_switch_active (halt)",
+    );
+  });
+
+  it("prevents stale out-of-order responses from overwriting newer state", async () => {
+    const slowHolder: { resolve?: (res: Response) => void } = {};
+    let accountCallCount = 0;
+
+    const fakeFetch: FetchLike = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/system/status")) {
+        return jsonResponse({
+          trading_mode: "paper",
+          broker: "kis",
+          kill_switch: {
+            active: false,
+            reason: "",
+            updated_at_utc: "2026-12-14T01:00:00+00:00",
+          },
+        });
+      }
+      if (url.includes("/api/v1/orders?")) {
+        return jsonResponse([]);
+      }
+      if (url.endsWith("/api/v1/account/summary")) {
+        accountCallCount += 1;
+        if (accountCallCount === 1) {
+          return new Promise<Response>((resolve) => {
+            slowHolder.resolve = resolve;
+          });
+        }
+        return jsonResponse(defaultAccountPayload("9900000"));
+      }
+      return jsonResponse({}, 404);
+    };
+
+    const user = userEvent.setup();
+    const client = new SignalLoomApiClient("http://test", fakeFetch);
+    renderDashboard(client);
+
+    await waitFor(() => {
+      expect(accountCallCount).toBe(1);
+    });
+
+    await user.click(screen.getByRole("button", { name: /Refresh/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId("krw-equity")).toHaveTextContent("9,900,000 KRW");
+    });
+
+    slowHolder.resolve?.(jsonResponse(defaultAccountPayload("1100000")));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.getByTestId("krw-equity")).toHaveTextContent("9,900,000 KRW");
+  });
+});

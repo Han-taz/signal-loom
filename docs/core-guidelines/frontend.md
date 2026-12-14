@@ -78,3 +78,38 @@ Show explicit `pending` / `submitting` states while awaiting backend confirmatio
 ### Enforcement
 
 Review: flag optimistic client-state mutations on order submission, order cancellation, trading-mode switching, or Kill Switch toggling.
+
+<a id="f3"></a>
+## F.3: Build feature UI from Design System tokens and shadcn/Radix primitives, never raw palette utilities or hex literals
+
+### Reason
+
+Scattering ad-hoc palette classes (`bg-slate-900`, `text-rose-400`, `#10b981`) across feature components breaks Dark/Light theme parity, breaks KR/Global profit-loss palette switching, and causes inconsistent button/dialog accessibility.
+
+### Example, bad
+
+```tsx
+<div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
+  <span className="text-emerald-400">+$40.00</span>
+</div>
+```
+
+Hardcodes dark slate surfaces and green profit colors, ignoring both Light mode and KR market palette conventions.
+
+### Example
+
+```tsx
+<Card>
+  <span className="sl-tabular font-mono font-semibold text-profit">+$40.00</span>
+</Card>
+```
+
+Composes the `Card` primitive and semantic `text-profit` token, automatically adapting across Dark/Light themes and KR/Global market palettes.
+
+### Note
+
+Raw color values live exclusively inside `frontend/src/design-system/tokens.css`. Reusable UI primitives live in `frontend/src/components/ui/`. See [docs/design-system.md](../design-system.md).
+
+### Enforcement
+
+Automated static gate: `python3 scripts/verify_invariants.py` rejects raw Tailwind color palette utilities and hex color literals in `frontend/src/` outside `frontend/src/design-system/` and `frontend/src/components/ui/`.

@@ -29,7 +29,7 @@ SignalLoom is an open-source stock auto-trading platform that unifies **visual n
 ## Roadmap
 
 - [x] **Phase 0:** System Architecture & Agent Harness ([docs/architecture.md](./docs/architecture.md), [AGENTS.md](./AGENTS.md))
-- [ ] **Phase 1 (MVP):** Monorepo scaffold, `KISAdapter` (KR/US Paper & Live), `RiskManager` + Kill Switch, Telegram/Slack alerts, basic monitoring dashboard
+- [x] **Phase 1 (MVP):** Monorepo scaffold, `KISAdapter` (KR/US Paper & Live), `RiskManager` + Kill Switch, Telegram/Slack alerts, SignalLoom Design System & monitoring dashboard
 - [ ] **Phase 2:** DAG Workflow Engine + Visual Node Strategy Editor (`@xyflow/react`) + `CodeNode`
 - [ ] **Phase 3:** Event-driven Backtest Engine (KR/US fee, tax & slippage models) + performance reports
 - [ ] **Phase 4:** Multi-Agent AI Nodes (analyst debate, news/fundamental tools), Human-in-the-Loop approval, additional broker adapters (IBKR, etc.)

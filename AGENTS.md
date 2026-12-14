@@ -49,9 +49,16 @@ python3 scripts/verify_docs.py             # Doc harness gate: links, G.1 format
 python3 scripts/verify_invariants.py       # Static AST gate: B.1, B.2, G.6, no bare suppressions
 python3 scripts/verify_git_conventions.py  # Branch name & Conventional Commit message gate
 python3 scripts/test_harness_gates.py      # Able-to-fail self-tests proving gates reject violations
+uv --directory backend run ruff check .    # Backend lint (including DTZ timezone rules)
+uv --directory backend run mypy --strict app  # Backend strict static type check
+uv --directory backend run pytest          # Backend unit, contract, property, and API tests
+pnpm --dir frontend lint                   # Frontend ESLint check
+pnpm --dir frontend typecheck              # Frontend strict TypeScript check
+pnpm --dir frontend test                   # Frontend behavioral Vitest suite
+pnpm --dir frontend build                  # Frontend production Next.js build
 ```
 
-Add backend (`uv run pytest`, `uv run ruff check`, `uv run mypy`) and frontend (`pnpm test`, `pnpm typecheck`, `pnpm lint`) commands here as each workspace is scaffolded; keep [docs/development.md](docs/development.md) as the setup home.
+Keep [docs/development.md](docs/development.md) as the setup home.
 
 ## Workflow and change discipline
 
