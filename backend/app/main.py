@@ -26,6 +26,8 @@ from app.domain.errors import (
 from app.domain.models import TradingMode
 from app.engine.execution import ExecutionEngine
 from app.engine.risk import RiskManager
+from app.notifications.base import Notifier
+from app.notifications.factory import build_notifier
 
 
 def _build_default_broker(settings: Settings, store: StateStore) -> BrokerAdapter:
@@ -57,6 +59,7 @@ def create_app(
     settings: Settings | None = None,
     store: StateStore | None = None,
     broker: BrokerAdapter | None = None,
+    notifier: Notifier | None = None,
 ) -> FastAPI:
     """Create the SignalLoom FastAPI application with explicit lifespan management (B.3)."""
     cfg = settings or Settings()
@@ -68,6 +71,9 @@ def create_app(
         if owns_store:
             await active_store.open()
 
+        owns_notifier = notifier is None
+        active_notifier: Notifier = notifier or build_notifier(cfg)
+
         owns_broker = broker is None
         active_broker = broker or _build_default_broker(cfg, active_store)
         risk_manager = RiskManager(cfg.build_risk_config())
@@ -75,18 +81,22 @@ def create_app(
             broker=active_broker,
             risk_manager=risk_manager,
             store=active_store,
+            notifier=active_notifier,
         )
         app.state.container = AppContainer(
             mode=cfg.trading_mode,
             store=active_store,
             broker=active_broker,
             execution=execution,
+            notifier=active_notifier,
         )
         try:
             yield
         finally:
             if owns_broker:
                 await active_broker.close()
+            if owns_notifier:
+                await active_notifier.close()
             if owns_store:
                 await active_store.close()
 

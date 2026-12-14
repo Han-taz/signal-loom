@@ -39,6 +39,11 @@ class Settings(BaseSettings):
     kis_live_account_no: str = ""
     kis_live_account_product_code: str = "01"
 
+    # Optional notification channels (Telegram / Slack)
+    telegram_bot_token: SecretStr = SecretStr("")
+    telegram_chat_id: str = ""
+    slack_webhook_url: SecretStr = SecretStr("")
+
     # Risk defaults
     risk_max_order_notional_krw: Decimal = Field(default=Decimal("1000000"), gt=Decimal("0"))
     risk_max_order_notional_usd: Decimal = Field(default=Decimal("1000"), gt=Decimal("0"))

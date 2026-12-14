@@ -21,6 +21,7 @@ from app.domain.models import (
     Symbol,
 )
 from app.engine.risk import RiskManager, compute_idempotency_key
+from app.notifications.base import AlertEvent, AlertSeverity, CompositeNotifier, Notifier
 
 
 class ExecutionEngine:
@@ -31,10 +32,12 @@ class ExecutionEngine:
         broker: BrokerAdapter,
         risk_manager: RiskManager,
         store: StateStore,
+        notifier: Notifier | None = None,
     ) -> None:
         self._broker = broker
         self._risk = risk_manager
         self._store = store
+        self._notifier: Notifier = notifier or CompositeNotifier()
 
     async def process_intent(
         self,
@@ -78,6 +81,20 @@ class ExecutionEngine:
                 updated_at_utc=ts,
             )
             await self._store.insert_order(rejected_record)
+            await self._notifier.send(
+                AlertEvent(
+                    kind="order_rejected_risk",
+                    severity=AlertSeverity.WARNING,
+                    title=f"Risk rejected {intent.side.value.upper()} {intent.symbol.canonical}",
+                    message="; ".join(verdict.reasons),
+                    details={
+                        "strategy_id": intent.strategy_id,
+                        "quantity": str(intent.quantity),
+                        "idempotency_key": idem_key[:12],
+                    },
+                    occurred_at_utc=ts,
+                )
+            )
             raise RiskRejectedError(list(verdict.reasons))
 
         approved = verdict.approved_order
@@ -111,6 +128,16 @@ class ExecutionEngine:
                 status=OrderStatus.REJECTED,
                 rejection_reason=f"kill_switch_active_pre_submit ({latest_ks.reason})",
             )
+            await self._notifier.send(
+                AlertEvent(
+                    kind="kill_switch_blocked",
+                    severity=AlertSeverity.CRITICAL,
+                    title=f"Kill Switch blocked {intent.symbol.canonical}",
+                    message=latest_ks.reason or "Global Kill Switch active prior to broker dispatch.",
+                    details={"idempotency_key": approved.idempotency_key[:12]},
+                    occurred_at_utc=ts,
+                )
+            )
             raise KillSwitchActiveError(
                 f"Order blocked by Kill Switch right before broker submission: {latest_ks.reason}"
             )
@@ -124,6 +151,16 @@ class ExecutionEngine:
                 status=OrderStatus.REJECTED,
                 rejection_reason=str(exc),
             )
+            await self._notifier.send(
+                AlertEvent(
+                    kind="order_rejected_broker",
+                    severity=AlertSeverity.WARNING,
+                    title=f"Broker rejected {intent.side.value.upper()} {intent.symbol.canonical}",
+                    message=str(exc),
+                    details={"idempotency_key": approved.idempotency_key[:12]},
+                    occurred_at_utc=ts,
+                )
+            )
             raise
         except BrokerUnavailableError as exc:
             await self._store.update_order_status(
@@ -131,13 +168,38 @@ class ExecutionEngine:
                 status=OrderStatus.UNKNOWN_SUBMIT,
                 rejection_reason=f"transport_uncertain: {exc}",
             )
+            await self._notifier.send(
+                AlertEvent(
+                    kind="order_unknown_submit",
+                    severity=AlertSeverity.CRITICAL,
+                    title=f"UNKNOWN_SUBMIT for {intent.symbol.canonical}",
+                    message=f"Transport failure after dispatch; reconcile open orders manually: {exc}",
+                    details={"idempotency_key": approved.idempotency_key[:12]},
+                    occurred_at_utc=ts,
+                )
+            )
             raise
 
-        return await self._store.update_order_status(
+        submitted = await self._store.update_order_status(
             approved.idempotency_key,
             status=ack.status,
             broker_order_id=ack.broker_order_id,
         )
+        await self._notifier.send(
+            AlertEvent(
+                kind="order_submitted",
+                severity=AlertSeverity.INFO,
+                title=f"Order submitted: {intent.side.value.upper()} {intent.symbol.canonical}",
+                message=f"Qty {intent.quantity} ({intent.spec.kind}) submitted to {self._broker.name.upper()}.",
+                details={
+                    "broker_order_id": ack.broker_order_id,
+                    "mode": self._broker.mode.value,
+                    "idempotency_key": approved.idempotency_key[:12],
+                },
+                occurred_at_utc=ack.submitted_at_utc,
+            )
+        )
+        return submitted
 
     async def request_cancel(self, idempotency_key: str) -> OrderRecord:
         """Cancel a submitted order on the broker and update persisted state."""
@@ -151,8 +213,19 @@ class ExecutionEngine:
             Symbol(exchange=record.symbol.exchange, ticker=record.symbol.ticker),
             record.broker_order_id,
         )
-        return await self._store.update_order_status(
+        cancelled = await self._store.update_order_status(
             idempotency_key,
             status=ack.status,
             broker_order_id=ack.broker_order_id,
         )
+        await self._notifier.send(
+            AlertEvent(
+                kind="order_cancelled",
+                severity=AlertSeverity.INFO,
+                title=f"Order cancelled: {record.symbol.canonical}",
+                message=f"Cancelled broker order {ack.broker_order_id}.",
+                details={"idempotency_key": idempotency_key[:12]},
+                occurred_at_utc=ack.submitted_at_utc,
+            )
+        )
+        return cancelled
