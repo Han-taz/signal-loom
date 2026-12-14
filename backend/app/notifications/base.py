@@ -1,0 +1,106 @@
+"""Notifier protocol, canonical AlertEvent, registry, and fault-isolating fan-out (B.4)."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Protocol, TypeVar, runtime_checkable
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+logger = logging.getLogger(__name__)
+
+
+class AlertSeverity(StrEnum):
+    INFO = "info"
+    WARNING = "warning"
+    CRITICAL = "critical"
+
+
+class AlertEvent(BaseModel):
+    """Structured operational alert emitted by trading core and risk guards."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: str = Field(min_length=1, max_length=64)
+    severity: AlertSeverity
+    title: str = Field(min_length=1, max_length=160)
+    message: str = Field(min_length=1, max_length=2000)
+    details: dict[str, str] = Field(default_factory=dict)
+    occurred_at_utc: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @field_validator("occurred_at_utc")
+    @classmethod
+    def _require_tz(cls, v: datetime) -> datetime:
+        if v.tzinfo is None or v.utcoffset() is None:
+            raise ValueError("occurred_at_utc must be timezone-aware.")
+        return v.astimezone(UTC)
+
+    def format_text(self) -> str:
+        header = f"[{self.severity.value.upper()}] {self.title}"
+        lines = [header, self.message]
+        for key, value in self.details.items():
+            lines.append(f"- {key}: {value}")
+        lines.append(f"time_utc: {self.occurred_at_utc.isoformat()}")
+        return "\n".join(lines)
+
+
+@runtime_checkable
+class Notifier(Protocol):
+    @property
+    def name(self) -> str: ...
+
+    async def send(self, event: AlertEvent) -> None: ...
+
+    async def close(self) -> None: ...
+
+
+TNotifier = TypeVar("TNotifier")
+NOTIFIER_REGISTRY: dict[str, type[object]] = {}
+
+
+def register_notifier(notifier_name: str) -> Callable[[type[TNotifier]], type[TNotifier]]:
+    key = notifier_name.strip().lower()
+
+    def decorator(cls: type[TNotifier]) -> type[TNotifier]:
+        if key in NOTIFIER_REGISTRY:
+            raise ValueError(f"Duplicate notifier registration: {key!r}")
+        NOTIFIER_REGISTRY[key] = cls
+        return cls
+
+    return decorator
+
+
+class CompositeNotifier:
+    """Fans out alerts to registered notifiers while isolating transport failures."""
+
+    def __init__(self, notifiers: Sequence[Notifier] = ()) -> None:
+        self._notifiers = tuple(notifiers)
+
+    @property
+    def name(self) -> str:
+        return "composite"
+
+    @property
+    def channels(self) -> tuple[str, ...]:
+        return tuple(n.name for n in self._notifiers)
+
+    async def send(self, event: AlertEvent) -> None:
+        for notifier in self._notifiers:
+            try:
+                await notifier.send(event)
+            except Exception:
+                logger.exception(
+                    "Notifier '%s' failed to deliver alert kind=%s",
+                    notifier.name,
+                    event.kind,
+                )
+
+    async def close(self) -> None:
+        for notifier in self._notifiers:
+            try:
+                await notifier.close()
+            except Exception:
+                logger.exception("Notifier '%s' failed during close()", notifier.name)

@@ -20,6 +20,7 @@ from app.domain.models import (
     TradingMode,
 )
 from app.engine.execution import ExecutionEngine
+from app.notifications.base import AlertEvent, AlertSeverity, Notifier
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,7 @@ class AppContainer:
     store: StateStore
     broker: BrokerAdapter
     execution: ExecutionEngine
+    notifier: Notifier
 
 
 class KillSwitchToggleRequest(BaseModel):
@@ -72,7 +74,18 @@ async def set_kill_switch(
     body: KillSwitchToggleRequest,
     container: AppContainer = Depends(get_container),  # noqa: B008
 ) -> KillSwitchState:
-    return await container.store.set_kill_switch(active=body.active, reason=body.reason)
+    state = await container.store.set_kill_switch(active=body.active, reason=body.reason)
+    await container.notifier.send(
+        AlertEvent(
+            kind="kill_switch_changed",
+            severity=AlertSeverity.CRITICAL if state.active else AlertSeverity.WARNING,
+            title=f"Global Kill Switch {'ACTIVATED' if state.active else 'DISARMED'}",
+            message=state.reason or "Toggled via API.",
+            details={"mode": container.mode.value},
+            occurred_at_utc=state.updated_at_utc,
+        )
+    )
+    return state
 
 
 @router.get("/account/summary", response_model=AccountSnapshot)
