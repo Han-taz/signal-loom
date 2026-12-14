@@ -1,7 +1,22 @@
 "use client";
 
+import { ShieldAlert, ShieldCheck } from "lucide-react";
 import { useState } from "react";
 
+import {
+  Alert,
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  Button,
+  Card,
+  CardTitle,
+  Input,
+  Label,
+} from "@/components/ui";
 import type { KillSwitchState } from "@/lib/schemas";
 
 interface KillSwitchControlProps {
@@ -11,10 +26,11 @@ interface KillSwitchControlProps {
 
 /**
  * Global emergency Kill Switch control.
- * F.2: Never optimistically flips `active`; requires confirmation and waits for backend truth.
+ * F.2: Never optimistically flips `active`; requires Radix AlertDialog confirmation
+ * and waits for backend confirmation before updating displayed state.
  */
 export function KillSwitchControl({ state, onToggle }: KillSwitchControlProps) {
-  const [confirming, setConfirming] = useState(false);
+  const [open, setOpen] = useState(false);
   const [reason, setReason] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -26,122 +42,136 @@ export function KillSwitchControl({ state, onToggle }: KillSwitchControlProps) {
     setPending(true);
     setError(null);
     try {
-      await onToggle(targetActive, reason.trim() || (targetActive ? "operator-halt" : "operator-resume"));
-      setConfirming(false);
+      await onToggle(
+        targetActive,
+        reason.trim() || (targetActive ? "operator-halt" : "operator-resume"),
+      );
+      setOpen(false);
       setReason("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to update Kill Switch");
+      setError(
+        err instanceof Error ? err.message : "Failed to update Kill Switch",
+      );
     } finally {
       setPending(false);
     }
   }
 
   return (
-    <section
-      aria-label="Global Kill Switch"
-      className={`rounded-xl border p-4 transition-colors ${
-        isActive
-          ? "border-rose-500/60 bg-rose-950/35"
-          : "border-emerald-500/40 bg-emerald-950/20"
-      }`}
-    >
+    <Card aria-label="Global Kill Switch" tone={isActive ? "danger" : "success"}>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <p className="text-xs font-semibold tracking-wider text-slate-400 uppercase">
-            Global Kill Switch
-          </p>
+        <div className="space-y-1">
+          <CardTitle>Global Kill Switch</CardTitle>
           <p
             data-testid="kill-switch-status"
-            className={`mt-1 text-base font-bold ${
-              isActive ? "text-rose-300" : "text-emerald-300"
+            className={`flex items-center gap-2 text-base font-bold ${
+              isActive ? "text-danger-text" : "text-success-text"
             }`}
           >
-            {state === null
-              ? "UNKNOWN (FAIL-CLOSED)"
-              : isActive
-                ? "ACTIVE — ALL NEW ORDERS BLOCKED"
-                : "DISARMED — RISK ENGINE ARMED"}
+            {isActive ? (
+              <ShieldAlert className="h-4 w-4 shrink-0" />
+            ) : (
+              <ShieldCheck className="h-4 w-4 shrink-0" />
+            )}
+            <span>
+              {state === null
+                ? "UNKNOWN (FAIL-CLOSED)"
+                : isActive
+                  ? "ACTIVE — ALL NEW ORDERS BLOCKED"
+                  : "DISARMED — RISK ENGINE ARMED"}
+            </span>
           </p>
           {state?.reason ? (
-            <p className="mt-0.5 text-xs text-slate-300">Reason: {state.reason}</p>
+            <p className="text-xs text-muted-foreground">
+              Reason: {state.reason}
+            </p>
           ) : null}
         </div>
 
-        {!confirming ? (
-          <button
-            type="button"
-            disabled={state === null || pending}
-            onClick={() => {
-              setError(null);
-              setConfirming(true);
-            }}
-            className={`rounded-lg px-4 py-2 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-              isActive
-                ? "bg-slate-700 text-slate-100 hover:bg-slate-600"
-                : "bg-rose-600 text-white hover:bg-rose-500"
-            }`}
-          >
-            {isActive ? "Resume Trading..." : "Activate Kill Switch..."}
-          </button>
-        ) : null}
+        <Button
+          type="button"
+          variant={isActive ? "secondary" : "danger"}
+          disabled={state === null || pending}
+          onClick={() => {
+            setError(null);
+            setOpen(true);
+          }}
+        >
+          {isActive ? "Resume Trading..." : "Activate Kill Switch..."}
+        </Button>
       </div>
 
-      {confirming ? (
-        <div
-          role="dialog"
-          aria-label="Confirm Kill Switch change"
-          className="mt-4 rounded-lg border border-slate-700 bg-slate-900/90 p-3"
-        >
-          <p className="text-sm font-medium text-slate-200">
-            {targetActive
-              ? "Confirm blocking all new order submissions across all strategies?"
-              : "Confirm disarming Kill Switch and re-enabling risk-gated order submission?"}
-          </p>
-          <label className="mt-2 block text-xs text-slate-400">
-            Audit reason
-            <input
+      <AlertDialog
+        open={open}
+        onOpenChange={(nextOpen) => {
+          if (!pending) {
+            setOpen(nextOpen);
+            if (!nextOpen) {
+              setError(null);
+            }
+          }
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {targetActive
+                ? "Activate Global Kill Switch?"
+                : "Disarm Global Kill Switch?"}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {targetActive
+                ? "Confirm blocking all new order submissions across all strategies?"
+                : "Confirm disarming Kill Switch and re-enabling risk-gated order submission?"}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+
+          <div className="mt-3 space-y-1.5">
+            <Label htmlFor="kill-switch-reason">Audit reason</Label>
+            <Input
+              id="kill-switch-reason"
               type="text"
               value={reason}
               onChange={(e) => setReason(e.target.value)}
-              placeholder={targetActive ? "e.g. unexpected volatility" : "e.g. verified healthy"}
-              className="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 focus:border-sky-500 focus:outline-none"
+              placeholder={
+                targetActive ? "e.g. unexpected volatility" : "e.g. verified healthy"
+              }
             />
-          </label>
-          <div className="mt-3 flex items-center gap-2">
-            <button
+          </div>
+
+          {error ? (
+            <Alert role="alert" tone="error" className="mt-3">
+              {error}
+            </Alert>
+          ) : null}
+
+          <AlertDialogFooter>
+            <Button
               type="button"
+              variant="outline"
               disabled={pending}
-              onClick={handleConfirm}
-              className={`rounded-md px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-50 ${
-                targetActive ? "bg-rose-600 hover:bg-rose-500" : "bg-emerald-600 hover:bg-emerald-500"
-              }`}
+              onClick={() => {
+                setOpen(false);
+                setError(null);
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant={targetActive ? "danger" : "success"}
+              disabled={pending}
+              onClick={() => void handleConfirm()}
             >
               {pending
                 ? "Submitting..."
                 : targetActive
                   ? "Confirm Activate Kill Switch"
                   : "Confirm Resume Trading"}
-            </button>
-            <button
-              type="button"
-              disabled={pending}
-              onClick={() => {
-                setConfirming(false);
-                setError(null);
-              }}
-              className="rounded-md border border-slate-700 px-3 py-1.5 text-sm text-slate-300 hover:bg-slate-800 disabled:opacity-50"
-            >
-              Cancel
-            </button>
-          </div>
-        </div>
-      ) : null}
-
-      {error ? (
-        <p role="alert" className="mt-3 text-sm font-medium text-rose-300">
-          {error}
-        </p>
-      ) : null}
-    </section>
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </Card>
   );
 }

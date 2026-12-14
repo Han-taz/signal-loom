@@ -3,10 +3,16 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { DashboardClient } from "@/components/DashboardClient";
+import { ThemeProvider } from "@/design-system/theme-provider";
 import { SignalLoomApiClient, type FetchLike } from "@/lib/api";
 
 afterEach(() => {
   cleanup();
+  if (typeof window.localStorage?.clear === "function") {
+    window.localStorage.clear();
+  }
+  delete document.documentElement.dataset.theme;
+  delete document.documentElement.dataset.marketPalette;
 });
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -48,7 +54,15 @@ function defaultAccountPayload(krwEquity = "3700000") {
   };
 }
 
-describe("DashboardClient behavioral & safety guarantees (F.2, D.1)", () => {
+function renderDashboard(client: SignalLoomApiClient) {
+  return render(
+    <ThemeProvider>
+      <DashboardClient apiClient={client} pollIntervalMs={0} />
+    </ThemeProvider>,
+  );
+}
+
+describe("DashboardClient behavioral & safety guarantees (F.2, F.3, D.1)", () => {
   it("renders PAPER mode badge, balances, positions, and keeps Kill Switch non-optimistic on failure", async () => {
     let ksFailNext = true;
     const fakeFetch: FetchLike = async (input, init) => {
@@ -89,7 +103,7 @@ describe("DashboardClient behavioral & safety guarantees (F.2, D.1)", () => {
 
     const user = userEvent.setup();
     const client = new SignalLoomApiClient("http://test", fakeFetch);
-    render(<DashboardClient apiClient={client} pollIntervalMs={0} />);
+    renderDashboard(client);
 
     expect(await screen.findByTestId("trading-mode-badge")).toHaveTextContent(
       "PAPER MODE",
@@ -99,7 +113,7 @@ describe("DashboardClient behavioral & safety guarantees (F.2, D.1)", () => {
     expect(screen.getByText("NASDAQ:AAPL")).toBeInTheDocument();
     expect(screen.getByText("+$40.00")).toBeInTheDocument();
 
-    // Attempt Kill Switch activation when backend fails -> MUST NOT optimistically flip (F.2)
+    // Attempt Kill Switch activation via Radix AlertDialog when backend fails -> MUST NOT optimistically flip (F.2)
     await user.click(
       screen.getByRole("button", { name: "Activate Kill Switch..." }),
     );
@@ -122,6 +136,41 @@ describe("DashboardClient behavioral & safety guarantees (F.2, D.1)", () => {
         "ACTIVE — ALL NEW ORDERS BLOCKED",
       );
     });
+  });
+
+  it("switches Dark/Light theme and KR/Global market palette via DOM data attributes", async () => {
+    const fakeFetch: FetchLike = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/system/status")) {
+        return jsonResponse({
+          trading_mode: "paper",
+          broker: "kis",
+          kill_switch: {
+            active: false,
+            reason: "",
+            updated_at_utc: "2026-12-14T01:00:00+00:00",
+          },
+        });
+      }
+      if (url.endsWith("/api/v1/account/summary")) {
+        return jsonResponse(defaultAccountPayload());
+      }
+      return jsonResponse([]);
+    };
+
+    const user = userEvent.setup();
+    const client = new SignalLoomApiClient("http://test", fakeFetch);
+    renderDashboard(client);
+
+    await screen.findByTestId("trading-mode-badge");
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(document.documentElement.dataset.marketPalette).toBe("kr");
+
+    await user.click(screen.getByTestId("theme-toggle"));
+    expect(document.documentElement.dataset.theme).toBe("light");
+
+    await user.click(screen.getByTestId("market-palette-toggle"));
+    expect(document.documentElement.dataset.marketPalette).toBe("global");
   });
 
   it("surfaces backend risk rejection (422) on OrderIntent submission", async () => {
@@ -159,7 +208,7 @@ describe("DashboardClient behavioral & safety guarantees (F.2, D.1)", () => {
 
     const user = userEvent.setup();
     const client = new SignalLoomApiClient("http://test", fakeFetch);
-    render(<DashboardClient apiClient={client} pollIntervalMs={0} />);
+    renderDashboard(client);
 
     await screen.findByTestId("trading-mode-badge");
     await user.click(
@@ -205,20 +254,17 @@ describe("DashboardClient behavioral & safety guarantees (F.2, D.1)", () => {
 
     const user = userEvent.setup();
     const client = new SignalLoomApiClient("http://test", fakeFetch);
-    render(<DashboardClient apiClient={client} pollIntervalMs={0} />);
+    renderDashboard(client);
 
-    // Wait for first slow request to be in-flight
     await waitFor(() => {
       expect(accountCallCount).toBe(1);
     });
 
-    // Trigger a newer manual refresh that resolves immediately with 9,900,000 KRW
     await user.click(screen.getByRole("button", { name: /Refresh/i }));
     await waitFor(() => {
       expect(screen.getByTestId("krw-equity")).toHaveTextContent("9,900,000 KRW");
     });
 
-    // Now resolve the stale first request with old 1,100,000 KRW — must be ignored
     slowHolder.resolve?.(jsonResponse(defaultAccountPayload("1100000")));
     await new Promise((r) => setTimeout(r, 30));
     expect(screen.getByTestId("krw-equity")).toHaveTextContent("9,900,000 KRW");

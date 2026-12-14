@@ -124,6 +124,30 @@ class TestStaticInvariantGate(unittest.TestCase):
             violations, _, _ = run_checks(root)
             self.assertEqual(violations, [])
 
+    def test_f3_rejects_raw_palette_and_hex_in_feature_tsx_and_accepts_semantic_tokens(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(
+                root,
+                "frontend/src/components/BadCard.tsx",
+                'export function BadCard() { return <div className="bg-slate-900 text-rose-400" style={{ color: "#ff0000" }} />; }\n',
+            )
+            violations, _, _ = run_checks(root)
+            f3 = [v for v in violations if "[F.3]" in v]
+            self.assertEqual(len(f3), 2, violations)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(
+                root,
+                "frontend/src/components/GoodCard.tsx",
+                'export function GoodCard() { return <div className="bg-surface text-profit border-border" />; }\n',
+            )
+            violations, _, _ = run_checks(root)
+            self.assertEqual(violations, [])
+
 
 class TestGitConventionGate(unittest.TestCase):
     def test_branch_names_accept_valid_and_reject_invalid(self) -> None:

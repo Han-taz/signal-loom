@@ -1,5 +1,6 @@
 "use client";
 
+import { Badge } from "@/components/ui";
 import type { TradingMode } from "@/lib/schemas";
 
 interface TradingModeBadgeProps {
@@ -9,45 +10,33 @@ interface TradingModeBadgeProps {
 export function TradingModeBadge({ mode }: TradingModeBadgeProps) {
   if (mode === null) {
     return (
-      <span
-        data-testid="trading-mode-badge"
-        className="inline-flex items-center gap-2 rounded-full border border-slate-700 bg-slate-800 px-3 py-1 text-xs font-semibold tracking-wider text-slate-300 uppercase"
-      >
+      <Badge tone="neutral" data-testid="trading-mode-badge">
         CONNECTING
-      </span>
+      </Badge>
     );
   }
 
   if (mode === "live") {
     return (
-      <span
-        data-testid="trading-mode-badge"
-        className="inline-flex items-center gap-2 rounded-full border border-rose-500/60 bg-rose-950/80 px-3 py-1 text-xs font-bold tracking-wider text-rose-200 uppercase"
-      >
-        <span className="sl-live-dot h-2 w-2 rounded-full bg-rose-400" />
+      <Badge tone="live" data-testid="trading-mode-badge">
+        <span className="sl-live-dot h-2 w-2 rounded-full bg-live" />
         LIVE TRADING
-      </span>
+      </Badge>
     );
   }
 
   if (mode === "backtest") {
     return (
-      <span
-        data-testid="trading-mode-badge"
-        className="inline-flex items-center gap-2 rounded-full border border-sky-500/50 bg-sky-950/80 px-3 py-1 text-xs font-semibold tracking-wider text-sky-200 uppercase"
-      >
+      <Badge tone="backtest" data-testid="trading-mode-badge">
         BACKTEST
-      </span>
+      </Badge>
     );
   }
 
   return (
-    <span
-      data-testid="trading-mode-badge"
-      className="inline-flex items-center gap-2 rounded-full border border-amber-500/50 bg-amber-950/70 px-3 py-1 text-xs font-semibold tracking-wider text-amber-200 uppercase"
-    >
-      <span className="h-2 w-2 rounded-full bg-amber-400" />
+    <Badge tone="paper" data-testid="trading-mode-badge">
+      <span className="h-2 w-2 rounded-full bg-paper" />
       PAPER MODE
-    </span>
+    </Badge>
   );
 }

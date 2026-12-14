@@ -46,6 +46,10 @@ BARE_TYPE_IGNORE_RE = re.compile(r"#\s*type:\s*ignore(?:\s|$)(?!\[)")
 BARE_NOQA_RE = re.compile(r"#\s*noqa(?:\s|$)(?!:)")
 TS_IGNORE_RE = re.compile(r"@ts-ignore\b")
 BARE_ESLINT_DISABLE_RE = re.compile(r"eslint-disable(?:-next-line|-line)?\s*(?:\*/|$)")
+RAW_TAILWIND_COLOR_RE = re.compile(
+    r"\b(?:bg|text|border|ring|fill|stroke)-(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d{2,3}\b"
+)
+HEX_COLOR_RE = re.compile(r"['\"`][^'\"`]*#[0-9a-fA-F]{3,8}\b")
 
 
 def is_financial_name(name: str) -> bool:
@@ -137,6 +141,13 @@ def check_python_file(root: Path, path: Path, violations: list[str]) -> None:
 
 def check_frontend_file(root: Path, path: Path, violations: list[str]) -> None:
     rel = path.relative_to(root)
+    rel_posix = rel.as_posix()
+    is_feature_tsx = (
+        path.suffix == ".tsx"
+        and not rel_posix.startswith("frontend/src/design-system/")
+        and not rel_posix.startswith("frontend/src/components/ui/")
+        and not path.name.endswith(".test.tsx")
+    )
     source = path.read_text(encoding="utf-8")
     for lineno, line in enumerate(source.splitlines(), start=1):
         if TS_IGNORE_RE.search(line):
@@ -147,6 +158,16 @@ def check_frontend_file(root: Path, path: Path, violations: list[str]) -> None:
             violations.append(
                 f"[G.8] {rel}:{lineno}: bare 'eslint-disable' forbidden; name the exact rule"
             )
+        if is_feature_tsx:
+            raw_match = RAW_TAILWIND_COLOR_RE.search(line)
+            if raw_match:
+                violations.append(
+                    f"[F.3] {rel}:{lineno}: raw palette class '{raw_match.group(0)}' forbidden; use Design System semantic tokens/primitives"
+                )
+            if HEX_COLOR_RE.search(line):
+                violations.append(
+                    f"[F.3] {rel}:{lineno}: hardcoded hex color forbidden in feature UI; define a token in design-system/tokens.css"
+                )
 
 
 def run_checks(root: Path) -> tuple[list[str], int, int]:
