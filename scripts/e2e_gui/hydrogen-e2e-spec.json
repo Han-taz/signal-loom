@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "runner": "scripts/e2e_gui/run_gui_e2e.mjs",
+  "defaultOrigin": "http://127.0.0.1:3001",
+  "viewports": [{ "width": 1440, "height": 900 }, { "width": 390, "height": 844 }],
+  "modes": {
+    "browser": { "command": "ego-browser nodejs", "oracle": "runner exit 0 and complete JSON matrix" },
+    "computer": { "command": "orca computer", "oracle": "node scripts/e2e_gui/check_native.mjs <capture-directory> plus browser matrix", "readOnly": true }
+  },
+  "nativeCheckpoints": [
+    { "phase": "ko", "required": ["SignalLoom", "모의투자", "전략 스튜디오"], "absent": ["PAPER MODE"] },
+    { "phase": "en", "required": ["SignalLoom", "PAPER MODE", "Strategy Studio"], "absent": ["모의투자"] },
+    { "phase": "restored", "required": ["SignalLoom", "모의투자", "전략 스튜디오"], "absent": ["PAPER MODE"] },
+    { "phase": "design", "required": ["SignalLoom 디자인 시스템", "종목코드 입력", "005930"], "absent": ["000660"] },
+    { "phase": "typed", "required": ["SignalLoom 디자인 시스템", "종목코드 입력", "000660"], "absent": ["005930000660"] }
+  ],
+  "invariants": {
+    "tradingMode": "paper",
+    "remoteSuite": "visual",
+    "orderWrites": 0,
+    "consoleErrors": 0,
+    "pageErrors": 0,
+    "navigationStatus": 200,
+    "maxHorizontalOverflowPx": 0,
+    "minBoxWidthExclusive": 0,
+    "minBoxHeightExclusive": 0
+  },
+  "scenarios": [
+    {
+      "id": "S1", "title": "Dashboard and preferences", "route": "/", "suites": ["dashboard", "visual"],
+      "writes": [], "targets": ["trading-mode-badge", "krw-equity", "usd-equity", "locale-toggle", "theme-toggle", "market-palette-toggle"],
+      "assert": ["모의투자 → PAPER MODE → 모의투자", "KRW and USD amounts", "ko → en → ko", "--sl-canvas and body background change", "--sl-profit and --sl-loss and both swatches change"]
+    },
+    {
+      "id": "S2", "title": "Kill Switch persistence", "route": "/", "suites": ["dashboard"],
+      "writes": ["POST /risk/kill-switch"], "targets": ["kill-switch-trigger", "[role=alertdialog]", "#kill-switch-reason", "kill-switch-confirm", "kill-switch-status"],
+      "assert": ["idle scheduler and disarmed before confirm", "HTTP 200", "active after reload with owned reason", "active=false after cleanup"]
+    },
+    {
+      "id": "S3", "title": "Strategy DAG and persistence", "route": "/studio", "suites": ["studio"],
+      "writes": ["POST /workflows", "DELETE /workflows/{workflow}"], "targets": ["strategy-flow-canvas", ".react-flow__node", "#wf-id", "#wf-name", "#wf-policy", "save-workflow-btn"],
+      "assert": ["Samsung 6 nodes → AAPL 5 nodes", "HTTP 201 DRY_RUN", "saved name and ID after reload", "HTTP 204 and absent"]
+    },
+    {
+      "id": "S4", "title": "Samsung next-open backtest", "route": "/studio", "suites": ["studio"],
+      "writes": ["POST /backtests/run"], "targets": ["run-backtest-btn", "bt-total-return", "bt-total-fills", "svg polyline", "tbody tr"],
+      "assert": ["HTTP 200", "30 bars and 30 vertices", "return and fill KPIs match response", "3 fills and one row per fill"]
+    },
+    {
+      "id": "S5", "title": "Paused DRY_RUN schedule", "route": "/studio", "suites": ["studio"],
+      "writes": ["POST /workflows", "POST /schedules", "POST /schedules/{schedule}/run-now", "DELETE /schedules/{schedule}", "DELETE /workflows/{workflow}"],
+      "targets": ["#sched-id", "#sched-name", "#sched-wf", "#sched-policy", "create-schedule-btn", "run-schedule-{schedule}", "[role=status]"],
+      "assert": ["both creates HTTP 201", "owned workflow and disabled DRY_RUN schedule", "HTTP 200 dry_run submitted:0", "both deletes HTTP 204 and absent"]
+    },
+    {
+      "id": "S6", "title": "Design system showcase", "route": "/design-system", "suites": ["visual"],
+      "writes": [], "targets": ["h1", "#ds-input", "#ds-select", "table", "theme-toggle", "market-palette-toggle", "locale-toggle"],
+      "assert": ["SignalLoom 디자인 시스템 → SignalLoom Design System", "body and profit/loss colors match computed tokens", "original settings restored"]
+    }
+  ]
+}

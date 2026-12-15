@@ -1,67 +1,20 @@
-import type {
-  HTMLAttributes,
-  TableHTMLAttributes,
-  TdHTMLAttributes,
-  ThHTMLAttributes,
-} from "react";
+"use client";
 
-import { cn } from "@/lib/utils";
+import { Table as AstryxTable } from "@astryxdesign/core/Table";
+import type { ReactNode } from "react";
 
-export function Table({
-  className,
-  ...props
-}: TableHTMLAttributes<HTMLTableElement>) {
+export {
+  TableBody,
+  TableCell,
+  TableHeaderCell as TableHead,
+  TableHeader,
+  TableRow,
+} from "@astryxdesign/core/Table";
+
+export function Table({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <div className="overflow-x-auto">
-      <table className={cn("w-full text-left text-sm", className)} {...props} />
+    <div className="sl-tabular min-w-0 overflow-x-auto rounded-lg bg-surface">
+      <AstryxTable hasHover density="balanced" className={className}>{children}</AstryxTable>
     </div>
   );
-}
-
-export function TableHeader({
-  className,
-  ...props
-}: HTMLAttributes<HTMLTableSectionElement>) {
-  return (
-    <thead
-      className={cn(
-        "border-b border-border text-xs font-semibold tracking-wider text-muted-foreground uppercase",
-        className,
-      )}
-      {...props}
-    />
-  );
-}
-
-export function TableBody({
-  className,
-  ...props
-}: HTMLAttributes<HTMLTableSectionElement>) {
-  return <tbody className={cn("divide-y divide-border", className)} {...props} />;
-}
-
-export function TableRow({
-  className,
-  ...props
-}: HTMLAttributes<HTMLTableRowElement>) {
-  return (
-    <tr
-      className={cn("transition-colors hover:bg-surface-elevated/60", className)}
-      {...props}
-    />
-  );
-}
-
-export function TableHead({
-  className,
-  ...props
-}: ThHTMLAttributes<HTMLTableCellElement>) {
-  return <th className={cn("py-2 pr-4 font-semibold", className)} {...props} />;
-}
-
-export function TableCell({
-  className,
-  ...props
-}: TdHTMLAttributes<HTMLTableCellElement>) {
-  return <td className={cn("py-2.5 pr-4", className)} {...props} />;
 }

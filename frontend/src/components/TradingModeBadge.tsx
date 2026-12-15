@@ -1,45 +1,16 @@
 "use client";
 
-import { Badge } from "@/components/ui";
+import { Badge } from "@astryxdesign/core/Badge";
 import { useI18n } from "@/design-system/i18n";
 import type { TradingMode } from "@/lib/schemas";
 
-interface TradingModeBadgeProps {
-  mode: TradingMode | null;
-}
-
-export function TradingModeBadge({ mode }: TradingModeBadgeProps) {
+export function TradingModeBadge({ mode }: { mode: TradingMode | null }) {
   const { messages } = useI18n();
-
-  if (mode === null) {
-    return (
-      <Badge tone="neutral" data-testid="trading-mode-badge">
-        {messages.tradingMode.connecting}
-      </Badge>
-    );
-  }
-
-  if (mode === "live") {
-    return (
-      <Badge tone="live" data-testid="trading-mode-badge">
-        <span className="sl-live-dot h-2 w-2 rounded-full bg-live" />
-        {messages.tradingMode.live}
-      </Badge>
-    );
-  }
-
-  if (mode === "backtest") {
-    return (
-      <Badge tone="backtest" data-testid="trading-mode-badge">
-        {messages.tradingMode.backtest}
-      </Badge>
-    );
-  }
-
+  const variants = { live: "error", paper: "warning", backtest: "info", connecting: "neutral" } as const;
+  const key = mode ?? "connecting";
   return (
-    <Badge tone="paper" data-testid="trading-mode-badge">
-      <span className="h-2 w-2 rounded-full bg-paper" />
-      {messages.tradingMode.paper}
-    </Badge>
+    <span data-testid="trading-mode-badge">
+      <Badge variant={variants[key]} label={messages.tradingMode[key]} />
+    </span>
   );
 }

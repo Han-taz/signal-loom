@@ -1,5 +1,7 @@
 "use client";
 
+import { InternationalizationProvider } from "@astryxdesign/core/i18n";
+import korean from "@astryxdesign/core/locales/ko-KR.generated.js";
 import {
   createContext,
   useCallback,
@@ -15,8 +17,82 @@ import type { OrderSide, OrderStatus } from "@/lib/schemas";
 export type Locale = "ko" | "en";
 
 const STORAGE_LOCALE_KEY = "signalloom.locale";
+const ASTRYX_MESSAGES = { "ko-KR": korean };
 
 export interface Messages {
+  workspace: {
+    dashboard: string;
+    nav: string;
+    navToggle: string;
+    daily: string;
+    asOf: string;
+    unavailable: string;
+    blocked: string;
+    normal: string;
+    halted: string;
+    unknown: string;
+    builder: string;
+    canvas: string;
+    view: string;
+    add: string;
+    edit: string;
+    sample: string;
+    noSample: string;
+    stale: string;
+    results: string;
+    fills: string;
+    schedules: string;
+    json: string;
+    lookback: string;
+    period: string;
+    indicator: string;
+    sma: string;
+    ema: string;
+    momentum: string;
+    source: string;
+    infer: string;
+    left: string;
+    leftField: string;
+    right: string;
+    rightField: string;
+    threshold: string;
+    comparison: string;
+    above: string;
+    below: string;
+    then: string;
+    otherwise: string;
+    bull: string;
+    bear: string;
+    neutral: string;
+    size: string;
+    fixed: string;
+    fraction: string;
+    exit: string;
+    offset: string;
+    weight: string;
+    drift: string;
+    addWeight: string;
+    remove: string;
+    symbol: string;
+    duplicate: string;
+    next: string;
+    policyAuto: string;
+    policyDry: string;
+    policyApproval: string;
+    min: string;
+    max: string;
+    equity: string;
+    drawdown: string;
+    tax: string;
+    colors: string;
+    profit: string;
+    loss: string;
+    appearance: string;
+    bars: string;
+    wins: string;
+    losses: string;
+    sampleSchedule: string;
+  };
   controls: {
     localeToggleAria: string;
     localeToggleLabel: string;
@@ -160,8 +236,6 @@ export interface Messages {
     savedEmpty: string;
     loadSaved: string;
     deleteSaved: string;
-    nodePaletteTitle: string;
-    addNodeHint: string;
     workflowIdLabel: string;
     workflowNameLabel: string;
     executionPolicyLabel: string;
@@ -171,14 +245,8 @@ export interface Messages {
     saveFailed: string;
     runBacktest: string;
     runningBacktest: string;
-    inspectorTitle: string;
     inspectorEmpty: string;
-    nodeIdLabel: string;
-    nodeTypeLabel: string;
     deleteNode: string;
-    configJsonLabel: string;
-    applyJson: string;
-    invalidJson: string;
     backtestTitle: string;
     backtestDesc: string;
     initialCashKrw: string;
@@ -239,6 +307,79 @@ export interface Messages {
 
 export const MESSAGES: Record<Locale, Messages> = {
   ko: {
+    workspace: {
+      dashboard: "운영 대시보드",
+      nav: "작업 공간",
+      navToggle: "메뉴 접기 또는 펼치기",
+      daily: "오늘 손익",
+      asOf: "기준",
+      unavailable: "데이터를 확인할 수 없습니다.",
+      blocked: "거래가 중지되었거나 상태를 확인할 수 없어 주문할 수 없습니다.",
+      normal: "거래 가능",
+      halted: "주문 차단",
+      unknown: "상태 미확인",
+      builder: "간편 빌더",
+      canvas: "노드 캔버스",
+      view: "편집 방식",
+      add: "노드 추가",
+      edit: "선택한 노드 설정",
+      sample: "샘플 데이터 · 실시간 아님",
+      noSample: "일치하는 샘플이 없습니다. 삼성전자, AAPL, MSFT 중 같은 통화의 종목을 선택하세요.",
+      stale: "전략 또는 설정이 변경되었습니다. 백테스트를 다시 실행하세요.",
+      results: "백테스트",
+      fills: "체결 내역",
+      schedules: "스케줄러",
+      json: "고급 JSON 보기",
+      lookback: "조회 기간 (봉)",
+      period: "지표 기간 (봉)",
+      indicator: "기술 지표",
+      sma: "단순 이동평균",
+      ema: "지수 이동평균",
+      momentum: "모멘텀",
+      source: "입력 노드",
+      infer: "연결에서 자동 선택",
+      left: "기준 지표",
+      leftField: "기준 필드",
+      right: "비교 지표",
+      rightField: "비교 필드",
+      threshold: "기준값",
+      comparison: "비교 조건",
+      above: "상향 돌파",
+      below: "하향 돌파",
+      then: "조건 충족 시",
+      otherwise: "그 외",
+      bull: "상승",
+      bear: "하락",
+      neutral: "중립",
+      size: "수량 계산 방식",
+      fixed: "고정 수량",
+      fraction: "자산 비중 (0~1)",
+      exit: "하락 신호에 전량 매도",
+      offset: "지정가 조정 (bp)",
+      weight: "목표 비중 (0~1)",
+      drift: "허용 편차 (0~0.5)",
+      addWeight: "종목 추가",
+      remove: "제거",
+      symbol: "거래소:종목코드",
+      duplicate: "동일한 종목을 두 번 추가할 수 없습니다.",
+      next: "다음 단계",
+      policyAuto: "자동 주문",
+      policyDry: "신호만 확인",
+      policyApproval: "승인 후 주문",
+      min: "최저",
+      max: "최고",
+      equity: "평가자산",
+      drawdown: "낙폭",
+      tax: "세금",
+      colors: "금융 색상",
+      profit: "이익",
+      loss: "손실",
+      appearance: "화면 설정",
+      bars: "봉 수",
+      wins: "승",
+      losses: "패",
+      sampleSchedule: "모의투자 주기 실행",
+    },
     controls: {
       localeToggleAria: "표시 언어 전환 (한국어 / 영어)",
       localeToggleLabel: "EN",
@@ -270,8 +411,8 @@ export const MESSAGES: Record<Locale, Messages> = {
       statusActive: "발동됨 — 모든 신규 주문 차단",
       statusDisarmed: "해제됨 — 리스크 엔진 정상 가동",
       reasonPrefix: "사유",
-      resumeAction: "거래 재개...",
-      activateAction: "킬 스위치 발동...",
+      resumeAction: "거래 재개",
+      activateAction: "긴급 중지",
       dialogActivateTitle: "전역 킬 스위치를 발동할까요?",
       dialogDisarmTitle: "전역 킬 스위치를 해제할까요?",
       dialogActivateDesc:
@@ -304,10 +445,10 @@ export const MESSAGES: Record<Locale, Messages> = {
       empty: "보유 중인 종목이 없습니다.",
     },
     orderForm: {
-      regionLabel: "주문 의도 제출",
-      title: "테스트 주문 의도 제출 (리스크 검증)",
+      regionLabel: "주문 요청",
+      title: "수동 주문",
       description:
-        "모든 주문 의도는 한국투자증권(KIS) 전송 전 RiskManager와 ExecutionEngine을 반드시 통과합니다.",
+        "주문 요청은 위험 한도를 확인한 뒤 증권사에 전달됩니다.",
       exchange: "거래소",
       exchangeKrx: "KRX (한국)",
       exchangeNasdaq: "NASDAQ (미국)",
@@ -321,16 +462,16 @@ export const MESSAGES: Record<Locale, Messages> = {
       orderType: "주문유형",
       orderTypeLimit: "지정가 (LIMIT)",
       orderTypeMarket: "시장가 (KRX 전용)",
-      quantity: "수량 (Decimal)",
-      limitPrice: "지정가 (Decimal)",
-      referencePrice: "기준가 (Decimal)",
+      quantity: "수량",
+      limitPrice: "지정가",
+      referencePrice: "기준가",
       rationale: "주문 사유",
-      defaultRationale: "대시보드 수동 테스트 주문",
-      submit: "주문 의도 제출",
+      defaultRationale: "대시보드 수동 주문",
+      submit: "주문 요청",
       submitting: "주문 제출 중...",
       invalidFields: "주문 입력값이 올바르지 않습니다.",
       submitFailed: "주문 제출에 실패했습니다.",
-      submittedPrefix: "주문 의도가 접수되었습니다",
+      submittedPrefix: "주문 요청이 접수되었습니다",
     },
     orderLog: {
       title: "주문 감사 로그",
@@ -371,35 +512,33 @@ export const MESSAGES: Record<Locale, Messages> = {
     designSystem: {
       title: "SignalLoom 디자인 시스템",
       subtitle:
-        "CSS 시맨틱 토큰 기반 shadcn/ui + Radix UI 컴포넌트 (다크/라이트 및 KR/글로벌 시장 팔레트 지원)",
+        "Meta Astryx Neutral · 한국과 글로벌 시장의 손익 색상",
       backToDashboard: "대시보드로 돌아가기",
       tokensTitle: "시맨틱 컬러 토큰",
       tokensDesc:
-        "상단의 다크/라이트 및 KR/글로벌 팔레트를 전환해 JS 스타일 계산 없이 토큰이 바뀌는지 확인하세요 (F.1, F.3).",
+        "시장에 따라 손익 색상이 바뀝니다. 거래 중지와 경고 색상은 그대로 유지됩니다.",
       buttonsBadgesTitle: "버튼 및 배지",
       alertsFormsTitle: "알림 및 폼 컨트롤",
       alertInfo: "안내: KIS 모의투자 어댑터 기본 속도 제한은 1.0 TPS입니다.",
-      alertSuccess: "성공: 주문 의도가 RiskManager 검증을 통과했습니다.",
+      alertSuccess: "주문 요청이 위험 한도 검사를 통과했습니다.",
       alertWarning: "경고: 시세 피드를 다시 연결하는 중입니다.",
       alertError: "오류: 전역 킬 스위치가 활성화되어 있습니다.",
       tickerInput: "종목코드 입력",
       exchangeSelect: "거래소 선택",
-      tableTitle: "고정폭(Tabular) 금융 테이블",
+      tableTitle: "금융 테이블 예시",
       approved: "승인",
       rejected: "거부",
       neutral: "기본",
     },
     studio: {
       title: "비주얼 전략 스튜디오",
-      subtitle: "노드 기반 DAG 전략 편집 · SQLite 저장 · 결정론적 백테스트 시뮬레이터",
+      subtitle: "전략을 선택하고 단계별 설정을 바꿔 성과를 비교하세요.",
       backToDashboard: "대시보드로",
       presetsTitle: "기본 전략 프리셋",
       savedTitle: "저장된 전략",
       savedEmpty: "저장된 전략이 아직 없습니다.",
       loadSaved: "불러오기",
       deleteSaved: "삭제",
-      nodePaletteTitle: "노드 팔레트",
-      addNodeHint: "클릭하여 캔버스에 노드 추가",
       workflowIdLabel: "전략 ID",
       workflowNameLabel: "전략 이름",
       executionPolicyLabel: "실행 정책",
@@ -409,17 +548,11 @@ export const MESSAGES: Record<Locale, Messages> = {
       saveFailed: "전략 저장에 실패했습니다",
       runBacktest: "백테스트 실행",
       runningBacktest: "백테스트 실행 중...",
-      inspectorTitle: "노드 설정 인스펙터",
       inspectorEmpty: "캔버스에서 노드를 클릭해 설정을 편집하세요.",
-      nodeIdLabel: "노드 ID",
-      nodeTypeLabel: "노드 타입",
       deleteNode: "노드 삭제",
-      configJsonLabel: "노드 설정 (JSON)",
-      applyJson: "설정 적용",
-      invalidJson: "올바른 JSON 객체 형식이 아닙니다.",
-      backtestTitle: "결정론적 백테스트 리포트",
+      backtestTitle: "시뮬레이션 설정",
       backtestDesc:
-        "실전과 동일한 RiskManager + ExecutionEngine 및 KR/US 수수료·매도세·슬리피지를 적용합니다.",
+        "실제 주문 없이 수수료, 세금, 슬리피지를 반영합니다.",
       initialCashKrw: "초기 자본 (KRW)",
       initialCashUsd: "초기 자본 (USD)",
       fillTimingLabel: "체결 타이밍",
@@ -441,18 +574,18 @@ export const MESSAGES: Record<Locale, Messages> = {
       realizedPnl: "실현손익",
       reason: "사유",
       timestamp: "시각 (UTC)",
-      backtestEmpty: "상단의 '백테스트 실행' 버튼을 눌러 결과를 확인하세요.",
+      backtestEmpty: "백테스트를 실행하면 성과와 체결 내역을 확인할 수 있습니다.",
       categories: {
         data: "데이터",
         indicator: "지표",
         signal: "신호",
-        sizing: "사이징",
+        sizing: "투자 규모",
         execution: "주문",
         rebalance: "리밸런싱",
       },
       scheduler: {
-        title: "자동매매 스케줄러 (모의/실전 실행 루프)",
-        desc: "저장된 전략을 정규장 시간(KRX/US)에 맞춰 주기 실행하고 RiskManager → KIS → Mattermost로 연결합니다.",
+        title: "자동 실행 설정",
+        desc: "저장한 전략을 지정된 주기로 실행합니다. 새 스케줄은 일시중지 상태로 등록됩니다.",
         scheduleId: "스케줄 ID",
         scheduleName: "스케줄 이름",
         workflowId: "대상 저장 전략",
@@ -476,6 +609,79 @@ export const MESSAGES: Record<Locale, Messages> = {
     },
   },
   en: {
+    workspace: {
+      dashboard: "Dashboard",
+      nav: "Workspace",
+      navToggle: "Toggle navigation",
+      daily: "Daily P&L",
+      asOf: "As of",
+      unavailable: "Data unavailable.",
+      blocked: "Trading is halted or unconfirmed. Orders are disabled.",
+      normal: "Trading enabled",
+      halted: "Orders blocked",
+      unknown: "Status unknown",
+      builder: "Guided builder",
+      canvas: "Node canvas",
+      view: "Editor mode",
+      add: "Add node",
+      edit: "Edit selected node",
+      sample: "Sample data · Not live",
+      noSample: "No matching samples. Choose Samsung, AAPL or MSFT in one currency.",
+      stale: "The strategy or settings changed. Run a new backtest.",
+      results: "Backtest",
+      fills: "Fills",
+      schedules: "Scheduler",
+      json: "View advanced JSON",
+      lookback: "Lookback (bars)",
+      period: "Indicator period (bars)",
+      indicator: "Indicator",
+      sma: "Simple moving average",
+      ema: "Exponential moving average",
+      momentum: "Momentum",
+      source: "Input node",
+      infer: "Infer from connection",
+      left: "Left input",
+      leftField: "Left field",
+      right: "Right input",
+      rightField: "Right field",
+      threshold: "Threshold",
+      comparison: "Comparison",
+      above: "Crosses above",
+      below: "Crosses below",
+      then: "When true",
+      otherwise: "Otherwise",
+      bull: "Bullish",
+      bear: "Bearish",
+      neutral: "Neutral",
+      size: "Sizing method",
+      fixed: "Fixed quantity",
+      fraction: "Equity fraction (0–1)",
+      exit: "Exit on bearish signal",
+      offset: "Limit offset (bp)",
+      weight: "Target weight (0–1)",
+      drift: "Drift threshold (0–0.5)",
+      addWeight: "Add symbol",
+      remove: "Remove",
+      symbol: "Exchange:ticker",
+      duplicate: "Each symbol must be unique.",
+      next: "Next step",
+      policyAuto: "Automatic orders",
+      policyDry: "Dry run",
+      policyApproval: "Approval required",
+      min: "Min",
+      max: "Max",
+      equity: "Equity",
+      drawdown: "Drawdown",
+      tax: "Tax",
+      colors: "Market colors",
+      profit: "Profit",
+      loss: "Loss",
+      appearance: "Display settings",
+      bars: "Bars",
+      wins: "Wins",
+      losses: "Losses",
+      sampleSchedule: "Paper trading loop",
+    },
     controls: {
       localeToggleAria: "Switch display language (Korean / English)",
       localeToggleLabel: "한국어",
@@ -542,9 +748,9 @@ export const MESSAGES: Record<Locale, Messages> = {
     },
     orderForm: {
       regionLabel: "Submit Order Intent",
-      title: "Submit Test OrderIntent (Risk-Gated)",
+      title: "Manual order",
       description:
-        "Every intent passes RiskManager and ExecutionEngine before reaching KIS.",
+        "Orders are checked against risk limits before routing to the broker.",
       exchange: "Exchange",
       exchangeKrx: "KRX (Korea)",
       exchangeNasdaq: "NASDAQ (US)",
@@ -558,16 +764,16 @@ export const MESSAGES: Record<Locale, Messages> = {
       orderType: "Order Type",
       orderTypeLimit: "LIMIT",
       orderTypeMarket: "MARKET (KRX only)",
-      quantity: "Quantity (Decimal)",
-      limitPrice: "Limit Price (Decimal)",
-      referencePrice: "Reference Price (Decimal)",
+      quantity: "Quantity",
+      limitPrice: "Limit Price",
+      referencePrice: "Reference Price",
       rationale: "Rationale",
-      defaultRationale: "manual dashboard test intent",
-      submit: "Submit OrderIntent",
-      submitting: "Submitting Intent...",
-      invalidFields: "Invalid order intent fields",
+      defaultRationale: "Manual dashboard order",
+      submit: "Request order",
+      submitting: "Submitting...",
+      invalidFields: "Check the order details.",
       submitFailed: "Order submission failed",
-      submittedPrefix: "OrderIntent submitted",
+      submittedPrefix: "Order request received",
     },
     orderLog: {
       title: "Order Audit Log",
@@ -608,35 +814,33 @@ export const MESSAGES: Record<Locale, Messages> = {
     designSystem: {
       title: "SignalLoom Design System",
       subtitle:
-        "shadcn/ui + Radix UI primitives powered by CSS semantic tokens (Dark/Light & KR/Global market palettes)",
+        "Meta Astryx Neutral · Korean and global market color conventions",
       backToDashboard: "Back to Dashboard",
       tokensTitle: "Semantic Color Tokens",
       tokensDesc:
-        "Toggle Dark/Light and KR/Global controls above to verify token transitions without JS style math (F.1, F.3).",
+        "Market colors change with the palette. Halt and warning colors stay the same.",
       buttonsBadgesTitle: "Buttons & Badges",
       alertsFormsTitle: "Alerts & Form Controls",
       alertInfo: "Info: KIS Paper adapter default rate limit is 1.0 TPS.",
-      alertSuccess: "Success: OrderIntent passed RiskManager.",
+      alertSuccess: "The order passed risk checks.",
       alertWarning: "Warning: Market data feed reconnecting.",
       alertError: "Error: Global Kill Switch is active.",
       tickerInput: "Ticker Input",
       exchangeSelect: "Exchange Select",
-      tableTitle: "Tabular Financial Table",
+      tableTitle: "Sample financial table",
       approved: "Approved",
       rejected: "Rejected",
       neutral: "Neutral",
     },
     studio: {
       title: "Visual Strategy Studio",
-      subtitle: "Node DAG Strategy Editor · SQLite Persistence · Deterministic Replay Backtester",
+      subtitle: "Choose a strategy, adjust its steps and compare results.",
       backToDashboard: "Dashboard",
       presetsTitle: "Strategy Presets",
       savedTitle: "Saved Workflows",
       savedEmpty: "No saved workflows yet.",
       loadSaved: "Load",
       deleteSaved: "Delete",
-      nodePaletteTitle: "Node Palette",
-      addNodeHint: "Click to add a node to canvas",
       workflowIdLabel: "Workflow ID",
       workflowNameLabel: "Workflow Name",
       executionPolicyLabel: "Execution Policy",
@@ -646,17 +850,11 @@ export const MESSAGES: Record<Locale, Messages> = {
       saveFailed: "Failed to save workflow",
       runBacktest: "Run Backtest",
       runningBacktest: "Running Backtest...",
-      inspectorTitle: "Node Inspector",
       inspectorEmpty: "Select a node on the canvas to inspect or edit its config.",
-      nodeIdLabel: "Node ID",
-      nodeTypeLabel: "Node Type",
       deleteNode: "Delete Node",
-      configJsonLabel: "Node Config (JSON)",
-      applyJson: "Apply Config",
-      invalidJson: "Must be a valid JSON object.",
-      backtestTitle: "Deterministic Backtest Report",
+      backtestTitle: "Simulation settings",
       backtestDesc:
-        "Replays historical bars through RiskManager + ExecutionEngine with exact Decimal KR/US fees, sell tax, and slippage.",
+        "Includes fees, taxes and slippage without placing real orders.",
       initialCashKrw: "Initial Cash (KRW)",
       initialCashUsd: "Initial Cash (USD)",
       fillTimingLabel: "Fill Timing",
@@ -689,7 +887,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       },
       scheduler: {
         title: "Auto-Trading Scheduler (Paper/Live Loop)",
-        desc: "Runs saved workflows periodically during KR/US regular hours through RiskManager → KIS → Mattermost.",
+        desc: "Run a saved strategy at a fixed interval. New schedules start paused.",
         scheduleId: "Schedule ID",
         scheduleName: "Schedule Name",
         workflowId: "Saved Workflow",
@@ -776,7 +974,13 @@ export function I18nProvider({
     [locale, setLocale, toggleLocale],
   );
 
-  return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
+  return (
+    <I18nContext.Provider value={value}>
+      <InternationalizationProvider locale={locale === "ko" ? "ko-KR" : "en"} messages={ASTRYX_MESSAGES}>
+        {children}
+      </InternationalizationProvider>
+    </I18nContext.Provider>
+  );
 }
 
 export function useI18n(): I18nContextValue {

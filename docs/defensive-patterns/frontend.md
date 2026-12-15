@@ -6,6 +6,7 @@ Review checks for `frontend/` Next.js dashboard and `@xyflow/react` strategy stu
 
 - **Defect prevented:** Slow responses from an earlier balance/order poll arriving after a newer WebSocket update and reverting the UI to stale numbers.
 - **Review check:** Cancel in-flight fetches with `AbortController` on unmount/parameter change, and ignore responses older than the latest sequence number or server timestamp.
+- **Kill Switch:** Invalidate and abort outstanding polls before a mutation. Skip polling until it settles. Block manual orders and non-dry-run schedule starts when trading is halted, pending confirmation or unverified. A failed mutation must not flip the last confirmed state.
 
 ## Make TradingMode (PAPER vs LIVE) and Kill Switch unmistakable
 

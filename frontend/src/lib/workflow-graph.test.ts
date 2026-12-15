@@ -2,12 +2,22 @@ import { describe, expect, it } from "vitest";
 
 import {
   flowToWorkflowGraph,
+  resolveSamples,
   STRATEGY_PRESETS,
   workflowGraphToFlow,
 } from "@/lib/workflow-graph";
 import { WorkflowGraphSchema } from "@/lib/workflow-schemas";
 
 describe("WorkflowGraph <-> React Flow serialization round-trip (docs/testing.md)", () => {
+  it("selects only the requested symbol series and rejects missing or mixed-currency inputs", () => {
+    const [korea, apple, pair] = STRATEGY_PRESETS.map((preset) => workflowGraphToFlow(preset.graph).nodes);
+    expect(resolveSamples(pair!)).toMatchObject({ currency: "USD", bars: STRATEGY_PRESETS[2]!.sampleBars });
+    expect(resolveSamples([...apple!, ...pair!])?.bars).toEqual(STRATEGY_PRESETS[2]!.sampleBars);
+    expect(resolveSamples([...korea!, ...apple!])).toBeNull();
+    expect(resolveSamples([])).toBeNull();
+    expect(resolveSamples([{ ...apple![0]!, data: { ...apple![0]!.data, config: {} } }])).toBeNull();
+  });
+
   it("preserves exact nodes, configs, integer ui_position, and edges across round-trip for every preset", () => {
     for (const preset of STRATEGY_PRESETS) {
       const flow = workflowGraphToFlow(preset.graph);

@@ -1,4 +1,13 @@
-@import "tailwindcss";
+@layer reset, theme, base, astryx-base, astryx-theme, components, utilities;
+
+@import '@astryxdesign/theme-neutral/fonts.css';
+@import 'tailwindcss/theme.css' layer(theme);
+@import 'tailwindcss/preflight.css' layer(base);
+@import '@astryxdesign/core/reset.css';
+@import '@astryxdesign/core/astryx.css';
+@import '@astryxdesign/theme-neutral/theme.css';
+@import '@astryxdesign/core/tailwind-theme.css';
+@import 'tailwindcss/utilities.css' layer(utilities);
 @import "@xyflow/react/dist/style.css";
 @import "../design-system/tokens.css";
 
@@ -64,8 +73,36 @@
 body {
   background-color: var(--sl-canvas);
   color: var(--sl-foreground);
-  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: var(--font-family-body), system-ui, sans-serif;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
 }
+
+summary, button:not(:disabled) { cursor: pointer; }
+
+.sl-workspace {
+  width: min(100%, 1490px);
+  margin-inline: auto;
+  padding: clamp(1rem, 3vw, 2.75rem);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.5rem;
+  container-type: inline-size;
+}
+
+.sl-editor {
+  display: grid;
+  gap: 1.5rem;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+}
+
+@container (max-width: 680px) {
+  .sl-editor { grid-template-columns: minmax(0, 1fr); }
+  .sl-builder-steps { display: flex; overflow-x: auto; }
+  .sl-builder-steps button { min-width: 12rem; }
+}
+
+.sl-flow-surface { height: clamp(385px, 52vh, 650px); }
 
 .sl-tabular {
   font-variant-numeric: tabular-nums;

@@ -1,10 +1,10 @@
+import "./globals.css";
+
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 
 import { I18nProvider } from "@/design-system/i18n";
 import { ThemeProvider } from "@/design-system/theme-provider";
-
-import "./globals.css";
 
 export const metadata: Metadata = {
   title: "SignalLoom — 자동매매 운영 대시보드",

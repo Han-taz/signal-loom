@@ -1,5 +1,9 @@
 "use client";
 
+import { LinkProvider } from "@astryxdesign/core/Link";
+import { Theme } from "@astryxdesign/core/theme";
+import { neutralTheme } from "@astryxdesign/theme-neutral/built";
+import Link from "next/link";
 import {
   createContext,
   useCallback,
@@ -122,7 +126,11 @@ export function ThemeProvider({
   );
 
   return (
-    <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>
+    <ThemeContext.Provider value={value}>
+      <Theme theme={neutralTheme} mode={theme}>
+        <LinkProvider component={Link}>{children}</LinkProvider>
+      </Theme>
+    </ThemeContext.Provider>
   );
 }
 

@@ -3,7 +3,7 @@
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 
 import { Badge } from "@/components/ui";
-import { useI18n } from "@/design-system/i18n";
+import { useI18n, type Messages } from "@/design-system/i18n";
 import type { StrategyFlowNode } from "@/lib/workflow-graph";
 import type { NodeCategory } from "@/lib/workflow-schemas";
 
@@ -26,9 +26,11 @@ function badgeToneForCategory(
   }
 }
 
-function summarizeConfig(config: Record<string, unknown>): string {
+export function summarizeConfig(config: Record<string, unknown>, messages: Messages): string {
+  const { workspace } = messages;
   if (typeof config.indicator === "string" && config.period !== undefined) {
-    return `${config.indicator.toUpperCase()}(${String(config.period)})`;
+    const name = config.indicator === "momentum_pct" ? workspace.momentum : config.indicator.toUpperCase();
+    return `${name} (${String(config.period)})`;
   }
   if (
     typeof config.symbol === "object" &&
@@ -44,15 +46,16 @@ function summarizeConfig(config: Record<string, unknown>): string {
       typeof config.right_node_id === "string"
         ? config.right_node_id
         : String(config.threshold ?? "");
-    return `${String(config.left_node_id ?? "")} ${config.operator} ${rhs}`;
+    const operators: Record<string, string> = { gt: ">", gte: "≥", lt: "<", lte: "≤", crosses_above: workspace.above, crosses_below: workspace.below };
+    return `${String(config.left_node_id ?? "")} ${operators[config.operator] ?? config.operator} ${rhs}`;
   }
   if (typeof config.sizing_mode === "string") {
     return config.sizing_mode === "fixed_qty"
-      ? `qty=${String(config.fixed_quantity ?? "")}`
-      : `equity=${String(config.equity_fraction ?? "")}`;
+      ? `${workspace.fixed} · ${String(config.fixed_quantity ?? "")}`
+      : `${workspace.fraction} · ${String(config.equity_fraction ?? "")}`;
   }
   if (typeof config.order_kind === "string" && !("target_weights" in config)) {
-    return `order=${config.order_kind.toUpperCase()}`;
+    return config.order_kind === "limit" ? messages.orderKind.limit : messages.orderKind.market;
   }
   if (
     typeof config.target_weights === "object" &&
@@ -63,7 +66,7 @@ function summarizeConfig(config: Record<string, unknown>): string {
     );
     return entries.map(([k, v]) => `${k.split(":")[1] ?? k}:${String(v)}`).join(" ");
   }
-  return "configured";
+  return "—";
 }
 
 export function StrategyNodeCard({
@@ -76,7 +79,7 @@ export function StrategyNodeCard({
 
   return (
     <div
-      className={`min-w-[190px] rounded-lg border bg-surface px-3 py-2.5 shadow-sm transition-colors ${
+      className={`w-[210px] rounded-lg border bg-surface px-3 py-2.5 shadow-sm transition-colors ${
         selected
           ? "border-ring ring-2 ring-ring"
           : "border-border-strong hover:border-accent"
@@ -102,7 +105,7 @@ export function StrategyNodeCard({
         {id}
       </p>
       <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
-        {summarizeConfig(data.config)}
+        {summarizeConfig(data.config, messages)}
       </p>
 
       <Handle

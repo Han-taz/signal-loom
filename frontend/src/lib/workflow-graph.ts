@@ -1,5 +1,7 @@
 import type { Edge, Node } from "@xyflow/react";
 
+import { SymbolSchema } from "@/lib/schemas";
+
 import type {
   ExecutionPolicy,
   NodeCategory,
@@ -144,24 +146,24 @@ function buildSampleBars(
   ticker: string,
   closes: readonly string[],
   startIsoDay: string,
-  spread: number,
+  spread: bigint,
 ): OHLCVBar[] {
   const baseMs = Date.parse(`${startIsoDay}T06:00:00Z`);
   return closes.map((rawClose, idx) => {
-    const closeNum = Number(rawClose);
-    const prevClose = idx > 0 ? Number(closes[idx - 1]) : closeNum;
-    const openVal = prevClose;
-    const highVal = Math.max(openVal, closeNum) + spread;
-    const lowVal = Math.max(1, Math.min(openVal, closeNum) - spread);
-    const fmt = (n: number) =>
-      exchange === "KRX" ? String(Math.round(n)) : n.toFixed(2);
+    const open = closes[idx - 1] ?? rawClose;
+    const closeUnits = BigInt(rawClose.replace(".", ""));
+    const openUnits = BigInt(open.replace(".", ""));
+    const high = (closeUnits > openUnits ? closeUnits : openUnits) + spread;
+    const low = (closeUnits < openUnits ? closeUnits : openUnits) - spread;
+    const fmt = (units: bigint) => exchange === "KRX" ? String(units)
+      : `${units / 100n}.${String(units % 100n).padStart(2, "0")}`;
     const ts = new Date(baseMs + idx * 86_400_000).toISOString();
     return {
       symbol: { exchange, ticker },
       timestamp_utc: ts,
-      open: fmt(openVal),
-      high: fmt(highVal),
-      low: fmt(lowVal),
+      open,
+      high: fmt(high),
+      low: fmt(low),
       close: rawClose,
       volume: 120_000 + idx * 2_500,
     };
@@ -277,7 +279,7 @@ export const STRATEGY_PRESETS: readonly StrategyPreset[] = [
         { id: "e-size-int", source: "sizer", target: "intent" },
       ],
     }),
-    sampleBars: buildSampleBars("KRX", "005930", KRX_SAMSUNG_CLOSES, "2026-11-01", 600),
+    sampleBars: buildSampleBars("KRX", "005930", KRX_SAMSUNG_CLOSES, "2026-11-01", 600n),
   },
   {
     key: "us-aapl-momentum",
@@ -343,7 +345,7 @@ export const STRATEGY_PRESETS: readonly StrategyPreset[] = [
         { id: "e-z-i", source: "sizer", target: "intent" },
       ],
     }),
-    sampleBars: buildSampleBars("NASDAQ", "AAPL", US_AAPL_CLOSES, "2026-11-01", 2.0),
+    sampleBars: buildSampleBars("NASDAQ", "AAPL", US_AAPL_CLOSES, "2026-11-01", 200n),
   },
   {
     key: "us-rebalance-50-50",
@@ -376,8 +378,49 @@ export const STRATEGY_PRESETS: readonly StrategyPreset[] = [
       edges: [],
     }),
     sampleBars: [
-      ...buildSampleBars("NASDAQ", "AAPL", US_AAPL_CLOSES, "2026-11-01", 2.0),
-      ...buildSampleBars("NASDAQ", "MSFT", US_MSFT_CLOSES, "2026-11-01", 3.0),
+      ...buildSampleBars("NASDAQ", "AAPL", US_AAPL_CLOSES, "2026-11-01", 200n),
+      ...buildSampleBars("NASDAQ", "MSFT", US_MSFT_CLOSES, "2026-11-01", 300n),
     ],
   },
 ];
+
+function indexSamples() {
+  const series = new Map<string, { currency: StrategyPreset["currency"]; bars: OHLCVBar[] }>();
+  for (const preset of STRATEGY_PRESETS) {
+    for (const bar of preset.sampleBars) {
+      const key = `${bar.symbol.exchange}:${bar.symbol.ticker}`;
+      if (series.has(key)) continue;
+      series.set(key, {
+        currency: preset.currency,
+        bars: preset.sampleBars.filter(({ symbol }) => `${symbol.exchange}:${symbol.ticker}` === key),
+      });
+    }
+  }
+  return series;
+}
+
+const samples = indexSamples();
+
+export function resolveSamples(nodes: readonly StrategyFlowNode[]) {
+  const symbols = new Set<string>();
+  for (const { data: { nodeType, config } } of nodes) {
+    if (nodeType === "ohlcv_data") {
+      const symbol = SymbolSchema.safeParse(config.symbol);
+      if (!symbol.success) return null;
+      symbols.add(`${symbol.data.exchange}:${symbol.data.ticker}`);
+    } else if (nodeType === "rebalance_allocator") {
+      const weights = config.target_weights;
+      if (!weights || typeof weights !== "object" || !Object.keys(weights).length) return null;
+      for (const key of Object.keys(weights)) symbols.add(key);
+    }
+  }
+  const bars: OHLCVBar[] = [];
+  let currency: StrategyPreset["currency"] | undefined;
+  for (const symbol of symbols) {
+    const series = samples.get(symbol);
+    if (!series || (currency && currency !== series.currency)) return null;
+    currency = series.currency;
+    bars.push(...series.bars);
+  }
+  return currency ? { symbols: [...symbols], bars, currency } : null;
+}

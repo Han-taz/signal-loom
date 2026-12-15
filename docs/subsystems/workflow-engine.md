@@ -13,6 +13,12 @@ Every persisted strategy is a `WorkflowGraph` JSON object validated by Pydantic 
 
 Load-time validation rejects cyclic graphs, missing node types, disconnected required inputs, and unknown config keys.
 
+## Strategy Studio
+
+The guided builder and React Flow canvas edit one graph. Structured node fields update `config` immediately; the advanced JSON view is read-only. Saving and replaying serialize the same nodes, handles and edges.
+
+The Studio's [sample resolver](../../frontend/src/lib/workflow-graph.ts) matches `ohlcv_data.symbol` and `rebalance_allocator.target_weights` by exchange and ticker. Missing samples, no symbols or mixed currencies disable replay. The chart and fills belong to the submitted graph and simulation settings; editing those inputs or loading another graph hides stale results, including responses that arrive after an edit. Scheduler runs use saved workflows, not unsaved edits or Studio samples.
+
 ## Execution semantics
 
 1. `WorkflowRunner` computes a deterministic topological order of `nodes`.
