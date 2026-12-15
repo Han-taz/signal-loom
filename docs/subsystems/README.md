@@ -6,5 +6,5 @@ One reference page per runtime subsystem: contracts, domain types, invariants, a
 |---|---|
 | Broker Adapter — Korea Investment & Securities (KIS) | [broker-kis.md](broker-kis.md) |
 | Risk Manager & Execution Engine | [risk-and-execution.md](risk-and-execution.md) |
-| Notifications (Telegram & Slack) | [notifications.md](notifications.md) |
+| Notifications (Telegram & Mattermost) | [notifications.md](notifications.md) |
 | Workflow DAG Engine & Node Registry | [workflow-engine.md](workflow-engine.md) |
