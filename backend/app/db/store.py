@@ -77,6 +77,36 @@ CREATE TABLE IF NOT EXISTS workflow_runs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_workflow_runs_wf ON workflow_runs (workflow_id, created_at_utc DESC);
+
+CREATE TABLE IF NOT EXISTS strategy_schedules (
+    schedule_id TEXT PRIMARY KEY,
+    workflow_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    enabled INTEGER NOT NULL,
+    interval_seconds INTEGER NOT NULL,
+    market_hours_only INTEGER NOT NULL,
+    execution_policy TEXT NOT NULL,
+    last_run_at_utc TEXT,
+    last_status TEXT,
+    last_error TEXT,
+    created_at_utc TEXT NOT NULL,
+    updated_at_utc TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_strategy_schedules_updated ON strategy_schedules (updated_at_utc DESC);
+
+CREATE TABLE IF NOT EXISTS market_bars (
+    symbol TEXT NOT NULL,
+    timestamp_utc TEXT NOT NULL,
+    open TEXT NOT NULL,
+    high TEXT NOT NULL,
+    low TEXT NOT NULL,
+    close TEXT NOT NULL,
+    volume INTEGER NOT NULL,
+    PRIMARY KEY (symbol, timestamp_utc)
+);
+
+CREATE INDEX IF NOT EXISTS idx_market_bars_sym_ts ON market_bars (symbol, timestamp_utc DESC);
 """
 
 
@@ -366,6 +396,248 @@ class StateStore:
             ),
         )
         await conn.commit()
+
+    async def list_workflow_runs(
+        self,
+        *,
+        workflow_id: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, str]]:
+        conn = self._require_conn()
+        if workflow_id is not None:
+            query = """
+                SELECT run_id, workflow_id, mode, as_of_utc, status, summary_json, created_at_utc
+                FROM workflow_runs
+                WHERE workflow_id = ?
+                ORDER BY created_at_utc DESC
+                LIMIT ?
+            """
+            params: tuple[object, ...] = (workflow_id, limit)
+        else:
+            query = """
+                SELECT run_id, workflow_id, mode, as_of_utc, status, summary_json, created_at_utc
+                FROM workflow_runs
+                ORDER BY created_at_utc DESC
+                LIMIT ?
+            """
+            params = (limit,)
+        async with conn.execute(query, params) as cur:
+            rows = await cur.fetchall()
+        return [
+            {
+                "run_id": str(r["run_id"]),
+                "workflow_id": str(r["workflow_id"]),
+                "mode": str(r["mode"]),
+                "as_of_utc": str(r["as_of_utc"]),
+                "status": str(r["status"]),
+                "summary_json": str(r["summary_json"]),
+                "created_at_utc": str(r["created_at_utc"]),
+            }
+            for r in rows
+        ]
+
+    async def upsert_schedule(
+        self,
+        *,
+        schedule_id: str,
+        workflow_id: str,
+        name: str,
+        enabled: bool,
+        interval_seconds: int,
+        market_hours_only: bool,
+        execution_policy: str,
+    ) -> dict[str, object]:
+        conn = self._require_conn()
+        now = datetime.now(UTC).isoformat()
+        await conn.execute(
+            """
+            INSERT INTO strategy_schedules (
+                schedule_id, workflow_id, name, enabled, interval_seconds,
+                market_hours_only, execution_policy, created_at_utc, updated_at_utc
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(schedule_id) DO UPDATE SET
+                workflow_id = excluded.workflow_id,
+                name = excluded.name,
+                enabled = excluded.enabled,
+                interval_seconds = excluded.interval_seconds,
+                market_hours_only = excluded.market_hours_only,
+                execution_policy = excluded.execution_policy,
+                updated_at_utc = excluded.updated_at_utc
+            """,
+            (
+                schedule_id,
+                workflow_id,
+                name,
+                1 if enabled else 0,
+                interval_seconds,
+                1 if market_hours_only else 0,
+                execution_policy,
+                now,
+                now,
+            ),
+        )
+        await conn.commit()
+        saved = await self.get_schedule(schedule_id)
+        if saved is None:
+            raise RuntimeError(f"Failed to read back schedule {schedule_id!r}")
+        return saved
+
+    async def get_schedule(self, schedule_id: str) -> dict[str, object] | None:
+        conn = self._require_conn()
+        async with conn.execute(
+            "SELECT * FROM strategy_schedules WHERE schedule_id = ?",
+            (schedule_id,),
+        ) as cur:
+            row = await cur.fetchone()
+        return _row_to_schedule_dict(row) if row is not None else None
+
+    async def list_schedules(self, limit: int = 100) -> list[dict[str, object]]:
+        conn = self._require_conn()
+        async with conn.execute(
+            "SELECT * FROM strategy_schedules ORDER BY updated_at_utc DESC LIMIT ?",
+            (limit,),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [_row_to_schedule_dict(r) for r in rows]
+
+    async def set_schedule_enabled(
+        self, schedule_id: str, enabled: bool
+    ) -> dict[str, object]:
+        conn = self._require_conn()
+        now = datetime.now(UTC).isoformat()
+        cur = await conn.execute(
+            """
+            UPDATE strategy_schedules
+            SET enabled = ?, updated_at_utc = ?
+            WHERE schedule_id = ?
+            """,
+            (1 if enabled else 0, now, schedule_id),
+        )
+        await conn.commit()
+        if cur.rowcount == 0:
+            raise KeyError(f"Schedule not found: {schedule_id!r}")
+        updated = await self.get_schedule(schedule_id)
+        if updated is None:
+            raise KeyError(f"Schedule not found: {schedule_id!r}")
+        return updated
+
+    async def record_schedule_run(
+        self,
+        schedule_id: str,
+        *,
+        run_at_utc: datetime,
+        status: str,
+        error: str | None = None,
+    ) -> None:
+        conn = self._require_conn()
+        now = datetime.now(UTC).isoformat()
+        await conn.execute(
+            """
+            UPDATE strategy_schedules
+            SET last_run_at_utc = ?, last_status = ?, last_error = ?, updated_at_utc = ?
+            WHERE schedule_id = ?
+            """,
+            (run_at_utc.astimezone(UTC).isoformat(), status, error, now, schedule_id),
+        )
+        await conn.commit()
+
+    async def delete_schedule(self, schedule_id: str) -> bool:
+        conn = self._require_conn()
+        cur = await conn.execute(
+            "DELETE FROM strategy_schedules WHERE schedule_id = ?",
+            (schedule_id,),
+        )
+        await conn.commit()
+        return cur.rowcount > 0
+
+    async def upsert_market_bar(
+        self,
+        *,
+        symbol: Symbol,
+        timestamp_utc: datetime,
+        open_price: Decimal,
+        high_price: Decimal,
+        low_price: Decimal,
+        close_price: Decimal,
+        volume: int,
+    ) -> None:
+        conn = self._require_conn()
+        await conn.execute(
+            """
+            INSERT INTO market_bars (
+                symbol, timestamp_utc, open, high, low, close, volume
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(symbol, timestamp_utc) DO UPDATE SET
+                open = excluded.open,
+                high = excluded.high,
+                low = excluded.low,
+                close = excluded.close,
+                volume = excluded.volume
+            """,
+            (
+                symbol.canonical,
+                timestamp_utc.astimezone(UTC).isoformat(),
+                str(open_price),
+                str(high_price),
+                str(low_price),
+                str(close_price),
+                volume,
+            ),
+        )
+        await conn.commit()
+
+    async def list_market_bars(
+        self,
+        symbol: Symbol,
+        *,
+        as_of_utc: datetime,
+        limit: int,
+    ) -> list[dict[str, str | int]]:
+        conn = self._require_conn()
+        cutoff = as_of_utc.astimezone(UTC).isoformat()
+        async with conn.execute(
+            """
+            SELECT symbol, timestamp_utc, open, high, low, close, volume
+            FROM market_bars
+            WHERE symbol = ? AND timestamp_utc <= ?
+            ORDER BY timestamp_utc DESC
+            LIMIT ?
+            """,
+            (symbol.canonical, cutoff, limit),
+        ) as cur:
+            rows = await cur.fetchall()
+        ordered = list(rows)[::-1]
+        return [
+            {
+                "symbol": str(r["symbol"]),
+                "timestamp_utc": str(r["timestamp_utc"]),
+                "open": str(r["open"]),
+                "high": str(r["high"]),
+                "low": str(r["low"]),
+                "close": str(r["close"]),
+                "volume": int(r["volume"]),
+            }
+            for r in ordered
+        ]
+
+
+def _row_to_schedule_dict(row: aiosqlite.Row) -> dict[str, object]:
+    return {
+        "schedule_id": str(row["schedule_id"]),
+        "workflow_id": str(row["workflow_id"]),
+        "name": str(row["name"]),
+        "enabled": bool(row["enabled"]),
+        "interval_seconds": int(row["interval_seconds"]),
+        "market_hours_only": bool(row["market_hours_only"]),
+        "execution_policy": str(row["execution_policy"]),
+        "last_run_at_utc": (
+            str(row["last_run_at_utc"]) if row["last_run_at_utc"] is not None else None
+        ),
+        "last_status": str(row["last_status"]) if row["last_status"] is not None else None,
+        "last_error": str(row["last_error"]) if row["last_error"] is not None else None,
+        "created_at_utc": str(row["created_at_utc"]),
+        "updated_at_utc": str(row["updated_at_utc"]),
+    }
 
 
 def _row_to_order(row: aiosqlite.Row) -> OrderRecord:

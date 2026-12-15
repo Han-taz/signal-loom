@@ -171,3 +171,47 @@ export const BacktestRunRequestSchema = z.object({
   run_id: z.string().min(1).max(64).optional(),
 });
 export type BacktestRunRequest = z.infer<typeof BacktestRunRequestSchema>;
+
+export const StrategyScheduleSchema = z.object({
+  schedule_id: z.string(),
+  workflow_id: z.string(),
+  name: z.string(),
+  enabled: z.boolean(),
+  interval_seconds: z.number().int(),
+  market_hours_only: z.boolean(),
+  execution_policy: ExecutionPolicySchema,
+  last_run_at_utc: z.string().nullable(),
+  last_status: z.string().nullable(),
+  last_error: z.string().nullable(),
+  created_at_utc: z.string(),
+  updated_at_utc: z.string(),
+});
+export type StrategySchedule = z.infer<typeof StrategyScheduleSchema>;
+export const StrategyScheduleListSchema = z.array(StrategyScheduleSchema);
+
+export const ScheduleCreateRequestSchema = z.object({
+  schedule_id: z.string().min(1).max(64),
+  workflow_id: z.string().min(1).max(64),
+  name: z.string().min(1).max(128),
+  enabled: z.boolean().default(false),
+  interval_seconds: z.number().int().min(10).max(86400).default(300),
+  market_hours_only: z.boolean().default(true),
+  execution_policy: ExecutionPolicySchema.default("DRY_RUN"),
+});
+export type ScheduleCreateRequest = z.infer<typeof ScheduleCreateRequestSchema>;
+
+export const StrategyRunSummarySchema = z.object({
+  run_id: z.string(),
+  workflow_id: z.string(),
+  schedule_id: z.string(),
+  mode: z.enum(["backtest", "paper", "live"]),
+  execution_policy: ExecutionPolicySchema,
+  as_of_utc: z.string(),
+  status: z.string(),
+  intents_emitted: z.number().int().nonnegative(),
+  orders_submitted: z.number().int().nonnegative(),
+  orders_rejected: z.number().int().nonnegative(),
+  halted_reason: z.string().nullable(),
+  messages: z.array(z.string()),
+});
+export type StrategyRunSummary = z.infer<typeof StrategyRunSummarySchema>;

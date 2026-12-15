@@ -1,0 +1,333 @@
+"""Structured lifespan-owned StrategyScheduler for KR/US paper & live execution (B.1, B.2, B.3)."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from datetime import UTC, datetime
+
+from app.brokers.base import BrokerAdapter
+from app.db.store import StateStore
+from app.domain.errors import BrokerError, KillSwitchActiveError, RiskRejectedError
+from app.domain.models import Symbol
+from app.engine.execution import ExecutionEngine
+from app.engine.market_hours import is_regular_market_open
+from app.notifications.base import AlertEvent, AlertSeverity, CompositeNotifier, Notifier
+from app.scheduler.market_data import LiveBrokerMarketDataProvider
+from app.scheduler.models import ScheduleRunStatus, StrategyRunSummary, StrategySchedule
+from app.workflow.models import ExecutionPolicy, WorkflowGraph
+from app.workflow.runner import WorkflowRunner
+
+logger = logging.getLogger(__name__)
+
+
+def extract_workflow_symbols(graph: WorkflowGraph) -> tuple[Symbol, ...]:
+    """Collect all unique canonical Symbols referenced by a WorkflowGraph's node configs."""
+    found: dict[str, Symbol] = {}
+    for node in graph.nodes:
+        raw_sym = node.config.get("symbol")
+        if isinstance(raw_sym, dict):
+            with contextlib.suppress(Exception):
+                sym = Symbol.model_validate(raw_sym)
+                found[sym.canonical] = sym
+        raw_weights = node.config.get("target_weights")
+        if isinstance(raw_weights, dict):
+            for key in raw_weights:
+                if isinstance(key, str):
+                    with contextlib.suppress(Exception):
+                        sym = Symbol.parse(key)
+                        found[sym.canonical] = sym
+    return tuple(found[k] for k in sorted(found))
+
+
+class StrategyScheduler:
+    """Lifespan-owned async scheduler running saved workflows through ExecutionEngine (B.1, B.3)."""
+
+    def __init__(
+        self,
+        *,
+        store: StateStore,
+        broker: BrokerAdapter,
+        execution: ExecutionEngine,
+        notifier: Notifier | None = None,
+        runner: WorkflowRunner | None = None,
+        tick_seconds: float = 5.0,
+    ) -> None:
+        self._store = store
+        self._broker = broker
+        self._execution = execution
+        self._notifier: Notifier = notifier or CompositeNotifier()
+        self._runner = runner or WorkflowRunner()
+        self._tick_seconds = max(0.05, tick_seconds)
+        self._stop_event: asyncio.Event | None = None
+        self._task: asyncio.Task[None] | None = None
+        self._locks: dict[str, asyncio.Lock] = {}
+
+    @property
+    def is_running(self) -> bool:
+        return self._task is not None and not self._task.done()
+
+    async def start(self) -> None:
+        """Start the background scheduler loop (must be paired with await stop() in lifespan)."""
+        if self.is_running:
+            return
+        self._stop_event = asyncio.Event()
+        self._task = asyncio.create_task(self._loop(), name="signalloom-strategy-scheduler")
+
+    async def stop(self) -> None:
+        """Signal shutdown and cancel/await the background loop cleanly (B.3)."""
+        if self._stop_event is not None:
+            self._stop_event.set()
+        if self._task is not None:
+            self._task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._task
+            self._task = None
+
+    async def _loop(self) -> None:
+        assert self._stop_event is not None
+        while not self._stop_event.is_set():
+            try:
+                await self.tick_due_schedules()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Unhandled error in StrategyScheduler tick loop")
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=self._tick_seconds)
+            except TimeoutError:
+                continue
+
+    async def tick_due_schedules(
+        self, *, now_utc: datetime | None = None
+    ) -> list[StrategyRunSummary]:
+        """Evaluate all enabled schedules whose interval has elapsed."""
+        now = (now_utc or datetime.now(UTC)).astimezone(UTC)
+        rows = await self._store.list_schedules(limit=200)
+        summaries: list[StrategyRunSummary] = []
+
+        for row in rows:
+            sched = StrategySchedule.model_validate(row)
+            if not sched.enabled:
+                continue
+            if sched.last_run_at_utc is not None:
+                elapsed = (now - sched.last_run_at_utc).total_seconds()
+                if elapsed < sched.interval_seconds:
+                    continue
+            summary = await self.execute_schedule(sched.schedule_id, now_utc=now, force=False)
+            summaries.append(summary)
+        return summaries
+
+    async def execute_schedule(
+        self,
+        schedule_id: str,
+        *,
+        now_utc: datetime | None = None,
+        force: bool = False,
+    ) -> StrategyRunSummary:
+        """Execute one persisted schedule safely under a per-schedule lock."""
+        lock = self._locks.setdefault(schedule_id, asyncio.Lock())
+        async with lock:
+            return await self._execute_locked(schedule_id, now_utc=now_utc, force=force)
+
+    async def _execute_locked(
+        self,
+        schedule_id: str,
+        *,
+        now_utc: datetime | None,
+        force: bool,
+    ) -> StrategyRunSummary:
+        now = (now_utc or datetime.now(UTC)).astimezone(UTC)
+        raw_sched = await self._store.get_schedule(schedule_id)
+        if raw_sched is None:
+            raise KeyError(f"Schedule not found: {schedule_id!r}")
+        sched = StrategySchedule.model_validate(raw_sched)
+        run_id = f"sched-{sched.schedule_id}-{int(now.timestamp())}"
+
+        raw_wf = await self._store.get_workflow_json(sched.workflow_id)
+        if raw_wf is None:
+            summary = StrategyRunSummary(
+                run_id=run_id,
+                workflow_id=sched.workflow_id,
+                schedule_id=sched.schedule_id,
+                mode=self._broker.mode,
+                execution_policy=sched.execution_policy,
+                as_of_utc=now,
+                status="error",
+                intents_emitted=0,
+                orders_submitted=0,
+                orders_rejected=0,
+                halted_reason=f"workflow_not_found:{sched.workflow_id}",
+                messages=(f"Workflow {sched.workflow_id!r} not found.",),
+            )
+            await self._persist_outcome(sched.schedule_id, summary)
+            return summary
+
+        graph = WorkflowGraph.model_validate_json(raw_wf)
+
+        # 1. Fail-closed Kill Switch check before touching broker/quotes in AUTO mode
+        ks = await self._store.get_kill_switch()
+        if ks.active and sched.execution_policy == ExecutionPolicy.AUTO:
+            summary = StrategyRunSummary(
+                run_id=run_id,
+                workflow_id=graph.id,
+                schedule_id=sched.schedule_id,
+                mode=self._broker.mode,
+                execution_policy=sched.execution_policy,
+                as_of_utc=now,
+                status="blocked_kill_switch",
+                intents_emitted=0,
+                orders_submitted=0,
+                orders_rejected=0,
+                halted_reason=f"kill_switch_active:{ks.reason}",
+                messages=(f"Blocked by active Kill Switch ({ks.reason or 'no reason'}).",),
+            )
+            await self._persist_outcome(sched.schedule_id, summary)
+            return summary
+
+        # 2. DST-aware KR/US regular market hours check (B.2)
+        if sched.market_hours_only and not force:
+            symbols = extract_workflow_symbols(graph)
+            if symbols and not any(is_regular_market_open(sym.exchange, now) for sym in symbols):
+                exchanges = ", ".join(sorted({sym.exchange.value for sym in symbols}))
+                summary = StrategyRunSummary(
+                    run_id=run_id,
+                    workflow_id=graph.id,
+                    schedule_id=sched.schedule_id,
+                    mode=self._broker.mode,
+                    execution_policy=sched.execution_policy,
+                    as_of_utc=now,
+                    status="skipped_market_closed",
+                    intents_emitted=0,
+                    orders_submitted=0,
+                    orders_rejected=0,
+                    messages=(f"Skipped outside regular market hours ({exchanges}).",),
+                )
+                await self._persist_outcome(sched.schedule_id, summary)
+                return summary
+
+        # 3. Execute WorkflowGraph DAG with live quote + SQLite bar cache
+        market = LiveBrokerMarketDataProvider(self._broker, self._store)
+        wf_result = await self._runner.run(
+            graph,
+            run_id=run_id,
+            mode=self._broker.mode,
+            as_of_utc=now,
+            market=market,
+            portfolio=self._broker,
+        )
+
+        if wf_result.halted_reason is not None:
+            summary = StrategyRunSummary(
+                run_id=run_id,
+                workflow_id=graph.id,
+                schedule_id=sched.schedule_id,
+                mode=self._broker.mode,
+                execution_policy=sched.execution_policy,
+                as_of_utc=now,
+                status="halted_node_error",
+                intents_emitted=len(wf_result.intents),
+                orders_submitted=0,
+                orders_rejected=0,
+                halted_reason=wf_result.halted_reason,
+                messages=(f"Workflow halted: {wf_result.halted_reason}",),
+            )
+            await self._persist_outcome(sched.schedule_id, summary)
+            await self._notifier.send(
+                AlertEvent(
+                    kind="schedule_halted",
+                    severity=AlertSeverity.WARNING,
+                    title=f"Scheduled strategy halted: {sched.name}",
+                    message=wf_result.halted_reason,
+                    details={"schedule_id": sched.schedule_id, "workflow_id": graph.id},
+                    occurred_at_utc=now,
+                )
+            )
+            return summary
+
+        # 4. Enforce ExecutionPolicy (DRY_RUN / APPROVAL_REQUIRED / AUTO)
+        intents = wf_result.intents
+        orders_submitted = 0
+        orders_rejected = 0
+        msgs: list[str] = []
+        status_val: ScheduleRunStatus
+
+        if sched.execution_policy == ExecutionPolicy.DRY_RUN:
+            status_val = "dry_run"
+            for intent in intents:
+                msgs.append(
+                    f"[DRY_RUN] {intent.side.value.upper()} {intent.symbol.canonical} qty={intent.quantity}"
+                )
+            if intents:
+                await self._notifier.send(
+                    AlertEvent(
+                        kind="schedule_dry_run",
+                        severity=AlertSeverity.INFO,
+                        title=f"[DRY_RUN] {sched.name} emitted {len(intents)} intent(s)",
+                        message="; ".join(msgs),
+                        details={"schedule_id": sched.schedule_id, "mode": self._broker.mode.value},
+                        occurred_at_utc=now,
+                    )
+                )
+        elif sched.execution_policy == ExecutionPolicy.APPROVAL_REQUIRED:
+            status_val = "awaiting_approval" if intents else "completed"
+            for intent in intents:
+                msgs.append(
+                    f"[APPROVAL_REQUIRED] {intent.side.value.upper()} {intent.symbol.canonical} qty={intent.quantity}"
+                )
+            if intents:
+                await self._notifier.send(
+                    AlertEvent(
+                        kind="schedule_approval_required",
+                        severity=AlertSeverity.WARNING,
+                        title=f"Approval needed: {sched.name} ({len(intents)} intent(s))",
+                        message="; ".join(msgs),
+                        details={"schedule_id": sched.schedule_id, "workflow_id": graph.id},
+                        occurred_at_utc=now,
+                    )
+                )
+        else:
+            status_val = "completed"
+            for intent in intents:
+                try:
+                    record = await self._execution.process_intent(intent, now_utc=now)
+                    orders_submitted += 1
+                    msgs.append(
+                        f"Submitted {record.side.value.upper()} {record.symbol.canonical} qty={record.quantity} ({record.status.value})"
+                    )
+                except (RiskRejectedError, KillSwitchActiveError, BrokerError) as exc:
+                    orders_rejected += 1
+                    msgs.append(f"Rejected {intent.symbol.canonical}: {exc}")
+
+        summary = StrategyRunSummary(
+            run_id=run_id,
+            workflow_id=graph.id,
+            schedule_id=sched.schedule_id,
+            mode=self._broker.mode,
+            execution_policy=sched.execution_policy,
+            as_of_utc=now,
+            status=status_val,
+            intents_emitted=len(intents),
+            orders_submitted=orders_submitted,
+            orders_rejected=orders_rejected,
+            messages=tuple(msgs),
+        )
+        await self._persist_outcome(sched.schedule_id, summary)
+        return summary
+
+    async def _persist_outcome(self, schedule_id: str, summary: StrategyRunSummary) -> None:
+        await self._store.save_workflow_run(
+            run_id=summary.run_id,
+            workflow_id=summary.workflow_id,
+            mode=summary.mode,
+            as_of_utc=summary.as_of_utc,
+            status=summary.status,
+            summary_json=summary.model_dump_json(),
+        )
+        await self._store.record_schedule_run(
+            schedule_id,
+            run_at_utc=summary.as_of_utc,
+            status=summary.status,
+            error=summary.halted_reason,
+        )

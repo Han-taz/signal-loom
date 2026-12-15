@@ -20,11 +20,18 @@ import {
 import {
   BacktestResultSchema,
   NodeTypeDescriptorListSchema,
+  ScheduleCreateRequestSchema,
+  StrategyRunSummarySchema,
+  StrategyScheduleListSchema,
+  StrategyScheduleSchema,
   WorkflowGraphListSchema,
   WorkflowGraphSchema,
   type BacktestResult,
   type BacktestRunRequest,
   type NodeTypeDescriptor,
+  type ScheduleCreateRequest,
+  type StrategyRunSummary,
+  type StrategySchedule,
   type WorkflowGraph,
 } from "@/lib/workflow-schemas";
 
@@ -246,5 +253,73 @@ export class SignalLoomApiClient {
       body: JSON.stringify(payload),
       signal,
     });
+  }
+
+  listSchedules(signal?: AbortSignal): Promise<StrategySchedule[]> {
+    return this.request("/api/v1/schedules", StrategyScheduleListSchema, {
+      method: "GET",
+      signal,
+    });
+  }
+
+  saveSchedule(
+    payload: ScheduleCreateRequest,
+    signal?: AbortSignal,
+  ): Promise<StrategySchedule> {
+    const validated = ScheduleCreateRequestSchema.parse(payload);
+    return this.request("/api/v1/schedules", StrategyScheduleSchema, {
+      method: "POST",
+      body: JSON.stringify(validated),
+      signal,
+    });
+  }
+
+  toggleSchedule(
+    scheduleId: string,
+    enabled: boolean,
+    signal?: AbortSignal,
+  ): Promise<StrategySchedule> {
+    return this.request(
+      `/api/v1/schedules/${encodeURIComponent(scheduleId)}/toggle`,
+      StrategyScheduleSchema,
+      {
+        method: "POST",
+        body: JSON.stringify({ enabled }),
+        signal,
+      },
+    );
+  }
+
+  runScheduleNow(
+    scheduleId: string,
+    forceMarketHours = true,
+    signal?: AbortSignal,
+  ): Promise<StrategyRunSummary> {
+    return this.request(
+      `/api/v1/schedules/${encodeURIComponent(scheduleId)}/run-now`,
+      StrategyRunSummarySchema,
+      {
+        method: "POST",
+        body: JSON.stringify({ force_market_hours: forceMarketHours }),
+        signal,
+      },
+    );
+  }
+
+  async deleteSchedule(
+    scheduleId: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const response = await this.fetchImpl(
+      `${this.baseUrl}/api/v1/schedules/${encodeURIComponent(scheduleId)}`,
+      { method: "DELETE", signal },
+    );
+    if (!response.ok) {
+      throw new ApiRequestError(
+        response.status,
+        "http_error",
+        `Request failed with HTTP ${response.status}`,
+      );
+    }
   }
 }
