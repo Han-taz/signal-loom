@@ -13,6 +13,7 @@ import {
   Label,
   Select,
 } from "@/components/ui";
+import { useI18n } from "@/design-system/i18n";
 import { ApiRequestError } from "@/lib/api";
 import {
   OrderIntentRequestSchema,
@@ -26,6 +27,9 @@ interface OrderIntentFormProps {
 }
 
 export function OrderIntentForm({ onSubmitIntent }: OrderIntentFormProps) {
+  const { messages } = useI18n();
+  const t = messages.orderForm;
+
   const [exchange, setExchange] = useState<Exchange>("NASDAQ");
   const [ticker, setTicker] = useState("AAPL");
   const [side, setSide] = useState<OrderSide>("buy");
@@ -56,12 +60,12 @@ export function OrderIntentForm({ onSubmitIntent }: OrderIntentFormProps) {
           : { kind: "market" as const },
       reference_price:
         orderKind === "limit" ? limitPrice.trim() : referencePrice.trim(),
-      rationale: rationale.trim(),
+      rationale: rationale.trim() || t.defaultRationale,
     };
 
     const parsed = OrderIntentRequestSchema.safeParse(candidate);
     if (!parsed.success) {
-      setError(parsed.error.issues[0]?.message ?? "Invalid order intent fields");
+      setError(parsed.error.issues[0]?.message ?? t.invalidFields);
       return;
     }
 
@@ -69,7 +73,7 @@ export function OrderIntentForm({ onSubmitIntent }: OrderIntentFormProps) {
     try {
       await onSubmitIntent(parsed.data);
       setSuccessMsg(
-        `OrderIntent submitted (${parsed.data.symbol.exchange}:${parsed.data.symbol.ticker})`,
+        `${t.submittedPrefix} (${parsed.data.symbol.exchange}:${parsed.data.symbol.ticker})`,
       );
     } catch (err) {
       if (err instanceof ApiRequestError) {
@@ -80,7 +84,7 @@ export function OrderIntentForm({ onSubmitIntent }: OrderIntentFormProps) {
           detail ? `${err.code}: ${detail}` : `${err.code}: ${err.message}`,
         );
       } else {
-        setError(err instanceof Error ? err.message : "Order submission failed");
+        setError(err instanceof Error ? err.message : t.submitFailed);
       }
     } finally {
       setSubmitting(false);
@@ -88,12 +92,10 @@ export function OrderIntentForm({ onSubmitIntent }: OrderIntentFormProps) {
   }
 
   return (
-    <Card aria-label="Submit Order Intent">
+    <Card aria-label={t.regionLabel}>
       <CardHeader>
-        <CardTitle>Submit Test OrderIntent (Risk-Gated)</CardTitle>
-        <CardDescription>
-          Every intent passes RiskManager and ExecutionEngine before reaching KIS.
-        </CardDescription>
+        <CardTitle>{t.title}</CardTitle>
+        <CardDescription>{t.description}</CardDescription>
       </CardHeader>
 
       <form
@@ -101,56 +103,56 @@ export function OrderIntentForm({ onSubmitIntent }: OrderIntentFormProps) {
         className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4"
       >
         <div className="space-y-1">
-          <Label htmlFor="order-exchange">Exchange</Label>
+          <Label htmlFor="order-exchange">{t.exchange}</Label>
           <Select
             id="order-exchange"
             value={exchange}
             onChange={(e) => setExchange(e.target.value as Exchange)}
           >
-            <option value="KRX">KRX (Korea)</option>
-            <option value="NASDAQ">NASDAQ (US)</option>
-            <option value="NYSE">NYSE (US)</option>
-            <option value="AMEX">AMEX (US)</option>
+            <option value="KRX">{t.exchangeKrx}</option>
+            <option value="NASDAQ">{t.exchangeNasdaq}</option>
+            <option value="NYSE">{t.exchangeNyse}</option>
+            <option value="AMEX">{t.exchangeAmex}</option>
           </Select>
         </div>
 
         <div className="space-y-1">
-          <Label htmlFor="order-ticker">Ticker</Label>
+          <Label htmlFor="order-ticker">{t.ticker}</Label>
           <Input
             id="order-ticker"
             type="text"
             value={ticker}
             onChange={(e) => setTicker(e.target.value)}
-            placeholder="005930 or AAPL"
+            placeholder={t.tickerPlaceholder}
           />
         </div>
 
         <div className="space-y-1">
-          <Label htmlFor="order-side">Side</Label>
+          <Label htmlFor="order-side">{t.side}</Label>
           <Select
             id="order-side"
             value={side}
             onChange={(e) => setSide(e.target.value as OrderSide)}
           >
-            <option value="buy">BUY</option>
-            <option value="sell">SELL</option>
+            <option value="buy">{t.sideBuy}</option>
+            <option value="sell">{t.sideSell}</option>
           </Select>
         </div>
 
         <div className="space-y-1">
-          <Label htmlFor="order-kind">Order Type</Label>
+          <Label htmlFor="order-kind">{t.orderType}</Label>
           <Select
             id="order-kind"
             value={orderKind}
             onChange={(e) => setOrderKind(e.target.value as "limit" | "market")}
           >
-            <option value="limit">LIMIT</option>
-            <option value="market">MARKET (KRX only)</option>
+            <option value="limit">{t.orderTypeLimit}</option>
+            <option value="market">{t.orderTypeMarket}</option>
           </Select>
         </div>
 
         <div className="space-y-1">
-          <Label htmlFor="order-qty">Quantity (Decimal)</Label>
+          <Label htmlFor="order-qty">{t.quantity}</Label>
           <Input
             id="order-qty"
             type="text"
@@ -162,7 +164,7 @@ export function OrderIntentForm({ onSubmitIntent }: OrderIntentFormProps) {
 
         {orderKind === "limit" ? (
           <div className="space-y-1">
-            <Label htmlFor="order-limit-price">Limit Price (Decimal)</Label>
+            <Label htmlFor="order-limit-price">{t.limitPrice}</Label>
             <Input
               id="order-limit-price"
               type="text"
@@ -173,7 +175,7 @@ export function OrderIntentForm({ onSubmitIntent }: OrderIntentFormProps) {
           </div>
         ) : (
           <div className="space-y-1">
-            <Label htmlFor="order-ref-price">Reference Price (Decimal)</Label>
+            <Label htmlFor="order-ref-price">{t.referencePrice}</Label>
             <Input
               id="order-ref-price"
               type="text"
@@ -185,7 +187,7 @@ export function OrderIntentForm({ onSubmitIntent }: OrderIntentFormProps) {
         )}
 
         <div className="space-y-1 sm:col-span-2">
-          <Label htmlFor="order-rationale">Rationale</Label>
+          <Label htmlFor="order-rationale">{t.rationale}</Label>
           <Input
             id="order-rationale"
             type="text"
@@ -195,8 +197,12 @@ export function OrderIntentForm({ onSubmitIntent }: OrderIntentFormProps) {
         </div>
 
         <div className="flex items-end sm:col-span-2 lg:col-span-4">
-          <Button type="submit" disabled={submitting}>
-            {submitting ? "Submitting Intent..." : "Submit OrderIntent"}
+          <Button
+            type="submit"
+            disabled={submitting}
+            data-testid="submit-order-intent"
+          >
+            {submitting ? t.submitting : t.submit}
           </Button>
         </div>
       </form>

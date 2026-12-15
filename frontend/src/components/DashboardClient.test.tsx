@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { DashboardClient } from "@/components/DashboardClient";
+import { I18nProvider } from "@/design-system/i18n";
 import { ThemeProvider } from "@/design-system/theme-provider";
 import { SignalLoomApiClient, type FetchLike } from "@/lib/api";
 
@@ -13,6 +14,7 @@ afterEach(() => {
   }
   delete document.documentElement.dataset.theme;
   delete document.documentElement.dataset.marketPalette;
+  document.documentElement.lang = "";
 });
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -56,9 +58,11 @@ function defaultAccountPayload(krwEquity = "3700000") {
 
 function renderDashboard(client: SignalLoomApiClient) {
   return render(
-    <ThemeProvider>
-      <DashboardClient apiClient={client} pollIntervalMs={0} />
-    </ThemeProvider>,
+    <I18nProvider>
+      <ThemeProvider>
+        <DashboardClient apiClient={client} pollIntervalMs={0} />
+      </ThemeProvider>
+    </I18nProvider>,
   );
 }
 
@@ -106,7 +110,7 @@ describe("DashboardClient behavioral & safety guarantees (F.2, F.3, D.1)", () =>
     renderDashboard(client);
 
     expect(await screen.findByTestId("trading-mode-badge")).toHaveTextContent(
-      "PAPER MODE",
+      "모의투자",
     );
     expect(screen.getByTestId("krw-equity")).toHaveTextContent("3,700,000 KRW");
     expect(screen.getByTestId("usd-equity")).toHaveTextContent("$1,920.00");
@@ -114,31 +118,25 @@ describe("DashboardClient behavioral & safety guarantees (F.2, F.3, D.1)", () =>
     expect(screen.getByText("+$40.00")).toBeInTheDocument();
 
     // Attempt Kill Switch activation via Radix AlertDialog when backend fails -> MUST NOT optimistically flip (F.2)
-    await user.click(
-      screen.getByRole("button", { name: "Activate Kill Switch..." }),
-    );
-    await user.type(screen.getByLabelText(/Audit reason/i), "volatility halt");
-    await user.click(
-      screen.getByRole("button", { name: "Confirm Activate Kill Switch" }),
-    );
+    await user.click(screen.getByTestId("kill-switch-trigger"));
+    await user.type(screen.getByLabelText("감사 로그 사유"), "volatility halt");
+    await user.click(screen.getByTestId("kill-switch-confirm"));
 
     expect(await screen.findByRole("alert")).toHaveTextContent("sqlite busy");
     expect(screen.getByTestId("kill-switch-status")).toHaveTextContent(
-      "DISARMED — RISK ENGINE ARMED",
+      "해제됨 — 리스크 엔진 정상 가동",
     );
 
     // Retry when backend confirms -> state flips strictly from backend truth
-    await user.click(
-      screen.getByRole("button", { name: "Confirm Activate Kill Switch" }),
-    );
+    await user.click(screen.getByTestId("kill-switch-confirm"));
     await waitFor(() => {
       expect(screen.getByTestId("kill-switch-status")).toHaveTextContent(
-        "ACTIVE — ALL NEW ORDERS BLOCKED",
+        "발동됨 — 모든 신규 주문 차단",
       );
     });
   });
 
-  it("switches Dark/Light theme and KR/Global market palette via DOM data attributes", async () => {
+  it("switches Dark/Light theme, KR/Global palette, and KO/EN locale live", async () => {
     const fakeFetch: FetchLike = async (input) => {
       const url = String(input);
       if (url.endsWith("/api/v1/system/status")) {
@@ -165,6 +163,18 @@ describe("DashboardClient behavioral & safety guarantees (F.2, F.3, D.1)", () =>
     await screen.findByTestId("trading-mode-badge");
     expect(document.documentElement.dataset.theme).toBe("dark");
     expect(document.documentElement.dataset.marketPalette).toBe("kr");
+    expect(document.documentElement.lang).toBe("ko");
+    expect(screen.getByTestId("trading-mode-badge")).toHaveTextContent("모의투자");
+
+    await user.click(screen.getByTestId("locale-toggle"));
+    expect(document.documentElement.lang).toBe("en");
+    expect(screen.getByTestId("trading-mode-badge")).toHaveTextContent(
+      "PAPER MODE",
+    );
+
+    await user.click(screen.getByTestId("locale-toggle"));
+    expect(document.documentElement.lang).toBe("ko");
+    expect(screen.getByTestId("trading-mode-badge")).toHaveTextContent("모의투자");
 
     await user.click(screen.getByTestId("theme-toggle"));
     expect(document.documentElement.dataset.theme).toBe("light");
@@ -211,9 +221,7 @@ describe("DashboardClient behavioral & safety guarantees (F.2, F.3, D.1)", () =>
     renderDashboard(client);
 
     await screen.findByTestId("trading-mode-badge");
-    await user.click(
-      screen.getByRole("button", { name: "Submit OrderIntent" }),
-    );
+    await user.click(screen.getByTestId("submit-order-intent"));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "risk_rejected: kill_switch_active (halt)",
@@ -260,7 +268,7 @@ describe("DashboardClient behavioral & safety guarantees (F.2, F.3, D.1)", () =>
       expect(accountCallCount).toBe(1);
     });
 
-    await user.click(screen.getByRole("button", { name: /Refresh/i }));
+    await user.click(screen.getByTestId("refresh-now"));
     await waitFor(() => {
       expect(screen.getByTestId("krw-equity")).toHaveTextContent("9,900,000 KRW");
     });

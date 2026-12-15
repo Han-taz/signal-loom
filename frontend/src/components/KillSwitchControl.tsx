@@ -17,6 +17,7 @@ import {
   Input,
   Label,
 } from "@/components/ui";
+import { useI18n } from "@/design-system/i18n";
 import type { KillSwitchState } from "@/lib/schemas";
 
 interface KillSwitchControlProps {
@@ -30,6 +31,9 @@ interface KillSwitchControlProps {
  * and waits for backend confirmation before updating displayed state.
  */
 export function KillSwitchControl({ state, onToggle }: KillSwitchControlProps) {
+  const { messages } = useI18n();
+  const t = messages.killSwitch;
+
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState("");
   const [pending, setPending] = useState(false);
@@ -49,19 +53,17 @@ export function KillSwitchControl({ state, onToggle }: KillSwitchControlProps) {
       setOpen(false);
       setReason("");
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to update Kill Switch",
-      );
+      setError(err instanceof Error ? err.message : t.defaultError);
     } finally {
       setPending(false);
     }
   }
 
   return (
-    <Card aria-label="Global Kill Switch" tone={isActive ? "danger" : "success"}>
+    <Card aria-label={t.regionLabel} tone={isActive ? "danger" : "success"}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-1">
-          <CardTitle>Global Kill Switch</CardTitle>
+          <CardTitle>{t.title}</CardTitle>
           <p
             data-testid="kill-switch-status"
             className={`flex items-center gap-2 text-base font-bold ${
@@ -75,15 +77,15 @@ export function KillSwitchControl({ state, onToggle }: KillSwitchControlProps) {
             )}
             <span>
               {state === null
-                ? "UNKNOWN (FAIL-CLOSED)"
+                ? t.statusUnknown
                 : isActive
-                  ? "ACTIVE — ALL NEW ORDERS BLOCKED"
-                  : "DISARMED — RISK ENGINE ARMED"}
+                  ? t.statusActive
+                  : t.statusDisarmed}
             </span>
           </p>
           {state?.reason ? (
             <p className="text-xs text-muted-foreground">
-              Reason: {state.reason}
+              {t.reasonPrefix}: {state.reason}
             </p>
           ) : null}
         </div>
@@ -92,12 +94,13 @@ export function KillSwitchControl({ state, onToggle }: KillSwitchControlProps) {
           type="button"
           variant={isActive ? "secondary" : "danger"}
           disabled={state === null || pending}
+          data-testid="kill-switch-trigger"
           onClick={() => {
             setError(null);
             setOpen(true);
           }}
         >
-          {isActive ? "Resume Trading..." : "Activate Kill Switch..."}
+          {isActive ? t.resumeAction : t.activateAction}
         </Button>
       </div>
 
@@ -115,26 +118,24 @@ export function KillSwitchControl({ state, onToggle }: KillSwitchControlProps) {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {targetActive
-                ? "Activate Global Kill Switch?"
-                : "Disarm Global Kill Switch?"}
+              {targetActive ? t.dialogActivateTitle : t.dialogDisarmTitle}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {targetActive
-                ? "Confirm blocking all new order submissions across all strategies?"
-                : "Confirm disarming Kill Switch and re-enabling risk-gated order submission?"}
+              {targetActive ? t.dialogActivateDesc : t.dialogDisarmDesc}
             </AlertDialogDescription>
           </AlertDialogHeader>
 
           <div className="mt-3 space-y-1.5">
-            <Label htmlFor="kill-switch-reason">Audit reason</Label>
+            <Label htmlFor="kill-switch-reason">{t.auditReasonLabel}</Label>
             <Input
               id="kill-switch-reason"
               type="text"
               value={reason}
               onChange={(e) => setReason(e.target.value)}
               placeholder={
-                targetActive ? "e.g. unexpected volatility" : "e.g. verified healthy"
+                targetActive
+                  ? t.reasonPlaceholderActivate
+                  : t.reasonPlaceholderResume
               }
             />
           </div>
@@ -155,19 +156,20 @@ export function KillSwitchControl({ state, onToggle }: KillSwitchControlProps) {
                 setError(null);
               }}
             >
-              Cancel
+              {t.cancel}
             </Button>
             <Button
               type="button"
               variant={targetActive ? "danger" : "success"}
               disabled={pending}
+              data-testid="kill-switch-confirm"
               onClick={() => void handleConfirm()}
             >
               {pending
-                ? "Submitting..."
+                ? t.submitting
                 : targetActive
-                  ? "Confirm Activate Kill Switch"
-                  : "Confirm Resume Trading"}
+                  ? t.confirmActivate
+                  : t.confirmResume}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
