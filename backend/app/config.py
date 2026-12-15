@@ -39,10 +39,12 @@ class Settings(BaseSettings):
     kis_live_account_no: str = ""
     kis_live_account_product_code: str = "01"
 
-    # Optional notification channels (Telegram / Slack)
+    # Optional notification channels (Telegram / Mattermost)
     telegram_bot_token: SecretStr = SecretStr("")
     telegram_chat_id: str = ""
-    slack_webhook_url: SecretStr = SecretStr("")
+    mattermost_webhook_url: SecretStr = SecretStr("")
+    mattermost_channel: str = ""
+    mattermost_username: str = "SignalLoom"
 
     # Risk defaults
     risk_max_order_notional_krw: Decimal = Field(default=Decimal("1000000"), gt=Decimal("0"))
