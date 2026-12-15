@@ -148,11 +148,12 @@ async def test_composite_notifier_isolates_failures_across_channels() -> None:
 
 
 def test_build_notifier_constructs_configured_channels() -> None:
-    empty = build_notifier(Settings())
-    assert empty.channels == ()
+    empty = Settings(_env_file=None)  # type: ignore[call-arg]  # pydantic-settings runtime override
+    assert build_notifier(empty).channels == ()
 
     both = build_notifier(
         Settings(
+            _env_file=None,  # type: ignore[call-arg]  # pydantic-settings runtime override
             telegram_bot_token=SecretStr("tok"),
             telegram_chat_id="123",
             mattermost_webhook_url=SecretStr("https://mm.example.com/hooks/abc"),
@@ -297,13 +298,16 @@ def test_kis_paper_smoke_fails_closed_on_live_mode_and_missing_keys() -> None:
     smoke = _load_smoke_module()
     with pytest.raises(ValueError, match="TRADING_MODE=paper"):
         smoke.validate_paper_smoke_settings(
-            Settings(trading_mode=TradingMode.LIVE, live_trading_enabled=True)
+            Settings(_env_file=None, trading_mode=TradingMode.LIVE, live_trading_enabled=True)  # type: ignore[call-arg]  # pydantic-settings runtime override
         )
     with pytest.raises(ValueError, match="Missing KIS paper credentials"):
-        smoke.validate_paper_smoke_settings(Settings(trading_mode=TradingMode.PAPER))
+        smoke.validate_paper_smoke_settings(
+            Settings(_env_file=None, trading_mode=TradingMode.PAPER)  # type: ignore[call-arg]  # pydantic-settings runtime override
+        )
 
     creds = smoke.validate_paper_smoke_settings(
         Settings(
+            _env_file=None,  # type: ignore[call-arg]  # pydantic-settings runtime override
             trading_mode=TradingMode.PAPER,
             kis_paper_app_key=SecretStr("pk"),
             kis_paper_app_secret=SecretStr("ps"),

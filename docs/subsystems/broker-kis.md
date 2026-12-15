@@ -6,7 +6,7 @@ Reference contract for `backend/app/brokers/kis/`, implementing `BrokerAdapter` 
 
 | Mode | Base URL | Credentials env prefix | Default Rate Limit |
 |---|---|---|---|
-| `TradingMode.PAPER` | `https://openapivts.koreainvestment.com:29443` | `KIS_PAPER_*` | 1.8 TPS (KIS hard cap: 2 TPS) |
+| `TradingMode.PAPER` | `https://openapivts.koreainvestment.com:29443` | `KIS_PAPER_*` | 1.0 TPS (rolling paper window safety margin) |
 | `TradingMode.LIVE` | `https://openapi.koreainvestment.com:9443` | `KIS_LIVE_*` | 18.0 TPS (KIS hard cap: 20 TPS) |
 
 `TradingMode.LIVE` requires both `TRADING_MODE=live` and `LIVE_TRADING_ENABLED=true`.
@@ -34,6 +34,8 @@ All domain callers use canonical `Exchange` values ([G.4](../core-guidelines/gen
 Paper and Live use distinct `tr_id` values (for example, US buy/sell orders use `V`-prefixed paper TR IDs on `openapivts:29443` and live TR IDs on `openapi:9443`). `KISAdapter` looks up `tr_id` strictly from a `(mode, market, action)` table; callers never pass raw `tr_id` strings.
 
 ## Error handling contract
+
+KIS frequently returns structured `rt_cd`/`msg_cd`/`msg1` JSON error payloads inside **HTTP 500** responses (including `EGW00201` and `EGW00123`). `KISAdapter` parses `KisEnvelope` before classifying HTTP 5xx as a generic transport outage:
 
 - `EGW00123` (expired token): force-refresh token once under lock, then retry idempotent read calls.
 - `EGW00201` (rate limit exceeded): bounded exponential backoff retry for read calls; never blindly retry order submission without first querying open orders ([broker defensive patterns](../defensive-patterns/broker-and-execution.md)).

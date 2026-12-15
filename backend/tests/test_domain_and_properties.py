@@ -63,11 +63,11 @@ def test_symbol_parse_and_rejects_bad_input() -> None:
 
 
 def test_live_mode_fails_closed_without_dual_opt_in() -> None:
-    s1 = Settings(trading_mode=TradingMode.LIVE, live_trading_enabled=False)
+    s1 = Settings(_env_file=None, trading_mode=TradingMode.LIVE, live_trading_enabled=False)  # type: ignore[call-arg]  # pydantic-settings runtime override
     with pytest.raises(LiveTradingDisabledError):
         s1.assert_live_mode_allowed()
 
-    s2 = Settings(trading_mode=TradingMode.LIVE, live_trading_enabled=True)
+    s2 = Settings(_env_file=None, trading_mode=TradingMode.LIVE, live_trading_enabled=True)  # type: ignore[call-arg]  # pydantic-settings runtime override
     with pytest.raises(LiveTradingDisabledError):
         s2.assert_live_mode_allowed()
 
