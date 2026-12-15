@@ -36,6 +36,7 @@ export interface Messages {
   header: {
     brokerLabel: string;
     subtitle: string;
+    studioLink: string;
     designSystemLink: string;
     refreshNow: string;
     refreshing: string;
@@ -150,6 +151,67 @@ export interface Messages {
     rejected: string;
     neutral: string;
   };
+  studio: {
+    title: string;
+    subtitle: string;
+    backToDashboard: string;
+    presetsTitle: string;
+    savedTitle: string;
+    savedEmpty: string;
+    loadSaved: string;
+    deleteSaved: string;
+    nodePaletteTitle: string;
+    addNodeHint: string;
+    workflowIdLabel: string;
+    workflowNameLabel: string;
+    executionPolicyLabel: string;
+    saveWorkflow: string;
+    savingWorkflow: string;
+    savedSuccess: string;
+    saveFailed: string;
+    runBacktest: string;
+    runningBacktest: string;
+    inspectorTitle: string;
+    inspectorEmpty: string;
+    nodeIdLabel: string;
+    nodeTypeLabel: string;
+    deleteNode: string;
+    configJsonLabel: string;
+    applyJson: string;
+    invalidJson: string;
+    backtestTitle: string;
+    backtestDesc: string;
+    initialCashKrw: string;
+    initialCashUsd: string;
+    fillTimingLabel: string;
+    fillNextOpen: string;
+    fillSameClose: string;
+    killSwitchSim: string;
+    metricReturn: string;
+    metricMdd: string;
+    metricTradesWinRate: string;
+    metricCosts: string;
+    metricFinalEquity: string;
+    equityCurveTitle: string;
+    fillsTitle: string;
+    fillsEmpty: string;
+    rejectionsTitle: string;
+    rejectionsEmpty: string;
+    fillPrice: string;
+    commissionTax: string;
+    realizedPnl: string;
+    reason: string;
+    timestamp: string;
+    backtestEmpty: string;
+    categories: {
+      data: string;
+      indicator: string;
+      signal: string;
+      sizing: string;
+      execution: string;
+      rebalance: string;
+    };
+  };
 }
 
 export const MESSAGES: Record<Locale, Messages> = {
@@ -173,6 +235,7 @@ export const MESSAGES: Record<Locale, Messages> = {
     header: {
       brokerLabel: "증권사",
       subtitle: "결정론적 리스크 · 주문 실행 코어",
+      studioLink: "전략 스튜디오",
       designSystemLink: "디자인 시스템",
       refreshNow: "새로고침",
       refreshing: "갱신 중...",
@@ -303,6 +366,68 @@ export const MESSAGES: Record<Locale, Messages> = {
       rejected: "거부",
       neutral: "기본",
     },
+    studio: {
+      title: "비주얼 전략 스튜디오",
+      subtitle: "노드 기반 DAG 전략 편집 · SQLite 저장 · 결정론적 백테스트 시뮬레이터",
+      backToDashboard: "대시보드로",
+      presetsTitle: "기본 전략 프리셋",
+      savedTitle: "저장된 전략",
+      savedEmpty: "저장된 전략이 아직 없습니다.",
+      loadSaved: "불러오기",
+      deleteSaved: "삭제",
+      nodePaletteTitle: "노드 팔레트",
+      addNodeHint: "클릭하여 캔버스에 노드 추가",
+      workflowIdLabel: "전략 ID",
+      workflowNameLabel: "전략 이름",
+      executionPolicyLabel: "실행 정책",
+      saveWorkflow: "전략 저장",
+      savingWorkflow: "저장 중...",
+      savedSuccess: "전략이 저장되었습니다",
+      saveFailed: "전략 저장에 실패했습니다",
+      runBacktest: "백테스트 실행",
+      runningBacktest: "백테스트 실행 중...",
+      inspectorTitle: "노드 설정 인스펙터",
+      inspectorEmpty: "캔버스에서 노드를 클릭해 설정을 편집하세요.",
+      nodeIdLabel: "노드 ID",
+      nodeTypeLabel: "노드 타입",
+      deleteNode: "노드 삭제",
+      configJsonLabel: "노드 설정 (JSON)",
+      applyJson: "설정 적용",
+      invalidJson: "올바른 JSON 객체 형식이 아닙니다.",
+      backtestTitle: "결정론적 백테스트 리포트",
+      backtestDesc:
+        "실전과 동일한 RiskManager + ExecutionEngine 및 KR/US 수수료·매도세·슬리피지를 적용합니다.",
+      initialCashKrw: "초기 자본 (KRW)",
+      initialCashUsd: "초기 자본 (USD)",
+      fillTimingLabel: "체결 타이밍",
+      fillNextOpen: "다음 봉 시가 (선행편향 방지)",
+      fillSameClose: "당일 종가 (즉시 체결)",
+      killSwitchSim: "킬 스위치 발동 시뮬레이션",
+      metricReturn: "총 수익률",
+      metricMdd: "최대 낙폭 (MDD)",
+      metricTradesWinRate: "체결 / 승률",
+      metricCosts: "총 수수료 · 세금",
+      metricFinalEquity: "최종 평가자산",
+      equityCurveTitle: "자산 곡선 (Equity Curve)",
+      fillsTitle: "시뮬레이션 체결 내역",
+      fillsEmpty: "체결된 주문이 없습니다.",
+      rejectionsTitle: "리스크 / 브로커 거부 내역",
+      rejectionsEmpty: "거부된 주문이 없습니다.",
+      fillPrice: "체결가",
+      commissionTax: "수수료 / 세금",
+      realizedPnl: "실현손익",
+      reason: "사유",
+      timestamp: "시각 (UTC)",
+      backtestEmpty: "상단의 '백테스트 실행' 버튼을 눌러 결과를 확인하세요.",
+      categories: {
+        data: "데이터",
+        indicator: "지표",
+        signal: "신호",
+        sizing: "사이징",
+        execution: "주문",
+        rebalance: "리밸런싱",
+      },
+    },
   },
   en: {
     controls: {
@@ -324,6 +449,7 @@ export const MESSAGES: Record<Locale, Messages> = {
     header: {
       brokerLabel: "Broker",
       subtitle: "Deterministic Risk & Execution Core",
+      studioLink: "Strategy Studio",
       designSystemLink: "Design System",
       refreshNow: "Refresh Now",
       refreshing: "Refreshing...",
@@ -453,6 +579,68 @@ export const MESSAGES: Record<Locale, Messages> = {
       approved: "Approved",
       rejected: "Rejected",
       neutral: "Neutral",
+    },
+    studio: {
+      title: "Visual Strategy Studio",
+      subtitle: "Node DAG Strategy Editor · SQLite Persistence · Deterministic Replay Backtester",
+      backToDashboard: "Dashboard",
+      presetsTitle: "Strategy Presets",
+      savedTitle: "Saved Workflows",
+      savedEmpty: "No saved workflows yet.",
+      loadSaved: "Load",
+      deleteSaved: "Delete",
+      nodePaletteTitle: "Node Palette",
+      addNodeHint: "Click to add a node to canvas",
+      workflowIdLabel: "Workflow ID",
+      workflowNameLabel: "Workflow Name",
+      executionPolicyLabel: "Execution Policy",
+      saveWorkflow: "Save Workflow",
+      savingWorkflow: "Saving...",
+      savedSuccess: "Workflow saved",
+      saveFailed: "Failed to save workflow",
+      runBacktest: "Run Backtest",
+      runningBacktest: "Running Backtest...",
+      inspectorTitle: "Node Inspector",
+      inspectorEmpty: "Select a node on the canvas to inspect or edit its config.",
+      nodeIdLabel: "Node ID",
+      nodeTypeLabel: "Node Type",
+      deleteNode: "Delete Node",
+      configJsonLabel: "Node Config (JSON)",
+      applyJson: "Apply Config",
+      invalidJson: "Must be a valid JSON object.",
+      backtestTitle: "Deterministic Backtest Report",
+      backtestDesc:
+        "Replays historical bars through RiskManager + ExecutionEngine with exact Decimal KR/US fees, sell tax, and slippage.",
+      initialCashKrw: "Initial Cash (KRW)",
+      initialCashUsd: "Initial Cash (USD)",
+      fillTimingLabel: "Fill Timing",
+      fillNextOpen: "Next Bar Open (No Look-Ahead)",
+      fillSameClose: "Same Bar Close",
+      killSwitchSim: "Simulate Active Kill Switch",
+      metricReturn: "Total Return",
+      metricMdd: "Max Drawdown (MDD)",
+      metricTradesWinRate: "Fills / Win Rate",
+      metricCosts: "Fees & Tax",
+      metricFinalEquity: "Final Equity",
+      equityCurveTitle: "Equity Curve",
+      fillsTitle: "Simulated Fills",
+      fillsEmpty: "No fills executed.",
+      rejectionsTitle: "Risk / Broker Rejections",
+      rejectionsEmpty: "No orders rejected.",
+      fillPrice: "Fill Price",
+      commissionTax: "Fee / Tax",
+      realizedPnl: "Realized PnL",
+      reason: "Reason",
+      timestamp: "Time (UTC)",
+      backtestEmpty: "Click 'Run Backtest' above to simulate this workflow.",
+      categories: {
+        data: "Data",
+        indicator: "Indicator",
+        signal: "Signal",
+        sizing: "Sizing",
+        execution: "Execution",
+        rebalance: "Rebalance",
+      },
     },
   },
 };

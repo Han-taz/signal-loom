@@ -168,6 +168,9 @@ export function DashboardClient({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Button variant="secondary" size="sm" asChild>
+            <Link href="/studio">{messages.header.studioLink}</Link>
+          </Button>
           <Button variant="ghost" size="sm" asChild>
             <Link href="/design-system">{messages.header.designSystemLink}</Link>
           </Button>

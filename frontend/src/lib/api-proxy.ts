@@ -78,7 +78,9 @@ export async function forwardApiRequest(
 
   const method = request.method.toUpperCase();
   const body =
-    method === "GET" || method === "HEAD" ? undefined : await request.text();
+    method === "GET" || method === "HEAD" || method === "DELETE"
+      ? undefined
+      : await request.text();
 
   const fetchImpl = options?.fetchImpl ?? fetch;
   let upstream: Response;
@@ -95,6 +97,13 @@ export async function forwardApiRequest(
       "backend_unreachable",
       "Unable to reach SignalLoom backend.",
     );
+  }
+
+  if (upstream.status === 204) {
+    return new Response(null, {
+      status: 204,
+      headers: { "cache-control": "no-store" },
+    });
   }
 
   const upstreamBody = await upstream.text();
