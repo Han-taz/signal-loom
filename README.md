@@ -22,14 +22,14 @@ SignalLoom is an open-source stock auto-trading platform that unifies **visual n
 - **Backend:** Python 3.12+, FastAPI, Pydantic v2, SQLAlchemy (Async, SQLite WAL / PostgreSQL), httpx, WebSockets
 - **Frontend:** Next.js (App Router), TypeScript, Tailwind CSS, `@xyflow/react`, TradingView Lightweight Charts
 - **Broker (Phase 1):** Korea Investment & Securities (KIS Developers) — KR & US stocks (Paper + Live)
-- **Notifications:** Telegram / Slack
+- **Notifications:** Telegram / Mattermost
 
 ---
 
 ## Roadmap
 
 - [x] **Phase 0:** System Architecture & Agent Harness ([docs/architecture.md](./docs/architecture.md), [AGENTS.md](./AGENTS.md))
-- [x] **Phase 1 (MVP):** Monorepo scaffold, `KISAdapter` (KR/US Paper & Live), `RiskManager` + Kill Switch, Telegram/Slack alerts, SignalLoom Design System & monitoring dashboard
+- [x] **Phase 1 (MVP):** Monorepo scaffold, `KISAdapter` (KR/US Paper & Live), `RiskManager` + Kill Switch, Telegram/Mattermost alerts, SignalLoom Design System & monitoring dashboard
 - [ ] **Phase 2:** DAG Workflow Engine + Visual Node Strategy Editor (`@xyflow/react`) + `CodeNode`
 - [ ] **Phase 3:** Event-driven Backtest Engine (KR/US fee, tax & slippage models) + performance reports
 - [ ] **Phase 4:** Multi-Agent AI Nodes (analyst debate, news/fundamental tools), Human-in-the-Loop approval, additional broker adapters (IBKR, etc.)
@@ -40,6 +40,7 @@ SignalLoom is an open-source stock auto-trading platform that unifies **visual n
 
 - [AGENTS.md](./AGENTS.md) — Agent standing orders & trading safety invariants
 - [Architecture Overview](./docs/architecture.md)
+- [Deployment Guide (Docker / GHCR / Tailscale)](./docs/deployment.md)
 - [Deterministic Verification Policy](./docs/verification.md)
 - [Core Coding Guidelines](./docs/core-guidelines/README.md)
 - [Defensive Patterns (Review Checklist)](./docs/defensive-patterns/README.md)

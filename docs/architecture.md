@@ -36,7 +36,7 @@ flowchart TB
         DB["SQLite (WAL) / PostgreSQL"]
         MKT["OHLCV Cache (Parquet)"]
         LLM["LLM Providers"]
-        NOTI["Telegram / Slack Notifier"]
+        NOTI["Telegram / Mattermost Notifier"]
     end
 
     UI <--> REST
@@ -66,7 +66,7 @@ flowchart TB
    - `backtest`: replays historical OHLCV bars into `BacktestBroker` with explicit KR/US fee, tax, and slippage models.
    - `kis_paper`: executes against KIS paper servers (`openapivts:29443`) under strict 2 TPS throttling.
    - `kis_live`: executes against KIS production servers (`openapi:9443`) only when explicit dual-opt-in configuration is enabled.
-5. **Frontend & Operations (`frontend/` + `notifications/`):** Next.js provides the monitoring dashboard, Kill Switch controls, backtest visual reports, audit log inspection, and visual node editor. Telegram/Slack adapters deliver trade alerts, risk rejections, and optional human-in-the-loop order approvals.
+5. **Frontend & Operations (`frontend/` + `notifications/`):** Next.js provides the monitoring dashboard, Kill Switch controls, backtest visual reports, audit log inspection, and visual node editor. Telegram/Mattermost adapters deliver trade alerts, risk rejections, and optional human-in-the-loop order approvals.
 
 ## Target monorepo layout
 

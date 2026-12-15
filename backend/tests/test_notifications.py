@@ -37,7 +37,7 @@ from app.engine.risk import RiskManager
 from app.main import create_app
 from app.notifications.base import AlertEvent, AlertSeverity, CompositeNotifier
 from app.notifications.factory import build_notifier
-from app.notifications.slack import SlackNotifier
+from app.notifications.mattermost import MattermostNotifier
 from app.notifications.telegram import NotificationDeliveryError, TelegramNotifier
 
 
@@ -105,23 +105,36 @@ async def test_telegram_notifier_sends_and_redacts_token_on_error() -> None:
 
 
 @respx.mock
-async def test_slack_notifier_sends_and_redacts_webhook_on_error() -> None:
-    webhook = "https://hooks.slack.com/services/T000/B000/SECRET_HOOK_TOKEN"
+async def test_mattermost_notifier_sends_and_redacts_webhook_on_error() -> None:
+    webhook = "https://mattermost.example.com/hooks/SECRET_MM_HOOK_ID"
     route = respx.post(webhook).mock(
         side_effect=[
             httpx.Response(200, text="ok"),
             httpx.ConnectTimeout("timeout"),
+            httpx.Response(400, text="bad request"),
         ]
     )
 
-    notifier = SlackNotifier(webhook_url=webhook)
+    notifier = MattermostNotifier(
+        webhook_url=webhook,
+        channel="trading-alerts",
+        username="SignalLoomBot",
+    )
     try:
         await notifier.send(_sample_event())
         assert route.call_count == 1
+        sent_body = route.calls[0].request.content
+        assert b'"channel":"trading-alerts"' in sent_body or b'"channel": "trading-alerts"' in sent_body
+        assert b'"username":"SignalLoomBot"' in sent_body or b'"username": "SignalLoomBot"' in sent_body
 
-        with pytest.raises(NotificationDeliveryError) as exc_err:
+        with pytest.raises(NotificationDeliveryError) as exc_transport:
             await notifier.send(_sample_event())
-        assert "SECRET_HOOK_TOKEN" not in str(exc_err.value)
+        assert "SECRET_MM_HOOK_ID" not in str(exc_transport.value)
+
+        with pytest.raises(NotificationDeliveryError) as exc_http:
+            await notifier.send(_sample_event())
+        assert "SECRET_MM_HOOK_ID" not in str(exc_http.value)
+        assert "400" in str(exc_http.value)
     finally:
         await notifier.close()
 
@@ -135,17 +148,19 @@ async def test_composite_notifier_isolates_failures_across_channels() -> None:
 
 
 def test_build_notifier_constructs_configured_channels() -> None:
-    empty = build_notifier(Settings())
-    assert empty.channels == ()
+    empty = Settings(_env_file=None)  # type: ignore[call-arg]  # pydantic-settings runtime override
+    assert build_notifier(empty).channels == ()
 
     both = build_notifier(
         Settings(
+            _env_file=None,  # type: ignore[call-arg]  # pydantic-settings runtime override
             telegram_bot_token=SecretStr("tok"),
             telegram_chat_id="123",
-            slack_webhook_url=SecretStr("https://hooks.slack.com/services/a/b/c"),
+            mattermost_webhook_url=SecretStr("https://mm.example.com/hooks/abc"),
+            mattermost_channel="alerts",
         )
     )
-    assert both.channels == ("telegram", "slack")
+    assert both.channels == ("telegram", "mattermost")
 
 
 class _StubBroker:
@@ -283,13 +298,16 @@ def test_kis_paper_smoke_fails_closed_on_live_mode_and_missing_keys() -> None:
     smoke = _load_smoke_module()
     with pytest.raises(ValueError, match="TRADING_MODE=paper"):
         smoke.validate_paper_smoke_settings(
-            Settings(trading_mode=TradingMode.LIVE, live_trading_enabled=True)
+            Settings(_env_file=None, trading_mode=TradingMode.LIVE, live_trading_enabled=True)  # type: ignore[call-arg]  # pydantic-settings runtime override
         )
     with pytest.raises(ValueError, match="Missing KIS paper credentials"):
-        smoke.validate_paper_smoke_settings(Settings(trading_mode=TradingMode.PAPER))
+        smoke.validate_paper_smoke_settings(
+            Settings(_env_file=None, trading_mode=TradingMode.PAPER)  # type: ignore[call-arg]  # pydantic-settings runtime override
+        )
 
     creds = smoke.validate_paper_smoke_settings(
         Settings(
+            _env_file=None,  # type: ignore[call-arg]  # pydantic-settings runtime override
             trading_mode=TradingMode.PAPER,
             kis_paper_app_key=SecretStr("pk"),
             kis_paper_app_secret=SecretStr("ps"),

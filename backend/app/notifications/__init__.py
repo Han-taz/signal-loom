@@ -7,16 +7,16 @@ from app.notifications.base import (
     Notifier,
     register_notifier,
 )
-from app.notifications.slack import SlackNotifier
+from app.notifications.mattermost import MattermostNotifier
 from app.notifications.telegram import NotificationDeliveryError, TelegramNotifier
 
 __all__ = [
     "AlertEvent",
     "AlertSeverity",
     "CompositeNotifier",
+    "MattermostNotifier",
     "NotificationDeliveryError",
     "Notifier",
-    "SlackNotifier",
     "TelegramNotifier",
     "register_notifier",
 ]

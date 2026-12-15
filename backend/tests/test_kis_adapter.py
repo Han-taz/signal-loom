@@ -250,7 +250,8 @@ async def test_rate_limit_retries_reads_but_never_retries_order_submit(
             f"{KIS_PAPER_BASE_URL}/uapi/domestic-stock/v1/quotations/inquire-price"
         ).mock(
             side_effect=[
-                httpx.Response(200, json={"rt_cd": "1", "msg_cd": "EGW00201", "msg1": "tps"}),
+                # KIS returns EGW00201 inside HTTP 500 JSON on real paper/live servers
+                httpx.Response(500, json={"rt_cd": "1", "msg_cd": "EGW00201", "msg1": "tps"}),
                 httpx.Response(
                     200, json={"rt_cd": "0", "output": {"stck_prpr": "70000", "acml_vol": "10"}}
                 ),
@@ -260,7 +261,7 @@ async def test_rate_limit_retries_reads_but_never_retries_order_submit(
             f"{KIS_PAPER_BASE_URL}/uapi/domestic-stock/v1/trading/order-cash"
         ).mock(
             return_value=httpx.Response(
-                200, json={"rt_cd": "1", "msg_cd": "EGW00201", "msg1": "tps"}
+                500, json={"rt_cd": "1", "msg_cd": "EGW00201", "msg1": "tps"}
             )
         )
 
