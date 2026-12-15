@@ -22,6 +22,7 @@ import {
   TableRow,
   ThemeControls,
 } from "@/components/ui";
+import { useI18n } from "@/design-system/i18n";
 import { SignalLoomApiClient } from "@/lib/api";
 import { computePositionMetrics, formatMoney } from "@/lib/format";
 import type {
@@ -40,6 +41,7 @@ export function DashboardClient({
   apiClient,
   pollIntervalMs = 15_000,
 }: DashboardClientProps) {
+  const { messages } = useI18n();
   const client = useMemo(
     () => apiClient ?? new SignalLoomApiClient(),
     [apiClient],
@@ -75,7 +77,7 @@ export function DashboardClient({
         accountRes = await client.getAccountSummary(controller.signal);
       } catch (err) {
         accountErr =
-          err instanceof Error ? err.message : "Failed to load broker balances";
+          err instanceof Error ? err.message : messages.errors.balancesLoadFailed;
       }
 
       if (seq !== requestSeqRef.current || controller.signal.aborted) {
@@ -93,14 +95,14 @@ export function DashboardClient({
         return;
       }
       setBannerError(
-        err instanceof Error ? err.message : "Failed to reach SignalLoom API",
+        err instanceof Error ? err.message : messages.errors.apiReachFailed,
       );
     } finally {
       if (seq === requestSeqRef.current) {
         setRefreshing(false);
       }
     }
-  }, [client]);
+  }, [client, messages.errors.apiReachFailed, messages.errors.balancesLoadFailed]);
 
   useEffect(() => {
     void refreshAll();
@@ -138,7 +140,7 @@ export function DashboardClient({
       await refreshAll();
     } catch (err) {
       setBannerError(
-        err instanceof Error ? err.message : "Order cancellation failed",
+        err instanceof Error ? err.message : messages.errors.orderCancelFailed,
       );
     } finally {
       setCancellingKey(null);
@@ -159,24 +161,30 @@ export function DashboardClient({
             <TradingModeBadge mode={systemStatus?.trading_mode ?? null} />
           </div>
           <p className="mt-1 text-xs text-muted-foreground">
-            Broker: {systemStatus?.broker?.toUpperCase() ?? "—"} · Deterministic
-            Risk &amp; Execution Core
+            {messages.header.brokerLabel}:{" "}
+            {systemStatus?.broker?.toUpperCase() ?? "—"} ·{" "}
+            {messages.header.subtitle}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="ghost" size="sm" asChild>
-            <Link href="/design-system">Design System</Link>
+            <Link href="/design-system">{messages.header.designSystemLink}</Link>
           </Button>
           <ThemeControls />
           <Button
             type="button"
             variant="outline"
             size="sm"
+            data-testid="refresh-now"
             onClick={() => void refreshAll()}
           >
             <RefreshCw className="h-3.5 w-3.5" />
-            <span>{refreshing ? "Refreshing..." : "Refresh Now"}</span>
+            <span>
+              {refreshing
+                ? messages.header.refreshing
+                : messages.header.refreshNow}
+            </span>
           </Button>
         </div>
       </header>
@@ -192,10 +200,13 @@ export function DashboardClient({
         onToggle={handleKillSwitchToggle}
       />
 
-      <section aria-label="Account Balances" className="sl-panel-container">
+      <section
+        aria-label={messages.balances.sectionLabel}
+        className="sl-panel-container"
+      >
         <div className="sl-metrics-grid">
           <Card>
-            <CardTitle>Domestic Account (KRW)</CardTitle>
+            <CardTitle>{messages.balances.krwTitle}</CardTitle>
             <p
               data-testid="krw-equity"
               className="sl-tabular mt-2 text-2xl font-bold text-foreground"
@@ -203,13 +214,13 @@ export function DashboardClient({
               {krwBalance ? formatMoney(krwBalance.total_equity, "KRW") : "—"}
             </p>
             <p className="sl-tabular mt-1 text-xs text-muted-foreground">
-              Cash Available:{" "}
+              {messages.balances.cashAvailable}:{" "}
               {krwBalance ? formatMoney(krwBalance.cash_available, "KRW") : "—"}
             </p>
           </Card>
 
           <Card>
-            <CardTitle>US Account (USD)</CardTitle>
+            <CardTitle>{messages.balances.usdTitle}</CardTitle>
             <p
               data-testid="usd-equity"
               className="sl-tabular mt-2 text-2xl font-bold text-foreground"
@@ -217,27 +228,37 @@ export function DashboardClient({
               {usdBalance ? formatMoney(usdBalance.total_equity, "USD") : "—"}
             </p>
             <p className="sl-tabular mt-1 text-xs text-muted-foreground">
-              Cash Available:{" "}
+              {messages.balances.cashAvailable}:{" "}
               {usdBalance ? formatMoney(usdBalance.cash_available, "USD") : "—"}
             </p>
           </Card>
         </div>
       </section>
 
-      <Card aria-label="Open Positions">
+      <Card aria-label={messages.positions.title}>
         <CardHeader>
-          <CardTitle>Open Positions</CardTitle>
+          <CardTitle>{messages.positions.title}</CardTitle>
         </CardHeader>
         {account && account.positions.length > 0 ? (
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>Symbol</TableHead>
-                <TableHead className="text-right">Qty</TableHead>
-                <TableHead className="text-right">Avg Cost</TableHead>
-                <TableHead className="text-right">Last</TableHead>
-                <TableHead className="text-right">Market Value</TableHead>
-                <TableHead className="pr-0 text-right">Unrealized PnL</TableHead>
+                <TableHead>{messages.positions.symbol}</TableHead>
+                <TableHead className="text-right">
+                  {messages.positions.qty}
+                </TableHead>
+                <TableHead className="text-right">
+                  {messages.positions.avgCost}
+                </TableHead>
+                <TableHead className="text-right">
+                  {messages.positions.last}
+                </TableHead>
+                <TableHead className="text-right">
+                  {messages.positions.marketValue}
+                </TableHead>
+                <TableHead className="pr-0 text-right">
+                  {messages.positions.unrealizedPnl}
+                </TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -278,27 +299,35 @@ export function DashboardClient({
             </TableBody>
           </Table>
         ) : (
-          <p className="text-sm text-muted-foreground">No open positions.</p>
+          <p className="text-sm text-muted-foreground">
+            {messages.positions.empty}
+          </p>
         )}
       </Card>
 
       <OrderIntentForm onSubmitIntent={handleSubmitIntent} />
 
-      <Card aria-label="Order Audit Log">
+      <Card aria-label={messages.orderLog.title}>
         <CardHeader>
-          <CardTitle>Order Audit Log</CardTitle>
+          <CardTitle>{messages.orderLog.title}</CardTitle>
         </CardHeader>
         {orders.length > 0 ? (
           <Table className="text-xs sm:text-sm">
             <TableHeader>
               <TableRow>
-                <TableHead>Symbol</TableHead>
-                <TableHead>Side / Type</TableHead>
-                <TableHead className="text-right">Qty</TableHead>
-                <TableHead className="text-right">Limit</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>Broker ID / Reason</TableHead>
-                <TableHead className="pr-0 text-right">Action</TableHead>
+                <TableHead>{messages.orderLog.symbol}</TableHead>
+                <TableHead>{messages.orderLog.sideType}</TableHead>
+                <TableHead className="text-right">
+                  {messages.orderLog.qty}
+                </TableHead>
+                <TableHead className="text-right">
+                  {messages.orderLog.limit}
+                </TableHead>
+                <TableHead>{messages.orderLog.status}</TableHead>
+                <TableHead>{messages.orderLog.brokerIdReason}</TableHead>
+                <TableHead className="pr-0 text-right">
+                  {messages.orderLog.action}
+                </TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -307,25 +336,29 @@ export function DashboardClient({
                   <TableCell className="font-mono font-semibold text-foreground">
                     {ord.symbol.exchange}:{ord.symbol.ticker}
                   </TableCell>
-                  <TableCell className="uppercase">
+                  <TableCell>
                     <span
                       className={
-                        ord.side === "buy" ? "font-semibold text-profit" : "font-semibold text-loss"
+                        ord.side === "buy"
+                          ? "font-semibold text-profit"
+                          : "font-semibold text-loss"
                       }
                     >
-                      {ord.side}
+                      {messages.orderSide[ord.side]}
                     </span>{" "}
-                    <span className="text-muted-foreground">{ord.order_kind}</span>
+                    <span className="text-muted-foreground">
+                      {messages.orderKind[ord.order_kind]}
+                    </span>
                   </TableCell>
                   <TableCell className="sl-tabular text-right font-mono">
                     {ord.quantity}
                   </TableCell>
                   <TableCell className="sl-tabular text-right font-mono">
-                    {ord.limit_price ?? "MKT"}
+                    {ord.limit_price ?? messages.orderLog.marketShort}
                   </TableCell>
                   <TableCell>
                     <Badge tone={ord.status === "rejected" ? "danger" : "neutral"}>
-                      {ord.status}
+                      {messages.orderStatus[ord.status]}
                     </Badge>
                   </TableCell>
                   <TableCell className="font-mono text-xs text-muted-foreground">
@@ -343,8 +376,8 @@ export function DashboardClient({
                         }
                       >
                         {cancellingKey === ord.idempotency_key
-                          ? "Cancelling..."
-                          : "Cancel"}
+                          ? messages.orderLog.cancelling
+                          : messages.orderLog.cancel}
                       </Button>
                     ) : (
                       <span className="text-muted-foreground">—</span>
@@ -355,7 +388,9 @@ export function DashboardClient({
             </TableBody>
           </Table>
         ) : (
-          <p className="text-sm text-muted-foreground">No orders recorded yet.</p>
+          <p className="text-sm text-muted-foreground">
+            {messages.orderLog.empty}
+          </p>
         )}
       </Card>
     </div>
