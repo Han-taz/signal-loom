@@ -3,6 +3,9 @@
 # Usage: ./deploy/macmini/deploy.sh [image-tag]
 set -euo pipefail
 
+# Non-interactive macOS SSH shells omit /usr/local/bin and Homebrew/OrbStack paths.
+export PATH="/usr/local/bin:/opt/homebrew/bin:${HOME}/.orbstack/bin:${PATH}"
+
 TAG="${1:-latest}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
