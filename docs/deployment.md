@@ -23,10 +23,11 @@ Both containers bind `127.0.0.1` only in [docker-compose.yml](../docker-compose.
 
 1. Clone the repository on the Mac Mini (e.g., `~/signal-loom`) and create `backend/.env` from `backend/.env.example` with `TRADING_MODE=paper` (or explicitly opted-in `live`) and `MATTERMOST_WEBHOOK_URL`.
 2. Ensure Docker / OrbStack is running and logged into GHCR if packages are private (`docker login ghcr.io`).
-3. Expose the local dashboard privately inside your Tailnet using Tailscale Serve:
+3. Expose the local dashboard privately inside your Tailnet using Tailscale Serve (pick an unused port such as `8444` if `443` is already serving Mattermost):
    ```sh
-   tailscale serve --bg --https=443 http://127.0.0.1:3000
+   tailscale serve --bg --https=8444 http://127.0.0.1:3000
    ```
+   The Next.js frontend proxies `/api/v1/*` server-side to `BACKEND_INTERNAL_URL` (`http://backend:8000` inside Compose), so remote Tailnet browsers work over a single HTTPS origin without CORS or mixed-content issues.
 4. Test a manual deployment locally on the Mac Mini:
    ```sh
    ./deploy/macmini/deploy.sh latest

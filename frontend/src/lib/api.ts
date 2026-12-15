@@ -44,10 +44,7 @@ export class SignalLoomApiClient {
   private readonly fetchImpl: FetchLike;
 
   constructor(baseUrl?: string, fetchImpl?: FetchLike) {
-    const raw =
-      baseUrl ??
-      process.env.NEXT_PUBLIC_API_BASE_URL ??
-      "http://127.0.0.1:8000";
+    const raw = baseUrl ?? process.env.NEXT_PUBLIC_API_BASE_URL ?? "";
     this.baseUrl = raw.replace(/\/+$/, "");
     this.fetchImpl = fetchImpl ?? ((input, init) => fetch(input, init));
   }
