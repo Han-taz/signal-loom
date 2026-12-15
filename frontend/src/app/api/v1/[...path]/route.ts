@@ -21,3 +21,11 @@ export async function POST(
   const { path } = await context.params;
   return forwardApiRequest(request, path);
 }
+
+export async function DELETE(
+  request: Request,
+  context: RouteContext,
+): Promise<Response> {
+  const { path } = await context.params;
+  return forwardApiRequest(request, path);
+}

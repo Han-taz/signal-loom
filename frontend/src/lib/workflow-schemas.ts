@@ -1,0 +1,173 @@
+import { z } from "zod";
+
+import {
+  DecimalStringSchema,
+  OrderSideSchema,
+  SymbolSchema,
+} from "@/lib/schemas";
+
+export const ExecutionPolicySchema = z.enum([
+  "AUTO",
+  "APPROVAL_REQUIRED",
+  "DRY_RUN",
+]);
+export type ExecutionPolicy = z.infer<typeof ExecutionPolicySchema>;
+
+export const NodeCategorySchema = z.enum([
+  "data",
+  "indicator",
+  "signal",
+  "sizing",
+  "execution",
+  "rebalance",
+]);
+export type NodeCategory = z.infer<typeof NodeCategorySchema>;
+
+export const UIPositionSchema = z.object({
+  x: z.number().int(),
+  y: z.number().int(),
+});
+export type UIPosition = z.infer<typeof UIPositionSchema>;
+
+export const WorkflowNodeSpecSchema = z.object({
+  id: z.string().min(1).max(64),
+  type: z.string().min(1).max(64),
+  config: z.record(z.unknown()),
+  ui_position: UIPositionSchema.default({ x: 0, y: 0 }),
+});
+export type WorkflowNodeSpec = z.infer<typeof WorkflowNodeSpecSchema>;
+
+export const WorkflowEdgeSpecSchema = z.object({
+  id: z.string().min(1).max(64),
+  source: z.string().min(1).max(64),
+  source_handle: z.string().min(1).max(64).default("out"),
+  target: z.string().min(1).max(64),
+  target_handle: z.string().min(1).max(64).default("in"),
+});
+export type WorkflowEdgeSpec = z.infer<typeof WorkflowEdgeSpecSchema>;
+
+export const WorkflowGraphSchema = z.object({
+  schema_version: z.literal(1).default(1),
+  id: z.string().min(1).max(64),
+  name: z.string().min(1).max(128),
+  description: z.string().max(1000).default(""),
+  execution_policy: ExecutionPolicySchema.default("AUTO"),
+  nodes: z.array(WorkflowNodeSpecSchema).min(1).max(64),
+  edges: z.array(WorkflowEdgeSpecSchema).default([]),
+});
+export type WorkflowGraph = z.infer<typeof WorkflowGraphSchema>;
+
+export const WorkflowGraphListSchema = z.array(WorkflowGraphSchema);
+
+export const NodeTypeDescriptorSchema = z.object({
+  type: z.string(),
+  title: z.string(),
+  category: NodeCategorySchema,
+  description: z.string(),
+  config_schema: z.record(z.unknown()),
+});
+export type NodeTypeDescriptor = z.infer<typeof NodeTypeDescriptorSchema>;
+export const NodeTypeDescriptorListSchema = z.array(NodeTypeDescriptorSchema);
+
+export const OHLCVBarSchema = z.object({
+  symbol: SymbolSchema,
+  timestamp_utc: z.string(),
+  open: DecimalStringSchema,
+  high: DecimalStringSchema,
+  low: DecimalStringSchema,
+  close: DecimalStringSchema,
+  volume: z.number().int().nonnegative(),
+});
+export type OHLCVBar = z.infer<typeof OHLCVBarSchema>;
+
+export const FeeModelSchema = z.object({
+  commission_rate: DecimalStringSchema,
+  sell_tax_rate: DecimalStringSchema,
+  slippage_rate: DecimalStringSchema,
+});
+export type FeeModel = z.infer<typeof FeeModelSchema>;
+
+export const BacktestFillTimingSchema = z.enum(["next_open", "same_close"]);
+export type BacktestFillTiming = z.infer<typeof BacktestFillTimingSchema>;
+
+export const BacktestConfigSchema = z.object({
+  initial_cash_krw: DecimalStringSchema.default("10000000"),
+  initial_cash_usd: DecimalStringSchema.default("10000"),
+  fill_timing: BacktestFillTimingSchema.default("next_open"),
+  kill_switch_active: z.boolean().default(false),
+});
+export type BacktestConfigInput = z.infer<typeof BacktestConfigSchema>;
+
+export const SimulatedFillSchema = z.object({
+  broker_order_id: z.string(),
+  idempotency_key: z.string(),
+  symbol: SymbolSchema,
+  side: OrderSideSchema,
+  quantity: DecimalStringSchema,
+  fill_price: DecimalStringSchema,
+  commission: DecimalStringSchema,
+  tax: DecimalStringSchema,
+  slippage_cost: DecimalStringSchema,
+  realized_pnl: DecimalStringSchema.nullable(),
+  filled_at_utc: z.string(),
+});
+export type SimulatedFill = z.infer<typeof SimulatedFillSchema>;
+
+export const RejectedOrderRecordSchema = z.object({
+  timestamp_utc: z.string(),
+  symbol: SymbolSchema,
+  side: OrderSideSchema,
+  quantity: DecimalStringSchema,
+  reason: z.string(),
+});
+export type RejectedOrderRecord = z.infer<typeof RejectedOrderRecordSchema>;
+
+export const EquityPointSchema = z.object({
+  timestamp_utc: z.string(),
+  equity_krw: DecimalStringSchema,
+  equity_usd: DecimalStringSchema,
+  cash_krw: DecimalStringSchema,
+  cash_usd: DecimalStringSchema,
+  drawdown_krw_pct: DecimalStringSchema,
+  drawdown_usd_pct: DecimalStringSchema,
+});
+export type EquityPoint = z.infer<typeof EquityPointSchema>;
+
+export const BacktestMetricsSchema = z.object({
+  total_return_krw_pct: DecimalStringSchema,
+  total_return_usd_pct: DecimalStringSchema,
+  max_drawdown_krw_pct: DecimalStringSchema,
+  max_drawdown_usd_pct: DecimalStringSchema,
+  total_fills: z.number().int().nonnegative(),
+  closed_trades: z.number().int().nonnegative(),
+  winning_trades: z.number().int().nonnegative(),
+  losing_trades: z.number().int().nonnegative(),
+  win_rate_pct: DecimalStringSchema,
+  total_commission_krw: DecimalStringSchema,
+  total_commission_usd: DecimalStringSchema,
+  total_tax_krw: DecimalStringSchema,
+  total_tax_usd: DecimalStringSchema,
+  final_equity_krw: DecimalStringSchema,
+  final_equity_usd: DecimalStringSchema,
+});
+export type BacktestMetrics = z.infer<typeof BacktestMetricsSchema>;
+
+export const BacktestResultSchema = z.object({
+  run_id: z.string(),
+  workflow_id: z.string(),
+  bar_count: z.number().int().nonnegative(),
+  equity_curve: z.array(EquityPointSchema),
+  fills: z.array(SimulatedFillSchema),
+  rejected_orders: z.array(RejectedOrderRecordSchema),
+  metrics: BacktestMetricsSchema,
+});
+export type BacktestResult = z.infer<typeof BacktestResultSchema>;
+
+export const BacktestRunRequestSchema = z.object({
+  workflow: WorkflowGraphSchema.optional(),
+  workflow_id: z.string().min(1).max(64).optional(),
+  bars: z.array(OHLCVBarSchema).min(1),
+  config: BacktestConfigSchema.optional(),
+  run_id: z.string().min(1).max(64).optional(),
+});
+export type BacktestRunRequest = z.infer<typeof BacktestRunRequestSchema>;

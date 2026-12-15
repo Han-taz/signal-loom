@@ -17,6 +17,16 @@ import {
   type Quote,
   type SystemStatus,
 } from "@/lib/schemas";
+import {
+  BacktestResultSchema,
+  NodeTypeDescriptorListSchema,
+  WorkflowGraphListSchema,
+  WorkflowGraphSchema,
+  type BacktestResult,
+  type BacktestRunRequest,
+  type NodeTypeDescriptor,
+  type WorkflowGraph,
+} from "@/lib/workflow-schemas";
 
 export class ApiRequestError extends Error {
   readonly status: number;
@@ -51,7 +61,7 @@ export class SignalLoomApiClient {
 
   private async request<T>(
     path: string,
-    schema: z.ZodType<T>,
+    schema: z.ZodType<T, z.ZodTypeDef, unknown>,
     init?: RequestInit,
   ): Promise<T> {
     const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
@@ -171,5 +181,70 @@ export class SignalLoomApiClient {
       OrderRecordSchema,
       { method: "POST", signal },
     );
+  }
+
+  listWorkflowNodeTypes(signal?: AbortSignal): Promise<NodeTypeDescriptor[]> {
+    return this.request(
+      "/api/v1/workflows/node-types",
+      NodeTypeDescriptorListSchema,
+      { method: "GET", signal },
+    );
+  }
+
+  listWorkflows(signal?: AbortSignal): Promise<WorkflowGraph[]> {
+    return this.request("/api/v1/workflows", WorkflowGraphListSchema, {
+      method: "GET",
+      signal,
+    });
+  }
+
+  saveWorkflow(
+    graph: WorkflowGraph,
+    signal?: AbortSignal,
+  ): Promise<WorkflowGraph> {
+    const validated = WorkflowGraphSchema.parse(graph);
+    return this.request("/api/v1/workflows", WorkflowGraphSchema, {
+      method: "POST",
+      body: JSON.stringify(validated),
+      signal,
+    });
+  }
+
+  async deleteWorkflow(
+    workflowId: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const response = await this.fetchImpl(
+      `${this.baseUrl}/api/v1/workflows/${encodeURIComponent(workflowId)}`,
+      { method: "DELETE", signal },
+    );
+    if (!response.ok) {
+      const rawText = await response.text();
+      let message = `Request failed with HTTP ${response.status}`;
+      let code = "http_error";
+      if (rawText.length > 0) {
+        try {
+          const parsed = ApiErrorBodySchema.safeParse(JSON.parse(rawText));
+          if (parsed.success) {
+            code = parsed.data.code;
+            message = parsed.data.message;
+          }
+        } catch {
+          // Non-JSON error body
+        }
+      }
+      throw new ApiRequestError(response.status, code, message);
+    }
+  }
+
+  runBacktest(
+    payload: BacktestRunRequest,
+    signal?: AbortSignal,
+  ): Promise<BacktestResult> {
+    return this.request("/api/v1/backtests/run", BacktestResultSchema, {
+      method: "POST",
+      body: JSON.stringify(payload),
+      signal,
+    });
   }
 }
