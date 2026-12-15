@@ -5,7 +5,12 @@ interface ScaledDecimal {
   readonly scale: number;
 }
 
-function parseScaled(raw: string): ScaledDecimal {
+export function decimalSign(raw: string): -1 | 0 | 1 {
+  if (!/[1-9]/.test(raw)) return 0;
+  return raw.startsWith("-") ? -1 : 1;
+}
+
+export function parseScaled(raw: string): ScaledDecimal {
   const trimmed = raw.trim();
   const negative = trimmed.startsWith("-");
   const unsigned = negative ? trimmed.slice(1) : trimmed;

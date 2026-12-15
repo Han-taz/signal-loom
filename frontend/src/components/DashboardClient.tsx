@@ -1,17 +1,16 @@
 "use client";
 
-import { RefreshCw } from "lucide-react";
-import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Button as Action } from "@astryxdesign/core/Button";
+import { Card } from "@astryxdesign/core/Card";
+import { ChevronDown, CircleDollarSign, CirclePlus, RefreshCw, Wallet } from "lucide-react";
+import { useCallback, useMemo, useState } from "react";
 
-import { KillSwitchControl } from "@/components/KillSwitchControl";
 import { OrderIntentForm } from "@/components/OrderIntentForm";
-import { TradingModeBadge } from "@/components/TradingModeBadge";
+import { useTradingStatus, Workspace } from "@/components/Workspace";
 import {
   Alert,
   Badge,
   Button,
-  Card,
   CardHeader,
   CardTitle,
   Table,
@@ -20,16 +19,15 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-  ThemeControls,
 } from "@/components/ui";
 import { useI18n } from "@/design-system/i18n";
 import { SignalLoomApiClient } from "@/lib/api";
-import { computePositionMetrics, formatMoney } from "@/lib/format";
+import { computePositionMetrics, decimalSign, formatMoney } from "@/lib/format";
 import type {
   AccountSnapshot,
   OrderIntentRequest,
   OrderRecord,
-  SystemStatus,
+  Balance,
 } from "@/lib/schemas";
 
 interface DashboardClientProps {
@@ -47,87 +45,25 @@ export function DashboardClient({
     [apiClient],
   );
 
-  const [systemStatus, setSystemStatus] = useState<SystemStatus | null>(null);
   const [account, setAccount] = useState<AccountSnapshot | null>(null);
-  const [orders, setOrders] = useState<OrderRecord[]>([]);
-  const [refreshing, setRefreshing] = useState(false);
+  const [orders, setOrders] = useState<OrderRecord[] | null>(null);
   const [cancellingKey, setCancellingKey] = useState<string | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
-
-  // Stale-polling guard (docs/defensive-patterns/frontend.md)
-  const requestSeqRef = useRef(0);
-  const abortRef = useRef<AbortController | null>(null);
-
-  const refreshAll = useCallback(async () => {
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-    const seq = ++requestSeqRef.current;
-
-    setRefreshing(true);
-    try {
-      const [statusRes, ordersRes] = await Promise.all([
-        client.getSystemStatus(controller.signal),
-        client.listOrders(50, controller.signal),
-      ]);
-
-      let accountRes: AccountSnapshot | null = null;
-      let accountErr: string | null = null;
-      try {
-        accountRes = await client.getAccountSummary(controller.signal);
-      } catch (err) {
-        accountErr =
-          err instanceof Error ? err.message : messages.errors.balancesLoadFailed;
-      }
-
-      if (seq !== requestSeqRef.current || controller.signal.aborted) {
-        return;
-      }
-
-      setSystemStatus(statusRes);
-      setOrders(ordersRes);
-      if (accountRes !== null) {
-        setAccount(accountRes);
-      }
-      setBannerError(accountErr);
-    } catch (err) {
-      if (controller.signal.aborted || seq !== requestSeqRef.current) {
-        return;
-      }
-      setBannerError(
-        err instanceof Error ? err.message : messages.errors.apiReachFailed,
-      );
-    } finally {
-      if (seq === requestSeqRef.current) {
-        setRefreshing(false);
-      }
-    }
-  }, [client, messages.errors.apiReachFailed, messages.errors.balancesLoadFailed]);
-
-  useEffect(() => {
-    void refreshAll();
-    if (pollIntervalMs <= 0) {
-      return () => {
-        abortRef.current?.abort();
-      };
-    }
-    const timer = window.setInterval(() => {
-      void refreshAll();
-    }, pollIntervalMs);
-    return () => {
-      window.clearInterval(timer);
-      abortRef.current?.abort();
-    };
-  }, [refreshAll, pollIntervalMs]);
-
-  async function handleKillSwitchToggle(nextActive: boolean, reason: string) {
-    const confirmed = await client.setKillSwitch(nextActive, reason);
-    setSystemStatus((prev) =>
-      prev ? { ...prev, kill_switch: confirmed } : prev,
-    );
-  }
+  const refreshData = useCallback(async (signal: AbortSignal) => {
+    const [balances, history] = await Promise.allSettled([
+      client.getAccountSummary(signal), client.listOrders(50, signal),
+    ]);
+    if (signal.aborted) return;
+    setAccount(balances.status === "fulfilled" ? balances.value : null);
+    setOrders(history.status === "fulfilled" ? history.value : null);
+    const failed = [balances, history].find((response) => response.status === "rejected");
+    setBannerError(failed ? String(failed.reason) : null);
+  }, [client]);
+  const safety = useTradingStatus(client, pollIntervalMs, refreshData);
+  const { refreshAll, refreshing, blocked } = safety;
 
   async function handleSubmitIntent(intent: OrderIntentRequest) {
+    if (blocked) throw new Error(messages.workspace.blocked);
     await client.submitOrderIntent(intent);
     await refreshAll();
   }
@@ -147,98 +83,37 @@ export function DashboardClient({
     }
   }
 
-  const krwBalance = account?.balances.KRW;
-  const usdBalance = account?.balances.USD;
-
+  const error = safety.error ?? bannerError;
   return (
-    <div className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-6">
-      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
+    <Workspace page="/" safety={safety}>
+      <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <div className="flex items-center gap-3">
-            <h1 className="text-xl font-bold tracking-tight text-foreground">
-              SignalLoom
-            </h1>
-            <TradingModeBadge mode={systemStatus?.trading_mode ?? null} />
-          </div>
-          <p className="mt-1 text-xs text-muted-foreground">
-            {messages.header.brokerLabel}:{" "}
-            {systemStatus?.broker?.toUpperCase() ?? "—"} ·{" "}
-            {messages.header.subtitle}
+          <h1 className="text-2xl font-bold tracking-tight">{messages.workspace.dashboard}</h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {messages.header.brokerLabel} · {safety.status?.broker.toUpperCase() ?? "—"}
           </p>
         </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="secondary" size="sm" asChild>
-            <Link href="/studio">{messages.header.studioLink}</Link>
-          </Button>
-          <Button variant="ghost" size="sm" asChild>
-            <Link href="/design-system">{messages.header.designSystemLink}</Link>
-          </Button>
-          <ThemeControls />
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            data-testid="refresh-now"
-            onClick={() => void refreshAll()}
-          >
-            <RefreshCw className="h-3.5 w-3.5" />
-            <span>
-              {refreshing
-                ? messages.header.refreshing
-                : messages.header.refreshNow}
-            </span>
-          </Button>
-        </div>
+        <Action label={refreshing ? messages.header.refreshing : messages.header.refreshNow}
+          icon={<RefreshCw size={16} className={refreshing ? "animate-spin" : ""} />}
+          data-testid="refresh-now" onClick={() => void refreshAll()} />
       </header>
-
-      {bannerError ? (
-        <Alert role="alert" tone="warning">
-          {bannerError}
-        </Alert>
-      ) : null}
-
-      <KillSwitchControl
-        state={systemStatus?.kill_switch ?? null}
-        onToggle={handleKillSwitchToggle}
-      />
-
-      <section
-        aria-label={messages.balances.sectionLabel}
-        className="sl-panel-container"
-      >
-        <div className="sl-metrics-grid">
-          <Card>
-            <CardTitle>{messages.balances.krwTitle}</CardTitle>
-            <p
-              data-testid="krw-equity"
-              className="sl-tabular mt-2 text-2xl font-bold text-foreground"
-            >
-              {krwBalance ? formatMoney(krwBalance.total_equity, "KRW") : "—"}
-            </p>
-            <p className="sl-tabular mt-1 text-xs text-muted-foreground">
-              {messages.balances.cashAvailable}:{" "}
-              {krwBalance ? formatMoney(krwBalance.cash_available, "KRW") : "—"}
-            </p>
-          </Card>
-
-          <Card>
-            <CardTitle>{messages.balances.usdTitle}</CardTitle>
-            <p
-              data-testid="usd-equity"
-              className="sl-tabular mt-2 text-2xl font-bold text-foreground"
-            >
-              {usdBalance ? formatMoney(usdBalance.total_equity, "USD") : "—"}
-            </p>
-            <p className="sl-tabular mt-1 text-xs text-muted-foreground">
-              {messages.balances.cashAvailable}:{" "}
-              {usdBalance ? formatMoney(usdBalance.cash_available, "USD") : "—"}
-            </p>
-          </Card>
-        </div>
+      {error && <Alert role="alert" tone="warning">{error}</Alert>}
+      {safety.status?.kill_switch.active && (
+        <Alert tone="error">{messages.killSwitch.statusActive} · {safety.status.kill_switch.reason}</Alert>
+      )}
+      <section aria-label={messages.balances.sectionLabel} className="sl-metrics-grid">
+        <EquityCard currency="KRW" balance={account?.balances.KRW} />
+        <EquityCard currency="USD" balance={account?.balances.USD} />
       </section>
+      <details className="group rounded-lg bg-surface">
+        <summary className="flex items-center gap-2 px-5 py-4 text-sm font-semibold">
+          <CirclePlus size={18} /> {messages.orderForm.title}
+          <ChevronDown size={16} className="ml-auto group-open:rotate-180" />
+        </summary>
+        <OrderIntentForm blocked={blocked} onSubmitIntent={handleSubmitIntent} />
+      </details>
 
-      <Card aria-label={messages.positions.title}>
+      <section aria-label={messages.positions.title}>
         <CardHeader>
           <CardTitle>{messages.positions.title}</CardTitle>
         </CardHeader>
@@ -303,18 +178,16 @@ export function DashboardClient({
           </Table>
         ) : (
           <p className="text-sm text-muted-foreground">
-            {messages.positions.empty}
+            {account ? messages.positions.empty : messages.workspace.unavailable}
           </p>
         )}
-      </Card>
+      </section>
 
-      <OrderIntentForm onSubmitIntent={handleSubmitIntent} />
-
-      <Card aria-label={messages.orderLog.title}>
+      <section aria-label={messages.orderLog.title}>
         <CardHeader>
           <CardTitle>{messages.orderLog.title}</CardTitle>
         </CardHeader>
-        {orders.length > 0 ? (
+        {orders && orders.length > 0 ? (
           <Table className="text-xs sm:text-sm">
             <TableHeader>
               <TableRow>
@@ -392,10 +265,41 @@ export function DashboardClient({
           </Table>
         ) : (
           <p className="text-sm text-muted-foreground">
-            {messages.orderLog.empty}
+            {orders ? messages.orderLog.empty : messages.workspace.unavailable}
           </p>
         )}
-      </Card>
-    </div>
+      </section>
+    </Workspace>
+  );
+}
+
+function EquityCard({ currency, balance }: { currency: "KRW" | "USD"; balance?: Balance }) {
+  const { messages: { balances, workspace }, locale } = useI18n();
+  const domestic = currency === "KRW";
+  const sign = decimalSign(balance?.daily_pnl ?? "0");
+  return (
+    <Card padding={5}>
+      <div className="sl-tabular space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold">{domestic ? balances.krwTitle : balances.usdTitle}</h2>
+          {domestic ? <Wallet size={19} /> : <CircleDollarSign size={19} />}
+        </div>
+        <p data-testid={domestic ? "krw-equity" : "usd-equity"}
+          className="text-3xl font-semibold tracking-tight">
+          {balance ? formatMoney(balance.total_equity, currency) : "—"}
+        </p>
+        <dl className="grid grid-cols-[auto_1fr] gap-1.5 text-sm">
+          <dt className="text-muted-foreground">{workspace.daily}</dt>
+          <dd className={`text-right font-semibold ${sign > 0 ? "text-profit" : sign < 0 ? "text-loss" : ""}`}>
+            {sign > 0 ? "+" : ""}{balance ? formatMoney(balance.daily_pnl, currency) : "—"}
+          </dd>
+          <dt className="text-muted-foreground">{balances.cashAvailable}</dt>
+          <dd className="text-right">{balance ? formatMoney(balance.cash_available, currency) : "—"}</dd>
+        </dl>
+        {balance && <p className="text-xs text-muted-foreground">
+          {workspace.asOf} · <time dateTime={balance.as_of_utc}>{new Date(balance.as_of_utc).toLocaleString(locale)}</time>
+        </p>}
+      </div>
+    </Card>
   );
 }

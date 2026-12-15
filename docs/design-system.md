@@ -1,16 +1,17 @@
 # SignalLoom Design System
 
-Single source of truth for SignalLoom's frontend visual language, built on **shadcn/ui + Radix UI primitives** and **CSS semantic tokens** (`frontend/src/design-system/tokens.css`).
+SignalLoom uses Meta Astryx Core with the prebuilt Neutral theme. SignalLoom owns financial and safety colors in [tokens.css](../frontend/src/design-system/tokens.css).
 
-Inspect every token and component live at `/design-system` when running the frontend locally (`pnpm --dir frontend dev`).
+Inspect sample balances, typography, status badges and market colors at `/design-system`. Run `pnpm --dir frontend exec astryx doctor --built .` after building to check the source and bundle together.
 
 ## Architecture layers
 
 1. **Token layer (`frontend/src/design-system/tokens.css` & `src/app/globals.css`):**
-   - Defines all raw color values exclusively inside CSS custom properties (`--sl-*`) mapped to Tailwind v4 `@theme inline` semantic tokens.
-   - Theme switching uses DOM attributes only (`<html data-theme="dark|light" data-market-palette="kr|global">`) managed by `ThemeProvider` (`frontend/src/design-system/theme-provider.tsx`) with zero JS style calibration ([F.1](core-guidelines/frontend.md#f1)).
-2. **Primitive layer (`frontend/src/components/ui/`):**
-   - Accessible, variant-typed primitives (`Button`, `Badge`, `Card`, `Input`, `Select`, `Label`, `Alert`, `AlertDialog`, `Table`, `ThemeControls`) styled with `class-variance-authority` and semantic tokens only.
+   - Import `globals.css` first in the root layout. Its cascade order is `reset, theme, base, astryx-base, astryx-theme, components, utilities`. The Tailwind v4 bridge and `@theme inline` expose Neutral surfaces and `--sl-*` financial tokens.
+   - `ThemeProvider` passes the same light/dark value to Astryx `Theme.mode` and the HTML `data-theme` attribute. The independent `data-market-palette` attribute belongs to the HTML root, not the nested theme wrapper. `I18nProvider` selects Korean by default and supplies Astryx's Korean catalog alongside app copy.
+2. **Primitives and navigation:**
+   - [Workspace](../frontend/src/components/Workspace.tsx) composes `AppShell`, `TopNav`, `SideNav` and `Layout`. Astryx links use Next.js `Link` through `LinkProvider`. Every route shows the backend trading mode and global Kill Switch.
+   - Use Astryx cards, tables, text inputs, segmented controls and tabs. [Local primitives](../frontend/src/components/ui/) provide native selects, financial variants and the Radix confirmation dialog.
 3. **Feature layer (`frontend/src/components/` & `frontend/src/app/`):**
    - Feature components compose primitives and semantic tokens only; raw Tailwind palette classes (`bg-slate-*`, `text-rose-*`, etc.) and hex literals are statically rejected by `scripts/verify_invariants.py` ([F.3](core-guidelines/frontend.md#f3)).
 
@@ -34,5 +35,5 @@ Inspect every token and component live at `/design-system` when running the fron
 
 ## Financial typography rules
 
-- Apply `.sl-tabular` (`font-variant-numeric: tabular-nums`) and `font-mono` to every price, quantity, notional balance, PnL, and order ID so numeric columns stay aligned during live updates.
+- Apply `.sl-tabular` (`font-variant-numeric: tabular-nums`) to financial values. Use `font-mono` for identifiers and dense audit columns.
 - Never format financial values with binary `float` arithmetic; use exact scaled `BigInt` formatting (`frontend/src/lib/format.ts`, [G.6](core-guidelines/general.md#g6)).

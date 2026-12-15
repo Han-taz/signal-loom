@@ -1,5 +1,11 @@
 "use client";
 
+import { Badge } from "@astryxdesign/core/Badge";
+import { Button } from "@astryxdesign/core/Button";
+import { Card } from "@astryxdesign/core/Card";
+import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
+import { TextInput } from "@astryxdesign/core/TextInput";
+import { Tab, TabList } from "@astryxdesign/core/TabList";
 import {
   addEdge,
   Background,
@@ -11,26 +17,15 @@ import {
   type Connection,
   type NodeTypes,
 } from "@xyflow/react";
-import { Plus, Save, Trash2 } from "lucide-react";
-import Link from "next/link";
+import { ArrowRight, ListOrdered, Plus, Save, Trash2, Workflow } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { BacktestPanel } from "@/components/studio/BacktestPanel";
+import { useTradingStatus, Workspace } from "@/components/Workspace";
+import { BacktestPanel, FillsPanel } from "@/components/studio/BacktestPanel";
 import { NodeInspector } from "@/components/studio/NodeInspector";
 import { SchedulerPanel } from "@/components/studio/SchedulerPanel";
-import { StrategyNodeCard } from "@/components/studio/StrategyNodeCard";
-import {
-  Alert,
-  Badge,
-  Button,
-  Card,
-  CardHeader,
-  CardTitle,
-  Input,
-  Label,
-  Select,
-  ThemeControls,
-} from "@/components/ui";
+import { StrategyNodeCard, summarizeConfig } from "@/components/studio/StrategyNodeCard";
+import { Alert, Label, Select } from "@/components/ui";
 import { useI18n } from "@/design-system/i18n";
 import { ApiRequestError, SignalLoomApiClient } from "@/lib/api";
 import {
@@ -41,14 +36,13 @@ import {
   workflowGraphToFlow,
   type StrategyFlowEdge,
   type StrategyFlowNode,
-  type StrategyPreset,
+  resolveSamples,
 } from "@/lib/workflow-graph";
 import type {
   BacktestFillTiming,
   BacktestResult,
   ExecutionPolicy,
   NodeTypeDescriptor,
-  OHLCVBar,
   ScheduleCreateRequest,
   StrategyRunSummary,
   StrategySchedule,
@@ -66,6 +60,7 @@ interface StudioClientProps {
 export function StudioClient({ apiClient }: StudioClientProps) {
   const { locale, messages } = useI18n();
   const s = messages.studio;
+  const copy = messages.workspace;
 
   const client = useMemo(
     () => apiClient ?? new SignalLoomApiClient(),
@@ -86,12 +81,11 @@ export function StudioClient({ apiClient }: StudioClientProps) {
   const [executionPolicy, setExecutionPolicy] = useState<ExecutionPolicy>(
     initialPreset.graph.execution_policy,
   );
-  const [activeCurrency, setActiveCurrency] = useState<"KRW" | "USD">(
-    initialPreset.currency,
-  );
-  const [activeBars, setActiveBars] = useState<OHLCVBar[]>(
-    initialPreset.sampleBars,
-  );
+  const safety = useTradingStatus(client);
+  const [mode, setMode] = useState("guided");
+  const [panel, setPanel] = useState("results");
+  const [inspect, setInspect] = useState(false);
+  const [revision, setRevision] = useState(0);
 
   const [nodes, setNodes, onNodesChange] =
     useNodesState<StrategyFlowNode>(initialFlow.nodes);
@@ -105,7 +99,7 @@ export function StudioClient({ apiClient }: StudioClientProps) {
   const [savedWorkflows, setSavedWorkflows] = useState<WorkflowGraph[]>([]);
   const [schedules, setSchedules] = useState<StrategySchedule[]>([]);
   const [saving, setSaving] = useState(false);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [lastSave, setLastSave] = useState<{ key: string; id: string } | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // Backtest state
@@ -115,9 +109,22 @@ export function StudioClient({ apiClient }: StudioClientProps) {
   const [killSwitchSim, setKillSwitchSim] = useState(false);
   const [runningBacktest, setRunningBacktest] = useState(false);
   const [backtestError, setBacktestError] = useState<string | null>(null);
-  const [backtestResult, setBacktestResult] = useState<BacktestResult | null>(
-    null,
-  );
+  const [run, setRun] = useState<{ key: string; result: BacktestResult } | null>(null);
+  const samples = useMemo(() => resolveSamples(nodes), [nodes]);
+  const meta = { id: workflowId, name: workflowName, description: workflowDesc, execution_policy: executionPolicy };
+  const config = {
+    initial_cash_krw: initialCashKrw.trim(), initial_cash_usd: initialCashUsd.trim(),
+    fill_timing: fillTiming, kill_switch_active: killSwitchSim,
+  };
+  const graphKey = JSON.stringify({
+    revision, meta,
+    nodes: nodes.map(({ id, data, position }) => ({ id, data, position })),
+    edges: edges.map(({ id, source, sourceHandle, target, targetHandle }) =>
+      ({ id, source, sourceHandle, target, targetHandle })),
+  });
+  const runKey = graphKey + JSON.stringify(config);
+  const stale = run !== null && run.key !== runKey;
+  const result = stale ? null : run?.result ?? null;
 
   const refreshCatalogAndSaved = useCallback(async () => {
     try {
@@ -160,23 +167,6 @@ export function StudioClient({ apiClient }: StudioClientProps) {
     [setEdges],
   );
 
-  function applyPreset(preset: StrategyPreset) {
-    const flow = workflowGraphToFlow(preset.graph);
-    setWorkflowId(preset.graph.id);
-    setWorkflowName(preset.graph.name);
-    setWorkflowDesc(preset.graph.description);
-    setExecutionPolicy(preset.graph.execution_policy);
-    setActiveCurrency(preset.currency);
-    setActiveBars(preset.sampleBars);
-    setNodes(flow.nodes);
-    setEdges(flow.edges);
-    setSelectedNodeId(flow.nodes[0]?.id ?? null);
-    setBacktestResult(null);
-    setBacktestError(null);
-    setStatusMessage(null);
-    setErrorMessage(null);
-  }
-
   function applySavedWorkflow(graph: WorkflowGraph) {
     const flow = workflowGraphToFlow(graph);
     setWorkflowId(graph.id);
@@ -186,9 +176,10 @@ export function StudioClient({ apiClient }: StudioClientProps) {
     setNodes(flow.nodes);
     setEdges(flow.edges);
     setSelectedNodeId(flow.nodes[0]?.id ?? null);
-    setBacktestResult(null);
+    setRevision((previous) => previous + 1);
+    setInspect(false);
     setBacktestError(null);
-    setStatusMessage(null);
+    setLastSave(null);
     setErrorMessage(null);
   }
 
@@ -217,7 +208,9 @@ export function StudioClient({ apiClient }: StudioClientProps) {
       },
     };
     setNodes((prev) => [...prev, newNode]);
+    setMode("canvas");
     setSelectedNodeId(candidateId);
+    setInspect(true);
   }
 
   function handleUpdateNodeConfig(
@@ -252,20 +245,11 @@ export function StudioClient({ apiClient }: StudioClientProps) {
   async function handleSaveWorkflow() {
     setSaving(true);
     setErrorMessage(null);
-    setStatusMessage(null);
+    setLastSave(null);
     try {
-      const graph = flowToWorkflowGraph(
-        {
-          id: workflowId,
-          name: workflowName,
-          description: workflowDesc,
-          execution_policy: executionPolicy,
-        },
-        nodes,
-        edges,
-      );
+      const graph = flowToWorkflowGraph(meta, nodes, edges);
       const saved = await client.saveWorkflow(graph);
-      setStatusMessage(`${s.savedSuccess} (${saved.id})`);
+      setLastSave({ key: graphKey, id: saved.id });
       await refreshCatalogAndSaved();
     } catch (err) {
       if (err instanceof ApiRequestError) {
@@ -287,6 +271,7 @@ export function StudioClient({ apiClient }: StudioClientProps) {
     setErrorMessage(null);
     try {
       await client.deleteWorkflow(id);
+      setLastSave(null);
       await refreshCatalogAndSaved();
     } catch (err) {
       setErrorMessage(
@@ -296,30 +281,13 @@ export function StudioClient({ apiClient }: StudioClientProps) {
   }
 
   async function handleRunBacktest() {
+    if (!samples || runningBacktest) return;
     setRunningBacktest(true);
     setBacktestError(null);
     try {
-      const graph = flowToWorkflowGraph(
-        {
-          id: workflowId,
-          name: workflowName,
-          description: workflowDesc,
-          execution_policy: executionPolicy,
-        },
-        nodes,
-        edges,
-      );
-      const res = await client.runBacktest({
-        workflow: graph,
-        bars: activeBars,
-        config: {
-          initial_cash_krw: initialCashKrw.trim(),
-          initial_cash_usd: initialCashUsd.trim(),
-          fill_timing: fillTiming,
-          kill_switch_active: killSwitchSim,
-        },
-      });
-      setBacktestResult(res);
+      const workflow = flowToWorkflowGraph(meta, nodes, edges);
+      const response = await client.runBacktest({ workflow, bars: samples.bars, config });
+      setRun({ key: runKey, result: response });
     } catch (err) {
       if (err instanceof ApiRequestError) {
         const detail = Array.isArray(err.detail)
@@ -366,253 +334,159 @@ export function StudioClient({ apiClient }: StudioClientProps) {
     [nodes, selectedNodeId],
   );
 
+  const selectedIndex = nodes.findIndex(({ id }) => id === selectedNodeId);
+  const next = nodes[selectedIndex + 1];
+  const inspector = (
+    <NodeInspector key={`${revision}:${selectedNodeId}`} node={selectedNode}
+      inputs={edges.filter((edge) => edge.target === selectedNodeId).map((edge) => edge.source)}
+      onUpdateConfig={handleUpdateNodeConfig} onDeleteNode={handleDeleteNode} />
+  );
+  const selectedSaved = savedWorkflows.find(({ id }) => id === workflowId);
+  const tabs = { results: copy.results, fills: copy.fills, schedules: copy.schedules };
+
   return (
-    <div className="mx-auto max-w-[1440px] space-y-5 px-4 py-6 sm:px-6">
-      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
+    <Workspace page="/studio" safety={safety}>
+      <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <div className="flex items-center gap-3">
-            <h1 className="text-xl font-bold tracking-tight text-foreground">
-              {s.title}
-            </h1>
-            <Badge tone="backtest">Phase 2B</Badge>
-          </div>
-          <p className="mt-1 text-xs text-muted-foreground">{s.subtitle}</p>
+          <h1 className="text-2xl font-bold tracking-tight">{s.title}</h1>
+          <p className="mt-1 text-sm text-muted-foreground">{s.subtitle}</p>
         </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" size="sm" asChild>
-            <Link href="/">{s.backToDashboard}</Link>
-          </Button>
-          <Button variant="ghost" size="sm" asChild>
-            <Link href="/design-system">{messages.header.designSystemLink}</Link>
-          </Button>
-          <ThemeControls />
-        </div>
+        <Button variant="primary" icon={<Save size={16} />} label={saving ? s.savingWorkflow : s.saveWorkflow}
+          isDisabled={saving} data-testid="save-workflow-btn" onClick={() => void handleSaveWorkflow()} />
       </header>
-
-      {errorMessage ? (
-        <Alert role="alert" tone="error">
-          {errorMessage}
-        </Alert>
-      ) : null}
-
-      {statusMessage ? (
-        <Alert role="status" tone="success">
-          {statusMessage}
-        </Alert>
-      ) : null}
-
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[270px_minmax(0,1fr)_310px]">
-        {/* Left column: Presets, Saved Workflows, Node Palette */}
-        <div className="space-y-4">
-          <Card>
-            <CardHeader>
-              <CardTitle>{s.presetsTitle}</CardTitle>
-            </CardHeader>
-            <div className="space-y-2">
-              {STRATEGY_PRESETS.map((preset) => (
-                <button
-                  key={preset.key}
-                  type="button"
-                  onClick={() => applyPreset(preset)}
-                  className="w-full rounded-md border border-border bg-canvas px-3 py-2 text-left transition-colors hover:border-accent hover:bg-surface-elevated"
-                >
-                  <p className="text-xs font-semibold text-foreground">
-                    {locale === "ko" ? preset.labelKo : preset.labelEn}
-                  </p>
-                  <p className="mt-0.5 text-[11px] text-muted-foreground">
-                    {locale === "ko" ? preset.summaryKo : preset.summaryEn}
-                  </p>
-                </button>
-              ))}
-            </div>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle>{s.nodePaletteTitle}</CardTitle>
-            </CardHeader>
-            <p className="mb-2 text-[11px] text-muted-foreground">
-              {s.addNodeHint}
-            </p>
-            <div className="space-y-1.5">
-              {nodeCatalog.map((item) => (
-                <Button
-                  key={item.type}
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="w-full justify-between"
-                  onClick={() => handleAddNode(item.type)}
-                >
-                  <span className="inline-flex items-center gap-1.5 truncate">
-                    <Plus className="h-3.5 w-3.5 shrink-0" />
-                    <span className="truncate font-mono text-xs">
-                      {item.type}
-                    </span>
-                  </span>
-                  <Badge tone="neutral">
-                    {s.categories[item.category]}
-                  </Badge>
-                </Button>
-              ))}
-            </div>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle>{s.savedTitle}</CardTitle>
-            </CardHeader>
-            {savedWorkflows.length > 0 ? (
-              <div className="space-y-2">
-                {savedWorkflows.map((wf) => (
-                  <div
-                    key={wf.id}
-                    className="flex items-center justify-between gap-2 rounded-md border border-border bg-canvas px-2.5 py-2"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => applySavedWorkflow(wf)}
-                      className="min-w-0 flex-1 text-left"
-                    >
-                      <p className="truncate text-xs font-semibold text-foreground">
-                        {wf.name}
-                      </p>
-                      <p className="truncate font-mono text-[11px] text-muted-foreground">
-                        {wf.id}
-                      </p>
-                    </button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      aria-label={`${s.deleteSaved} ${wf.id}`}
-                      onClick={() => void handleDeleteSaved(wf.id)}
-                    >
-                      <Trash2 className="h-3.5 w-3.5 text-danger-text" />
-                    </Button>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <p className="text-xs text-muted-foreground">{s.savedEmpty}</p>
-            )}
-          </Card>
+      {errorMessage && <Alert role="alert" tone="error">{errorMessage}</Alert>}
+      {lastSave?.key === graphKey && <Alert role="status" aria-label={s.saveWorkflow} tone="success">
+        {s.savedSuccess} ({lastSave.id})
+      </Alert>}
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div className="space-y-1.5">
+          <Label htmlFor="preset">{s.presetsTitle}</Label>
+          <Select id="preset" value="" onChange={({ target }) => {
+            const preset = STRATEGY_PRESETS.find(({ key }) => key === target.value);
+            if (preset) applySavedWorkflow(preset.graph);
+          }}>
+            <option value="" disabled>{s.loadSaved}</option>
+            {STRATEGY_PRESETS.map((preset) => <option key={preset.key} value={preset.key}>
+              {locale === "ko" ? preset.labelKo : preset.labelEn}
+            </option>)}
+          </Select>
         </div>
-
-        {/* Center column: Workflow Metadata + React Flow DAG Canvas */}
-        <div className="space-y-4">
-          <Card>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
-              <div className="space-y-1">
-                <Label htmlFor="wf-id">{s.workflowIdLabel}</Label>
-                <Input
-                  id="wf-id"
-                  value={workflowId}
-                  onChange={(e) => setWorkflowId(e.target.value)}
-                  className="font-mono text-xs"
-                />
-              </div>
-
-              <div className="space-y-1 sm:col-span-2">
-                <Label htmlFor="wf-name">{s.workflowNameLabel}</Label>
-                <Input
-                  id="wf-name"
-                  value={workflowName}
-                  onChange={(e) => setWorkflowName(e.target.value)}
-                />
-              </div>
-
-              <div className="space-y-1">
-                <Label htmlFor="wf-policy">{s.executionPolicyLabel}</Label>
-                <Select
-                  id="wf-policy"
-                  value={executionPolicy}
-                  onChange={(e) =>
-                    setExecutionPolicy(e.target.value as ExecutionPolicy)
-                  }
-                >
-                  <option value="AUTO">AUTO</option>
-                  <option value="APPROVAL_REQUIRED">APPROVAL_REQUIRED</option>
-                  <option value="DRY_RUN">DRY_RUN</option>
-                </Select>
-              </div>
-            </div>
-
-            <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={saving}
-                data-testid="save-workflow-btn"
-                onClick={() => void handleSaveWorkflow()}
-              >
-                <Save className="h-3.5 w-3.5" />
-                <span>{saving ? s.savingWorkflow : s.saveWorkflow}</span>
-              </Button>
-            </div>
-          </Card>
-
-          <div
-            className="sl-flow-surface h-[440px] w-full overflow-hidden rounded-lg border border-border bg-canvas"
-            data-testid="strategy-flow-canvas"
-          >
-            <ReactFlow
-              nodes={nodes}
-              edges={edges}
-              nodeTypes={NODE_TYPES}
-              onNodesChange={onNodesChange}
-              onEdgesChange={onEdgesChange}
-              onConnect={onConnect}
-              onNodeClick={(_event, clickedNode) =>
-                setSelectedNodeId(clickedNode.id)
-              }
-              fitView
-            >
-              <Background gap={18} size={1} />
-              <Controls />
-              <MiniMap />
-            </ReactFlow>
+        <div className="space-y-1.5">
+          <Label htmlFor="saved">{s.savedTitle}</Label>
+          <div className="flex gap-2">
+            <Select id="saved" disabled={!savedWorkflows.length} value="" onChange={({ target }) => {
+              const saved = savedWorkflows.find(({ id }) => id === target.value);
+              if (saved) applySavedWorkflow(saved);
+            }}>
+              <option value="" disabled>{savedWorkflows.length ? s.loadSaved : s.savedEmpty}</option>
+              {savedWorkflows.map(({ id, name }) => <option key={id} value={id}>{name} · {id}</option>)}
+            </Select>
+            {selectedSaved && <Button isIconOnly variant="ghost" icon={<Trash2 size={16} />}
+              label={`${s.deleteSaved} ${selectedSaved.id}`} onClick={() => {
+                if (window.confirm(`${s.deleteSaved}: ${selectedSaved.name} (${selectedSaved.id})?`)) {
+                  void handleDeleteSaved(selectedSaved.id);
+                }
+              }} />}
           </div>
-        </div>
-
-        {/* Right column: Selected Node Config Inspector */}
-        <div>
-          <NodeInspector
-            node={selectedNode}
-            onUpdateConfig={handleUpdateNodeConfig}
-            onDeleteNode={handleDeleteNode}
-          />
         </div>
       </div>
-
-      {/* Bottom full-width Backtest Runner & Equity Curve Report */}
-      <BacktestPanel
-        currency={activeCurrency}
-        initialCashKrw={initialCashKrw}
-        initialCashUsd={initialCashUsd}
-        fillTiming={fillTiming}
-        killSwitchSim={killSwitchSim}
-        running={runningBacktest}
-        error={backtestError}
-        result={backtestResult}
-        onChangeInitialCashKrw={setInitialCashKrw}
-        onChangeInitialCashUsd={setInitialCashUsd}
-        onChangeFillTiming={setFillTiming}
-        onChangeKillSwitchSim={setKillSwitchSim}
-        onRunBacktest={() => void handleRunBacktest()}
-      />
-
-      {/* Recurring Market-Aware Auto-Trading Scheduler */}
-      <SchedulerPanel
-        savedWorkflows={savedWorkflows}
-        schedules={schedules}
-        onCreateSchedule={handleCreateSchedule}
-        onToggleSchedule={handleToggleSchedule}
-        onRunNow={handleRunScheduleNow}
-        onDeleteSchedule={handleDeleteSchedule}
-      />
-    </div>
+      <Card padding={5}>
+        <div className="space-y-5">
+          <div className="grid gap-3 md:grid-cols-[2fr_1fr_1fr]">
+            <TextInput id="wf-name" label={s.workflowNameLabel} value={workflowName} onChange={setWorkflowName} />
+            <TextInput id="wf-id" label={s.workflowIdLabel} value={workflowId} onChange={setWorkflowId} />
+            <label className="grid gap-1.5 text-xs">{s.executionPolicyLabel}
+              <Select id="wf-policy" value={executionPolicy} onChange={({ target }) => setExecutionPolicy(target.value as ExecutionPolicy)}>
+                <option value="DRY_RUN">{copy.policyDry}</option>
+                <option value="APPROVAL_REQUIRED">{copy.policyApproval}</option>
+                <option value="AUTO">{copy.policyAuto}</option>
+              </Select>
+            </label>
+          </div>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <SegmentedControl value={mode} onChange={setMode} label={copy.view}>
+              <SegmentedControlItem icon={<ListOrdered size={16} />} value="guided" label={copy.builder} />
+              <SegmentedControlItem icon={<Workflow size={16} />} value="canvas" label={copy.canvas} />
+            </SegmentedControl>
+            <div data-testid="sample-source" className="max-w-full">
+              <Badge variant={samples ? "info" : "warning"} label={samples
+                ? `${copy.sample} · ${samples.symbols.join(" + ")} · ${samples.currency}` : copy.noSample} />
+            </div>
+            <details className="max-w-full text-sm">
+              <summary className="py-2 font-semibold">{copy.add}</summary>
+              <div className="flex max-w-lg flex-wrap gap-1.5 py-2">
+                {nodeCatalog.map((item) => <Button key={item.type} size="sm" icon={<Plus size={14} />}
+                  label={`${s.categories[item.category]} · ${item.type}`} onClick={() => handleAddNode(item.type)} />)}
+                {!nodeCatalog.length && copy.unavailable}
+              </div>
+            </details>
+          </div>
+          {mode === "guided" ? (
+            <div className="sl-editor">
+              <ol className="sl-builder-steps space-y-1">
+                {nodes.map(({ id, data }, index) => (
+                  <li key={id}>
+                    <button type="button" aria-pressed={id === selectedNodeId} onClick={() => setSelectedNodeId(id)}
+                      className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm hover:bg-surface-elevated aria-pressed:bg-surface-muted">
+                      <span className="sl-tabular text-xs text-muted-foreground">{String(index + 1).padStart(2, "0")}</span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate font-medium">{s.categories[data.category]} · {id}</span>
+                        <span className="block truncate text-xs text-muted-foreground">{summarizeConfig(data.config, messages)}</span>
+                      </span>
+                      {id === selectedNodeId && <ArrowRight size={16} />}
+                    </button>
+                  </li>
+                ))}
+              </ol>
+              <div className="min-w-0 space-y-5">
+                {inspector}
+                {next && <Button size="sm" label={copy.next} endContent={<ArrowRight size={15} />} onClick={() => setSelectedNodeId(next.id)} />}
+              </div>
+            </div>
+          ) : (
+            <>
+              <div data-testid="strategy-flow-canvas" className="sl-flow-surface w-full overflow-hidden rounded-lg bg-canvas">
+                <ReactFlow key={revision} nodes={nodes} edges={edges} nodeTypes={NODE_TYPES}
+                  onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onConnect={onConnect}
+                  onNodeClick={(_, node) => { setSelectedNodeId(node.id); setInspect(true); }}
+                  fitView fitViewOptions={{ padding: 0.08, maxZoom: 1.15 }}>
+                  <Background gap={18} size={1} />
+                  <Controls />
+                  <MiniMap pannable zoomable />
+                </ReactFlow>
+              </div>
+              <details open={inspect} onToggle={(event) => setInspect(event.currentTarget.open)}>
+                <summary className="mb-3 text-sm font-semibold">{copy.edit} · {selectedNodeId}</summary>
+                {inspector}
+              </details>
+            </>
+          )}
+        </div>
+      </Card>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <TabList role="tablist" value={panel} onChange={setPanel} hasDivider>
+          {Object.entries(tabs).map(([key, label]) => (
+            <Tab key={key} id={`tab-${key}`} value={key} label={label} panelId={`panel-${key}`} />
+          ))}
+        </TabList>
+      </div>
+      {stale && panel !== "schedules" && <Alert data-testid="stale-result" tone="warning">{copy.stale}</Alert>}
+      <div role="tabpanel" id="panel-results" aria-labelledby="tab-results" hidden={panel !== "results"}>
+        <BacktestPanel currency={samples?.currency ?? "KRW"} available={!!samples}
+          initialCashKrw={initialCashKrw} initialCashUsd={initialCashUsd} fillTiming={fillTiming}
+          killSwitchSim={killSwitchSim} running={runningBacktest} error={backtestError} result={result}
+          onChangeInitialCashKrw={setInitialCashKrw} onChangeInitialCashUsd={setInitialCashUsd}
+          onChangeFillTiming={setFillTiming} onChangeKillSwitchSim={setKillSwitchSim}
+          onRunBacktest={() => void handleRunBacktest()} />
+      </div>
+      <div role="tabpanel" id="panel-fills" aria-labelledby="tab-fills" hidden={panel !== "fills"}>
+        {result ? <FillsPanel result={result} /> : <p className="text-sm text-muted-foreground">{s.backtestEmpty}</p>}
+      </div>
+      <div role="tabpanel" id="panel-schedules" aria-labelledby="tab-schedules" hidden={panel !== "schedules"}>
+        <SchedulerPanel blocked={safety.blocked} savedWorkflows={savedWorkflows} schedules={schedules}
+          onCreateSchedule={handleCreateSchedule} onToggleSchedule={handleToggleSchedule}
+          onRunNow={handleRunScheduleNow} onDeleteSchedule={handleDeleteSchedule} />
+      </div>
+    </Workspace>
   );
 }

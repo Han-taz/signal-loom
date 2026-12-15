@@ -1,15 +1,11 @@
 "use client";
 
+import { Button } from "@astryxdesign/core/Button";
+import { TextInput } from "@astryxdesign/core/TextInput";
 import { useState, type FormEvent } from "react";
 
 import {
   Alert,
-  Button,
-  Card,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-  Input,
   Label,
   Select,
 } from "@/components/ui";
@@ -23,10 +19,11 @@ import {
 } from "@/lib/schemas";
 
 interface OrderIntentFormProps {
+  blocked: boolean;
   onSubmitIntent: (intent: OrderIntentRequest) => Promise<void>;
 }
 
-export function OrderIntentForm({ onSubmitIntent }: OrderIntentFormProps) {
+export function OrderIntentForm({ blocked, onSubmitIntent }: OrderIntentFormProps) {
   const { messages } = useI18n();
   const t = messages.orderForm;
 
@@ -37,13 +34,14 @@ export function OrderIntentForm({ onSubmitIntent }: OrderIntentFormProps) {
   const [quantity, setQuantity] = useState("1");
   const [limitPrice, setLimitPrice] = useState("200.00");
   const [referencePrice, setReferencePrice] = useState("200.00");
-  const [rationale, setRationale] = useState("manual dashboard test intent");
+  const [rationale, setRationale] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (blocked || submitting || (orderKind === "market" && exchange !== "KRX")) return;
     setError(null);
     setSuccessMsg(null);
 
@@ -65,7 +63,7 @@ export function OrderIntentForm({ onSubmitIntent }: OrderIntentFormProps) {
 
     const parsed = OrderIntentRequestSchema.safeParse(candidate);
     if (!parsed.success) {
-      setError(parsed.error.issues[0]?.message ?? t.invalidFields);
+      setError(t.invalidFields);
       return;
     }
 
@@ -92,11 +90,8 @@ export function OrderIntentForm({ onSubmitIntent }: OrderIntentFormProps) {
   }
 
   return (
-    <Card aria-label={t.regionLabel}>
-      <CardHeader>
-        <CardTitle>{t.title}</CardTitle>
-        <CardDescription>{t.description}</CardDescription>
-      </CardHeader>
+    <section className="px-5 pb-5" aria-label={t.regionLabel}>
+      <p className="mb-4 text-sm text-muted-foreground">{blocked ? messages.workspace.blocked : t.description}</p>
 
       <form
         onSubmit={handleSubmit}
@@ -107,7 +102,15 @@ export function OrderIntentForm({ onSubmitIntent }: OrderIntentFormProps) {
           <Select
             id="order-exchange"
             value={exchange}
-            onChange={(e) => setExchange(e.target.value as Exchange)}
+            onChange={(event) => {
+              const next = event.target.value as Exchange;
+              setExchange(next);
+              if (next !== "KRX") setOrderKind("limit");
+              setTicker("");
+              setLimitPrice("");
+              setReferencePrice("");
+              setSuccessMsg(null);
+            }}
           >
             <option value="KRX">{t.exchangeKrx}</option>
             <option value="NASDAQ">{t.exchangeNasdaq}</option>
@@ -116,16 +119,7 @@ export function OrderIntentForm({ onSubmitIntent }: OrderIntentFormProps) {
           </Select>
         </div>
 
-        <div className="space-y-1">
-          <Label htmlFor="order-ticker">{t.ticker}</Label>
-          <Input
-            id="order-ticker"
-            type="text"
-            value={ticker}
-            onChange={(e) => setTicker(e.target.value)}
-            placeholder={t.tickerPlaceholder}
-          />
-        </div>
+        <TextInput id="order-ticker" label={t.ticker} value={ticker} onChange={setTicker} placeholder={t.tickerPlaceholder} />
 
         <div className="space-y-1">
           <Label htmlFor="order-side">{t.side}</Label>
@@ -147,64 +141,29 @@ export function OrderIntentForm({ onSubmitIntent }: OrderIntentFormProps) {
             onChange={(e) => setOrderKind(e.target.value as "limit" | "market")}
           >
             <option value="limit">{t.orderTypeLimit}</option>
-            <option value="market">{t.orderTypeMarket}</option>
+            {exchange === "KRX" && <option value="market">{t.orderTypeMarket}</option>}
           </Select>
         </div>
 
-        <div className="space-y-1">
-          <Label htmlFor="order-qty">{t.quantity}</Label>
-          <Input
-            id="order-qty"
-            type="text"
-            value={quantity}
-            onChange={(e) => setQuantity(e.target.value)}
-            className="sl-tabular font-mono"
-          />
-        </div>
-
+        <TextInput id="order-qty" inputMode="decimal" label={t.quantity} value={quantity} onChange={setQuantity} />
         {orderKind === "limit" ? (
-          <div className="space-y-1">
-            <Label htmlFor="order-limit-price">{t.limitPrice}</Label>
-            <Input
-              id="order-limit-price"
-              type="text"
-              value={limitPrice}
-              onChange={(e) => setLimitPrice(e.target.value)}
-              className="sl-tabular font-mono"
-            />
-          </div>
+          <TextInput id="order-limit-price" inputMode="decimal" label={t.limitPrice} value={limitPrice} onChange={setLimitPrice} />
         ) : (
-          <div className="space-y-1">
-            <Label htmlFor="order-ref-price">{t.referencePrice}</Label>
-            <Input
-              id="order-ref-price"
-              type="text"
-              value={referencePrice}
-              onChange={(e) => setReferencePrice(e.target.value)}
-              className="sl-tabular font-mono"
-            />
-          </div>
+          <TextInput id="order-ref-price" inputMode="decimal" label={t.referencePrice} value={referencePrice} onChange={setReferencePrice} />
         )}
-
-        <div className="space-y-1 sm:col-span-2">
-          <Label htmlFor="order-rationale">{t.rationale}</Label>
-          <Input
-            id="order-rationale"
-            type="text"
-            value={rationale}
-            onChange={(e) => setRationale(e.target.value)}
-          />
+        <div className="sm:col-span-2">
+          <TextInput id="order-rationale" label={t.rationale} value={rationale} onChange={setRationale} placeholder={t.defaultRationale} />
         </div>
 
-        <div className="flex items-end sm:col-span-2 lg:col-span-4">
+        <fieldset disabled={blocked || submitting} className="flex items-end sm:col-span-2 lg:col-span-4">
           <Button
             type="submit"
-            disabled={submitting}
+            isDisabled={blocked || submitting}
+            label={submitting ? t.submitting : t.submit}
+            variant="primary"
             data-testid="submit-order-intent"
-          >
-            {submitting ? t.submitting : t.submit}
-          </Button>
-        </div>
+          />
+        </fieldset>
       </form>
 
       {error ? (
@@ -218,6 +177,6 @@ export function OrderIntentForm({ onSubmitIntent }: OrderIntentFormProps) {
           {successMsg}
         </Alert>
       ) : null}
-    </Card>
+    </section>
   );
 }

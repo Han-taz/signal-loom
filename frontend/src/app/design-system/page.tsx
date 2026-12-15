@@ -1,27 +1,21 @@
 "use client";
 
-import Link from "next/link";
+import { Badge } from "@astryxdesign/core/Badge";
+import { Button } from "@astryxdesign/core/Button";
+import { Card } from "@astryxdesign/core/Card";
+import { Grid } from "@astryxdesign/core/Grid";
+import { Heading } from "@astryxdesign/core/Heading";
+import { HStack } from "@astryxdesign/core/HStack";
+import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
+import { Text } from "@astryxdesign/core/Text";
+import { VStack } from "@astryxdesign/core/VStack";
+import { useMemo } from "react";
 
-import {
-  Alert,
-  Badge,
-  Button,
-  Card,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-  Input,
-  Label,
-  Select,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-  ThemeControls,
-} from "@/components/ui";
+import { useTradingStatus, Workspace } from "@/components/Workspace";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui";
 import { useI18n } from "@/design-system/i18n";
+import { useSignalLoomTheme } from "@/design-system/theme-provider";
+import { SignalLoomApiClient } from "@/lib/api";
 
 const TOKEN_SWATCHES = [
   { name: "canvas", className: "bg-canvas border-border" },
@@ -43,104 +37,65 @@ export default function DesignSystemPage() {
   const { messages } = useI18n();
   const ds = messages.designSystem;
 
+  const client = useMemo(() => new SignalLoomApiClient(), []);
+  const safety = useTradingStatus(client);
+  const { theme, marketPalette, toggleTheme, toggleMarketPalette, setMarketPalette } = useSignalLoomTheme();
+  const { controls, workspace } = messages;
+
   return (
-    <div className="mx-auto max-w-5xl space-y-6 px-4 py-6 sm:px-6">
-      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
-        <div>
-          <h1 className="text-xl font-bold tracking-tight text-foreground">
-            {ds.title}
-          </h1>
-          <p className="mt-1 text-xs text-muted-foreground">{ds.subtitle}</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" size="sm" asChild>
-            <Link href="/">{ds.backToDashboard}</Link>
-          </Button>
-          <ThemeControls />
-        </div>
-      </header>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>{ds.tokensTitle}</CardTitle>
-          <CardDescription>{ds.tokensDesc}</CardDescription>
-        </CardHeader>
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-          {TOKEN_SWATCHES.map((swatch) => (
-            <div
-              key={swatch.name}
-              className="rounded-md border border-border bg-canvas p-2.5"
-            >
-              <div
-                className={`h-8 w-full rounded-sm border ${swatch.className}`}
-              />
-              <p className="mt-2 font-mono text-xs text-foreground">
-                {swatch.name}
-              </p>
-            </div>
+    <Workspace page="/design-system" safety={safety}>
+      <VStack gap={2}>
+        <Heading level={1}>{ds.title}</Heading>
+        <Text color="secondary">{ds.subtitle}</Text>
+      </VStack>
+      <HStack wrap="wrap" justify="between" gap={3} align="center">
+        <Heading level={2}>{workspace.colors}</Heading>
+        <SegmentedControl value={marketPalette} label={controls.paletteToggleAria}
+          onChange={(value) => setMarketPalette(value === "kr" ? "kr" : "global")}>
+          <SegmentedControlItem value="kr" label={controls.paletteKr} />
+          <SegmentedControlItem value="global" label={controls.paletteGlobal} />
+        </SegmentedControl>
+      </HStack>
+      <Grid columns={{ minWidth: 260, max: 2 }} gap={4}>
+        <Card padding={5}>
+          <VStack gap={3}>
+            <Text weight="medium">{workspace.profit} · KRW</Text>
+            <span className="sl-tabular text-3xl font-semibold text-profit">▲ +240,000 KRW</span>
+            <Text type="code" color="secondary">--sl-profit</Text>
+          </VStack>
+        </Card>
+        <Card padding={5}>
+          <VStack gap={3}>
+            <Text weight="medium">{workspace.loss} · USD</Text>
+            <span className="sl-tabular text-3xl font-semibold text-loss">▼ −$18.20</span>
+            <Text type="code" color="secondary">--sl-loss</Text>
+          </VStack>
+        </Card>
+      </Grid>
+      <VStack gap={3}>
+        <Heading level={2}>{ds.tokensTitle}</Heading>
+        <Text color="secondary">{ds.tokensDesc}</Text>
+        <Grid columns={{ minWidth: 130, max: 5 }} gap={3}>
+          {TOKEN_SWATCHES.map(({ name, className }) => (
+            <VStack gap={2} key={name}>
+              <div className={`h-14 rounded-lg border ${className}`} />
+              <Text type="code" color="secondary">{name}</Text>
+            </VStack>
           ))}
-        </div>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>{ds.buttonsBadgesTitle}</CardTitle>
-        </CardHeader>
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <Button variant="primary">Primary</Button>
-            <Button variant="secondary">Secondary</Button>
-            <Button variant="danger">Danger</Button>
-            <Button variant="success">Success</Button>
-            <Button variant="outline">Outline</Button>
-            <Button variant="ghost">Ghost</Button>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge tone="paper">{messages.tradingMode.paper}</Badge>
-            <Badge tone="live">{messages.tradingMode.live}</Badge>
-            <Badge tone="backtest">{messages.tradingMode.backtest}</Badge>
-            <Badge tone="profit">+4.25%</Badge>
-            <Badge tone="loss">-1.80%</Badge>
-            <Badge tone="success">{ds.approved}</Badge>
-            <Badge tone="danger">{ds.rejected}</Badge>
-            <Badge tone="neutral">{ds.neutral}</Badge>
-          </div>
-        </div>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>{ds.alertsFormsTitle}</CardTitle>
-        </CardHeader>
-        <div className="space-y-3">
-          <Alert tone="info">{ds.alertInfo}</Alert>
-          <Alert tone="success">{ds.alertSuccess}</Alert>
-          <Alert tone="warning">{ds.alertWarning}</Alert>
-          <Alert tone="error">{ds.alertError}</Alert>
-          <div className="grid grid-cols-1 gap-3 pt-2 sm:grid-cols-2">
-            <div className="space-y-1">
-              <Label htmlFor="ds-input">{ds.tickerInput}</Label>
-              <Input
-                id="ds-input"
-                defaultValue="005930"
-                className="sl-tabular font-mono"
-              />
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor="ds-select">{ds.exchangeSelect}</Label>
-              <Select id="ds-select" defaultValue="KRX">
-                <option value="KRX">KRX</option>
-                <option value="NASDAQ">NASDAQ</option>
-              </Select>
-            </div>
-          </div>
-        </div>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>{ds.tableTitle}</CardTitle>
-        </CardHeader>
+        </Grid>
+      </VStack>
+      <VStack gap={3}>
+        <Heading level={2}>{ds.buttonsBadgesTitle}</Heading>
+        <HStack wrap="wrap" gap={2} align="center">
+          <Button label={theme === "dark" ? controls.themeLight : controls.themeDark} variant="primary" onClick={toggleTheme} />
+          <Button label={marketPalette === "kr" ? controls.paletteGlobal : controls.paletteKr} onClick={toggleMarketPalette} />
+          <Badge label={ds.approved} variant="success" />
+          <Badge label={ds.rejected} variant="error" />
+          <Badge label={ds.neutral} />
+        </HStack>
+      </VStack>
+      <VStack gap={3}>
+        <Heading level={2}>{ds.tableTitle}</Heading>
         <Table>
           <TableHeader>
             <TableRow>
@@ -178,7 +133,7 @@ export default function DesignSystemPage() {
             </TableRow>
           </TableBody>
         </Table>
-      </Card>
-    </div>
+      </VStack>
+    </Workspace>
   );
 }

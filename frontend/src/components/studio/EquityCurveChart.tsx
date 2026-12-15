@@ -1,110 +1,119 @@
 "use client";
 
+import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
+import { useState } from "react";
 import { useI18n } from "@/design-system/i18n";
-import { formatMoney } from "@/lib/format";
-import type { EquityPoint } from "@/lib/workflow-schemas";
+import { parseScaled } from "@/lib/format";
+import type { Currency } from "@/lib/schemas";
+import type { EquityPoint, SimulatedFill } from "@/lib/workflow-schemas";
 
 interface EquityCurveChartProps {
   points: readonly EquityPoint[];
-  currency: "KRW" | "USD";
+  currency: Currency;
+  fills?: readonly SimulatedFill[];
 }
 
-export function EquityCurveChart({ points, currency }: EquityCurveChartProps) {
-  const { messages } = useI18n();
-
-  if (points.length === 0) {
-    return null;
-  }
-
-  const values = points.map((pt) =>
-    Number(currency === "KRW" ? pt.equity_krw : pt.equity_usd),
-  );
-  const minVal = Math.min(...values);
-  const maxVal = Math.max(...values);
-  const span = maxVal - minVal || 1;
-
-  const width = 760;
-  const height = 210;
-  const padX = 14;
-  const padY = 18;
-  const innerW = width - padX * 2;
-  const innerH = height - padY * 2;
-
-  const coords = values.map((val, idx) => {
-    const x =
-      points.length === 1
-        ? padX + innerW / 2
-        : padX + (idx / (points.length - 1)) * innerW;
-    const y = padY + innerH - ((val - minVal) / span) * innerH;
-    return { x, y };
+function project(values: string[], inverted: boolean) {
+  const decimals = values.map(parseScaled);
+  const scale = decimals.reduce((largest, item) => Math.max(largest, item.scale), 0);
+  const units = decimals.map(({ value, scale: digits }) => value * 10n ** BigInt(scale - digits));
+  const min = units.reduce((lowest, value, index) => value < units[lowest]! ? index : lowest, 0);
+  const max = units.reduce((highest, value, index) => value > units[highest]! ? index : highest, 0);
+  const span = units[max]! - units[min]!;
+  const heights = units.map((value) => {
+    if (!span) return 105;
+    const offset = inverted ? value - units[min]! : units[max]! - value;
+    return 20 + Number((offset * 17000n) / span) / 100;
   });
+  return { min, max, heights, gain: units[units.length - 1]! >= units[0]! };
+}
 
-  const polylinePoints = coords
-    .map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`)
-    .join(" ");
+export function EquityCurveChart({ points, currency, fills = [] }: EquityCurveChartProps) {
+  const { messages: { workspace, studio, orderSide } } = useI18n();
+  const [view, setView] = useState("equity");
+  const [cursor, setCursor] = useState<number | null>(null);
+  if (!points.length) return null;
 
-  const firstVal = values[0] ?? 0;
-  const lastVal = values[values.length - 1] ?? 0;
-  const isGain = lastVal >= firstVal;
-
-  const baselineY = padY + innerH - ((firstVal - minVal) / span) * innerH;
-  const firstDate = points[0]?.timestamp_utc.slice(0, 10) ?? "";
-  const lastDate = points[points.length - 1]?.timestamp_utc.slice(0, 10) ?? "";
+  const drawdown = view === "drawdown";
+  const values = points.map((point) => drawdown
+    ? currency === "KRW" ? point.drawdown_krw_pct : point.drawdown_usd_pct
+    : currency === "KRW" ? point.equity_krw : point.equity_usd);
+  const { min, max, heights, gain } = project(values, drawdown);
+  const color = drawdown || !gain ? "var(--sl-loss)" : "var(--sl-profit)";
+  const display = (index: number) => {
+    const [whole, fraction] = values[index]!.split(".");
+    const grouped = whole!.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    return `${grouped}${fraction ? `.${fraction}` : ""}${drawdown ? "%" : ` ${currency}`}`;
+  };
+  const times = points.map(({ timestamp_utc }) => Date.parse(timestamp_utc));
+  const first = times[0]!;
+  const duration = times[times.length - 1]! - first;
+  const horizontal = (time: number) => duration ? 12 + (time - first) * 736 / duration : 380;
+  const positions = times.map(horizontal);
+  const coordinates = positions.map((left, index) => `${left},${heights[index]}`).join(" ");
+  const active = cursor !== null && points[cursor] ? cursor : null;
 
   return (
-    <div className="rounded-lg border border-border bg-canvas p-4">
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-          {messages.studio.equityCurveTitle} ({currency})
-        </span>
-        <div className="sl-tabular flex items-center gap-4 font-mono text-xs text-muted-foreground">
-          <span>
-            Min: {formatMoney(String(minVal), currency)}
-          </span>
-          <span>
-            Max: {formatMoney(String(maxVal), currency)}
-          </span>
+    <section className="sl-tabular space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <SegmentedControl size="sm" label={studio.equityCurveTitle} value={view} onChange={setView}>
+          <SegmentedControlItem value="equity" label={workspace.equity} />
+          <SegmentedControlItem value="drawdown" label={workspace.drawdown} />
+        </SegmentedControl>
+        <div className="flex flex-wrap gap-4 text-xs text-muted-foreground">
+          <span data-testid="curve-min">{workspace.min} · {display(min)}</span>
+          <span data-testid="curve-max">{workspace.max} · {display(max)}</span>
         </div>
       </div>
-
-      <svg
-        viewBox={`0 0 ${width} ${height}`}
-        className="h-48 w-full"
-        role="img"
-        aria-label={messages.studio.equityCurveTitle}
-      >
-        <line
-          x1={padX}
-          y1={baselineY}
-          x2={width - padX}
-          y2={baselineY}
-          stroke="var(--sl-border-strong)"
-          strokeDasharray="4 4"
-          strokeWidth="1"
-        />
-        <polyline
-          fill="none"
-          stroke={isGain ? "var(--sl-profit)" : "var(--sl-loss)"}
-          strokeWidth="2.5"
-          strokeLinejoin="round"
-          strokeLinecap="round"
-          points={polylinePoints}
-        />
-        {coords.map((pt, idx) => (
-          <circle
-            key={points[idx]?.timestamp_utc ?? idx}
-            cx={pt.x}
-            cy={pt.y}
-            r="2.5"
-            fill={isGain ? "var(--sl-profit)" : "var(--sl-loss)"}
-          />
-        ))}
-      </svg>
-
-      <div className="mt-1 flex items-center justify-between font-mono text-[11px] text-muted-foreground">
-        <span>{firstDate}</span>
-        <span>{lastDate}</span>
+      <div className="relative">
+        <svg role="img" viewBox="0 0 760 210" preserveAspectRatio="none" className="h-56 w-full"
+          aria-label={drawdown ? workspace.drawdown : studio.equityCurveTitle} onMouseLeave={() => setCursor(null)}>
+          {[20, 105, 190].map((top) => <line key={top} x1="12" x2="748" y1={top} y2={top} stroke="var(--sl-border)" />)}
+          <polyline fill="none" stroke={color} strokeWidth="2.5" strokeLinejoin="round" points={coordinates} />
+          {positions.map((left, index) => {
+            const start = index ? (positions[index - 1]! + left) / 2 : 0;
+            const end = index === positions.length - 1 ? 760 : (left + positions[index + 1]!) / 2;
+            return (
+              <g key={index}>
+                {index === active && <line x1={left} x2={left} y1="10" y2="200" stroke="var(--sl-border-strong)" />}
+                <circle cx={left} cy={heights[index]} r={index === active ? 5 : 2} fill={color} />
+                <rect x={start} width={end - start} height="210" fill="transparent" tabIndex={0}
+                  aria-label={`${points[index]!.timestamp_utc} ${display(index)}`} data-testid={`curve-point-${index}`}
+                  onMouseEnter={() => setCursor(index)} onFocus={() => setCursor(index)} onBlur={() => setCursor(null)} />
+              </g>
+            );
+          })}
+          {fills.map((fill) => {
+            const buy = fill.side === "buy";
+            const when = Date.parse(fill.filled_at_utc);
+            const left = horizontal(when);
+            const index = times.findIndex((stamp) => stamp >= when);
+            if (index < 0 || when < first) return null;
+            const previous = Math.max(index - 1, 0);
+            const gap = times[index]! - times[previous]!;
+            const fraction = gap ? (when - times[previous]!) / gap : 0;
+            const top = heights[previous]! + (heights[index]! - heights[previous]!) * fraction;
+            return (
+              <path key={fill.broker_order_id} data-testid={`fill-${fill.side}`} transform={`translate(${left},${top})`}
+                d={buy ? "M0,3 L-6,15 H6 Z" : "M0,-3 L-6,-15 H6 Z"}
+                fill={buy ? "var(--sl-profit)" : "var(--sl-loss)"} onMouseEnter={() => setCursor(null)}>
+                <title>{fill.filled_at_utc} · {orderSide[fill.side]} {fill.symbol.ticker} · {fill.quantity} × {fill.fill_price}</title>
+              </path>
+            );
+          })}
+        </svg>
+        {active !== null && (
+          <div role="tooltip" className="pointer-events-none absolute top-0 max-w-full rounded-lg bg-surface p-3 text-xs shadow-md"
+            style={{ left: `${Math.min(70, positions[active]! / 7.6)}%` }}>
+            {points[active]!.timestamp_utc.slice(0, 10)} · {display(active)}
+          </div>
+        )}
       </div>
-    </div>
+      <div className="flex justify-between gap-2 text-xs text-muted-foreground">
+        <span>{points[0]!.timestamp_utc.slice(0, 10)}</span>
+        <span><span className="text-profit">▲ {orderSide.buy}</span> · <span className="text-loss">▼ {orderSide.sell}</span></span>
+        <span>{points[points.length - 1]!.timestamp_utc.slice(0, 10)}</span>
+      </div>
+    </section>
   );
 }

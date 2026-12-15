@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -6,6 +6,8 @@ import { StudioClient } from "@/components/studio/StudioClient";
 import { I18nProvider } from "@/design-system/i18n";
 import { ThemeProvider } from "@/design-system/theme-provider";
 import { SignalLoomApiClient, type FetchLike } from "@/lib/api";
+import { STRATEGY_PRESETS } from "@/lib/workflow-graph";
+import type { OHLCVBar, WorkflowGraph } from "@/lib/workflow-schemas";
 
 afterEach(() => {
   cleanup();
@@ -33,6 +35,80 @@ function renderStudio(client: SignalLoomApiClient) {
 }
 
 describe("StudioClient visual workflow editor & backtest runner", () => {
+  it("uses saved symbols, edits the shared graph immediately and refuses unsupported samples", async () => {
+    const user = userEvent.setup();
+    const saved = { ...STRATEGY_PRESETS[1]!.graph, id: "custom-us", name: "US saved" };
+    const requests: { workflow: WorkflowGraph; bars: OHLCVBar[] }[] = [];
+    const saves: WorkflowGraph[] = [];
+    renderStudio(new SignalLoomApiClient("http://test", async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/system/status")) return jsonResponse({
+        trading_mode: "live", broker: "kis",
+        kill_switch: { active: true, reason: "halt", updated_at_utc: "2026-12-14T01:00:00Z" },
+      });
+      if (url.endsWith("/workflows") && init?.method === "POST") {
+        const graph = JSON.parse(String(init.body));
+        saves.push(graph);
+        return jsonResponse(graph, 201);
+      }
+      if (url.endsWith("/workflows")) return jsonResponse([saved]);
+      if (url.endsWith("/backtests/run")) {
+        requests.push(JSON.parse(String(init?.body)));
+        return jsonResponse({ code: "unavailable", message: "offline" }, 503);
+      }
+      return jsonResponse([]);
+    }));
+    expect(await screen.findByText("실전매매")).toBeInTheDocument();
+    expect(screen.getByTestId("kill-switch-status")).toHaveTextContent("발동됨");
+    await user.selectOptions(screen.getByLabelText("저장된 전략"), "custom-us");
+    expect(screen.getByTestId("sample-source")).toHaveTextContent(/샘플.*NASDAQ:AAPL.*USD/);
+    expect(screen.queryByRole("textbox", { name: /JSON/ })).not.toBeInTheDocument();
+    const lookback = screen.getByLabelText("조회 기간 (봉)");
+    await user.clear(lookback);
+    await user.type(lookback, "17");
+    await user.click(screen.getByText("노드 캔버스"));
+    expect(screen.getByTestId("strategy-flow-canvas")).toBeInTheDocument();
+    await user.click(screen.getByTestId("save-workflow-btn"));
+    expect(saves[0]!.nodes[0]!.config.lookback).toBe(17);
+    expect(saves[0]!.edges).toEqual(saved.edges);
+    await user.click(screen.getByText("간편 빌더"));
+    await user.click(screen.getByTestId("run-backtest-btn"));
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0]!.workflow.nodes[0]!.config.lookback).toBe(17);
+    expect(requests[0]!.workflow).toEqual(saves[0]);
+    expect(requests[0]!.bars).toEqual(STRATEGY_PRESETS[1]!.sampleBars);
+    await user.clear(screen.getByLabelText("종목코드"));
+    expect(screen.queryByRole("status", { name: "전략 저장" })).not.toBeInTheDocument();
+    await user.type(screen.getByLabelText("종목코드"), "TSLA");
+    expect(screen.getByTestId("run-backtest-btn")).toBeDisabled();
+    expect(requests).toHaveLength(1);
+    await user.click(screen.getByTestId("locale-toggle"));
+    expect(screen.getByText("Guided builder")).toBeInTheDocument();
+    expect(screen.getByLabelText("Ticker")).toHaveValue("TSLA");
+    expect(screen.getByTestId("kill-switch-status")).toHaveTextContent("Orders blocked");
+  });
+
+  it("prevents enabling or running an automatic schedule with unverified trading status", async () => {
+    const user = userEvent.setup();
+    let posts = 0;
+    renderStudio(new SignalLoomApiClient("http://test", async (input, init) => {
+      if (init?.method === "POST") posts++;
+      if (String(input).endsWith("/schedules")) return jsonResponse([{
+        schedule_id: "auto-test", workflow_id: "wf-test", name: "Auto", enabled: false,
+        interval_seconds: 300, execution_policy: "AUTO", market_hours_only: true,
+        last_run_at_utc: null, last_status: null, last_error: null,
+        created_at_utc: "2026-12-15T12:00:00Z", updated_at_utc: "2026-12-15T12:00:00Z",
+      }]);
+      return jsonResponse([]);
+    }));
+    await user.click(screen.getByRole("tab", { name: "스케줄러" }));
+    const run = await screen.findByTestId("run-schedule-auto-test");
+    expect(run).toBeDisabled();
+    expect(screen.getByRole("button", { name: "켜기" })).toBeDisabled();
+    await user.click(run);
+    expect(posts).toBe(0);
+  });
+
   it("loads node catalog, saves workflow, surfaces 422 rejection, and renders deterministic backtest results", async () => {
     let failFirstSave = true;
     const savedWfs: unknown[] = [];
@@ -190,6 +266,7 @@ describe("StudioClient visual workflow editor & backtest runner", () => {
 
     // Korean default heading + loaded node palette button
     expect(screen.getByText("비주얼 전략 스튜디오")).toBeInTheDocument();
+    await user.click(screen.getByText("노드 추가"));
     expect(
       await screen.findByRole("button", { name: /ohlcv_data/i }),
     ).toBeInTheDocument();
@@ -202,7 +279,7 @@ describe("StudioClient visual workflow editor & backtest runner", () => {
 
     // Second save succeeds
     await user.click(screen.getByTestId("save-workflow-btn"));
-    expect(await screen.findByRole("status")).toHaveTextContent(
+    expect(await screen.findByRole("status", { name: "전략 저장" })).toHaveTextContent(
       "전략이 저장되었습니다 (krx-samsung-sma-cross)",
     );
 
@@ -214,9 +291,16 @@ describe("StudioClient visual workflow editor & backtest runner", () => {
     expect(screen.getByTestId("bt-total-fills")).toHaveTextContent(
       "2 / 100.0000%",
     );
+    expect(screen.getByTestId("fill-buy")).toBeInTheDocument();
+    expect(screen.getByTestId("fill-sell")).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "체결 내역" }));
     expect(screen.getByText("643,146 KRW")).toBeInTheDocument();
+    await user.clear(screen.getByLabelText("조회 기간 (봉)"));
+    expect(screen.getByTestId("stale-result")).toBeVisible();
+    expect(screen.queryByTestId("bt-total-return")).not.toBeInTheDocument();
 
     // Register recurring schedule and trigger immediate run-now
+    await user.click(screen.getByRole("tab", { name: "스케줄러" }));
     await user.click(screen.getByTestId("create-schedule-btn"));
     const runSchedBtn = await screen.findByTestId("run-schedule-paper-loop-1");
     await user.click(runSchedBtn);

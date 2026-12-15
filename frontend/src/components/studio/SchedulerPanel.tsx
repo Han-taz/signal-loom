@@ -1,5 +1,8 @@
 "use client";
 
+import { Button as Action } from "@astryxdesign/core/Button";
+import { Card } from "@astryxdesign/core/Card";
+import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
 import { Clock, Play, Trash2 } from "lucide-react";
 import { useState, type FormEvent } from "react";
 
@@ -7,7 +10,6 @@ import {
   Alert,
   Badge,
   Button,
-  Card,
   CardDescription,
   CardHeader,
   CardTitle,
@@ -32,6 +34,7 @@ import type {
 } from "@/lib/workflow-schemas";
 
 interface SchedulerPanelProps {
+  blocked: boolean;
   savedWorkflows: readonly WorkflowGraph[];
   schedules: readonly StrategySchedule[];
   onCreateSchedule: (req: ScheduleCreateRequest) => Promise<void>;
@@ -41,6 +44,7 @@ interface SchedulerPanelProps {
 }
 
 export function SchedulerPanel({
+  blocked,
   savedWorkflows,
   schedules,
   onCreateSchedule,
@@ -52,7 +56,8 @@ export function SchedulerPanel({
   const sc = messages.studio.scheduler;
 
   const [scheduleId, setScheduleId] = useState("paper-loop-1");
-  const [name, setName] = useState("모의투자 주기 실행");
+  const [customName, setName] = useState<string | null>(null);
+  const name = customName ?? messages.workspace.sampleSchedule;
   const [workflowId, setWorkflowId] = useState("");
   const [intervalSec, setIntervalSec] = useState("300");
   const [policy, setPolicy] = useState<ExecutionPolicy>("DRY_RUN");
@@ -189,31 +194,16 @@ export function SchedulerPanel({
             value={policy}
             onChange={(e) => setPolicy(e.target.value as ExecutionPolicy)}
           >
-            <option value="DRY_RUN">DRY_RUN</option>
-            <option value="APPROVAL_REQUIRED">APPROVAL_REQUIRED</option>
-            <option value="AUTO">AUTO</option>
+            <option value="DRY_RUN">{messages.workspace.policyDry}</option>
+            <option value="APPROVAL_REQUIRED">{messages.workspace.policyApproval}</option>
+            <option value="AUTO">{messages.workspace.policyAuto}</option>
           </Select>
         </div>
 
         <div className="flex flex-col justify-end gap-2">
-          <label className="flex cursor-pointer items-center gap-1.5 text-xs text-foreground">
-            <input
-              type="checkbox"
-              checked={marketHoursOnly}
-              onChange={(e) => setMarketHoursOnly(e.target.checked)}
-              className="h-3.5 w-3.5 accent-accent"
-            />
-            <span>{sc.marketHoursOnly}</span>
-          </label>
-          <Button
-            type="submit"
-            variant="primary"
-            size="sm"
-            disabled={creating}
-            data-testid="create-schedule-btn"
-          >
-            {creating ? sc.creatingAction : sc.createAction}
-          </Button>
+          <CheckboxInput size="sm" value={marketHoursOnly} label={sc.marketHoursOnly} onChange={setMarketHoursOnly} />
+          <Action type="submit" variant="primary" size="sm" isDisabled={creating}
+            label={creating ? sc.creatingAction : sc.createAction} data-testid="create-schedule-btn" />
         </div>
       </form>
 
@@ -224,7 +214,7 @@ export function SchedulerPanel({
       ) : null}
 
       {lastRunMsg ? (
-        <Alert role="status" tone="success" className="mt-3">
+        <Alert role="status" data-testid="schedule-run-status" tone="success" className="mt-3">
           {lastRunMsg}
         </Alert>
       ) : null}
@@ -270,7 +260,8 @@ export function SchedulerPanel({
                             : "neutral"
                       }
                     >
-                      {item.execution_policy}
+                      {item.execution_policy === "AUTO" ? messages.workspace.policyAuto
+                        : item.execution_policy === "DRY_RUN" ? messages.workspace.policyDry : messages.workspace.policyApproval}
                     </Badge>
                   </TableCell>
                   <TableCell className="sl-tabular font-mono">
@@ -285,6 +276,7 @@ export function SchedulerPanel({
                         type="button"
                         variant="outline"
                         size="sm"
+                        disabled={!item.enabled && blocked && item.execution_policy !== "DRY_RUN"}
                         onClick={() =>
                           void onToggleSchedule(item.schedule_id, !item.enabled)
                         }
@@ -295,7 +287,7 @@ export function SchedulerPanel({
                         type="button"
                         variant="secondary"
                         size="sm"
-                        disabled={runningId === item.schedule_id}
+                        disabled={runningId === item.schedule_id || (blocked && item.execution_policy !== "DRY_RUN")}
                         data-testid={`run-schedule-${item.schedule_id}`}
                         onClick={() => void handleRunNow(item.schedule_id)}
                       >

@@ -24,7 +24,7 @@ Numbered coding conventions for writing SignalLoom code, modeled after the [C++ 
 - [F: Frontend](frontend.md)
   - [F.1: Use CSS and browser mechanisms for layout and animation instead of real-time JS calibration](frontend.md#f1)
   - [F.2: Derive order, position, and Kill Switch status from backend truth, never optimistic execution](frontend.md#f2)
-  - [F.3: Build feature UI from Design System tokens and shadcn/Radix primitives, never raw palette utilities or hex literals](frontend.md#f3)
+  - [F.3: Build feature UI from Design System tokens and Astryx/Radix primitives, never raw palette utilities or hex literals](frontend.md#f3)
 - [D: Data exchange](data-exchange.md)
   - [D.1: Validate every external wire payload at the boundary with Pydantic v2 or Zod](data-exchange.md#d1)
   - [D.2: Version persisted workflow graphs and order records explicitly](data-exchange.md#d2)
