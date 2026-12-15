@@ -123,7 +123,7 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           build-args: |
-            NEXT_PUBLIC_API_BASE_URL=${{ vars.FRONTEND_API_BASE_URL || 'http://127.0.0.1:8000' }}
+            NEXT_PUBLIC_API_BASE_URL=${{ vars.FRONTEND_API_BASE_URL || '' }}
           tags: |
             ghcr.io/${{ steps.meta.outputs.owner }}/signal-loom-frontend:latest
             ghcr.io/${{ steps.meta.outputs.owner }}/signal-loom-frontend:sha-${{ steps.meta.outputs.short_sha }}
