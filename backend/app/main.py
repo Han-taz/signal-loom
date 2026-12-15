@@ -22,6 +22,7 @@ from app.domain.errors import (
     KillSwitchActiveError,
     LiveTradingDisabledError,
     RiskRejectedError,
+    WorkflowValidationError,
 )
 from app.domain.models import TradingMode
 from app.engine.execution import ExecutionEngine
@@ -123,6 +124,15 @@ def create_app(
 
     @app.exception_handler(RiskRejectedError)
     async def _on_risk_rejected(_request: Request, exc: RiskRejectedError) -> JSONResponse:
+        return JSONResponse(
+            status_code=422,
+            content={"code": exc.code, "message": str(exc), "detail": exc.reasons},
+        )
+
+    @app.exception_handler(WorkflowValidationError)
+    async def _on_workflow_validation(
+        _request: Request, exc: WorkflowValidationError
+    ) -> JSONResponse:
         return JSONResponse(
             status_code=422,
             content={"code": exc.code, "message": str(exc), "detail": exc.reasons},

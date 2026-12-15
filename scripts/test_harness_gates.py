@@ -78,9 +78,14 @@ class TestStaticInvariantGate(unittest.TestCase):
                 "backend/app/domain/order.py",
                 "class Order:\n    limit_price: float\n    quantity: float\n",
             )
+            write(
+                root,
+                "backend/app/backtest/metrics.py",
+                "class Metrics:\n    slippage_cost: float\n",
+            )
             violations, _, _ = run_checks(root)
             g6 = [v for v in violations if "[G.6]" in v]
-            self.assertEqual(len(g6), 2, violations)
+            self.assertEqual(len(g6), 3, violations)
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

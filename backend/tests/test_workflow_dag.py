@@ -1,0 +1,439 @@
+"""Deterministic unit and rejection tests for WorkflowGraph DAG engine and nodes."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import ClassVar
+
+import pytest
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+from app.backtest.engine import HistoricalMarketDataProvider
+from app.domain.errors import WorkflowValidationError
+from app.domain.models import (
+    AccountSnapshot,
+    Balance,
+    Currency,
+    Exchange,
+    OrderSide,
+    Position,
+    Symbol,
+    TradingMode,
+)
+from app.workflow import (
+    NODE_REGISTRY,
+    NodeContext,
+    NodeOutput,
+    OHLCVBar,
+    WorkflowEdgeSpec,
+    WorkflowGraph,
+    WorkflowNodeSpec,
+    WorkflowRunner,
+    describe_registered_nodes,
+    validate_graph_nodes,
+)
+from app.workflow.models import MAX_WORKFLOW_NODES
+from app.workflow.nodes import (
+    compute_ema_series,
+    compute_momentum_series,
+    compute_rsi_series,
+    compute_sma_series,
+)
+
+
+class _StaticPortfolio:
+    def __init__(self, snapshot: AccountSnapshot) -> None:
+        self._snapshot = snapshot
+
+    async def get_account_snapshot(self) -> AccountSnapshot:
+        return self._snapshot
+
+
+def _make_bars(symbol: Symbol, closes: list[str], start: datetime) -> list[OHLCVBar]:
+    bars: list[OHLCVBar] = []
+    for idx, raw_close in enumerate(closes):
+        c = Decimal(raw_close)
+        bars.append(
+            OHLCVBar(
+                symbol=symbol,
+                timestamp_utc=start + timedelta(days=idx),
+                open=c,
+                high=c + Decimal("2"),
+                low=max(Decimal("1"), c - Decimal("2")),
+                close=c,
+                volume=1000,
+            )
+        )
+    return bars
+
+
+def _sample_snapshot(
+    *,
+    krw_cash: Decimal = Decimal("10000000"),
+    usd_cash: Decimal = Decimal("10000"),
+    positions: tuple[Position, ...] = (),
+    as_of: datetime | None = None,
+) -> AccountSnapshot:
+    ts = as_of or datetime(2026, 12, 1, tzinfo=UTC)
+    krw_pos_val = sum((p.market_value for p in positions if p.currency == Currency.KRW), Decimal("0"))
+    usd_pos_val = sum((p.market_value for p in positions if p.currency == Currency.USD), Decimal("0"))
+    return AccountSnapshot(
+        balances={
+            Currency.KRW: Balance(
+                currency=Currency.KRW,
+                cash_available=krw_cash,
+                total_equity=krw_cash + krw_pos_val,
+                peak_equity=krw_cash + krw_pos_val,
+                as_of_utc=ts,
+            ),
+            Currency.USD: Balance(
+                currency=Currency.USD,
+                cash_available=usd_cash,
+                total_equity=usd_cash + usd_pos_val,
+                peak_equity=usd_cash + usd_pos_val,
+                as_of_utc=ts,
+            ),
+        },
+        positions=positions,
+    )
+
+
+def test_workflow_graph_rejects_cycles_self_loops_dangling_edges_and_oversized_graphs() -> None:
+    # Cycle: a -> b -> a
+    with pytest.raises(ValidationError, match="cycle"):
+        WorkflowGraph(
+            id="wf-cycle",
+            name="Cyclic",
+            nodes=(
+                WorkflowNodeSpec(id="a", type="ohlcv_data", config={}),
+                WorkflowNodeSpec(id="b", type="indicator", config={}),
+            ),
+            edges=(
+                WorkflowEdgeSpec(id="e1", source="a", target="b"),
+                WorkflowEdgeSpec(id="e2", source="b", target="a"),
+            ),
+        )
+
+    # Self-loop: a -> a
+    with pytest.raises(ValidationError, match="Self-loop"):
+        WorkflowGraph(
+            id="wf-self",
+            name="Self loop",
+            nodes=(WorkflowNodeSpec(id="a", type="ohlcv_data", config={}),),
+            edges=(WorkflowEdgeSpec(id="e1", source="a", target="a"),),
+        )
+
+    # Dangling edge target
+    with pytest.raises(ValidationError, match="missing target"):
+        WorkflowGraph(
+            id="wf-dangling",
+            name="Dangling",
+            nodes=(WorkflowNodeSpec(id="a", type="ohlcv_data", config={}),),
+            edges=(WorkflowEdgeSpec(id="e1", source="a", target="ghost"),),
+        )
+
+    # Too many nodes (> MAX_WORKFLOW_NODES)
+    too_many = tuple(
+        WorkflowNodeSpec(id=f"n{i}", type="ohlcv_data", config={})
+        for i in range(MAX_WORKFLOW_NODES + 1)
+    )
+    with pytest.raises(ValidationError):
+        WorkflowGraph(id="wf-huge", name="Too many", nodes=too_many)
+
+
+def test_validate_graph_nodes_rejects_unknown_type_and_extra_config_keys() -> None:
+    bad_type = WorkflowGraph(
+        id="wf-bad-type",
+        name="Bad type",
+        nodes=(WorkflowNodeSpec(id="n1", type="nonexistent_node", config={}),),
+    )
+    with pytest.raises(WorkflowValidationError, match="Unknown node type"):
+        validate_graph_nodes(bad_type)
+
+    bad_config = WorkflowGraph(
+        id="wf-bad-cfg",
+        name="Extra key",
+        nodes=(
+            WorkflowNodeSpec(
+                id="n1",
+                type="ohlcv_data",
+                config={
+                    "symbol": {"exchange": "KRX", "ticker": "005930"},
+                    "rogue_field": 123,
+                },
+            ),
+        ),
+    )
+    with pytest.raises(WorkflowValidationError, match="rogue_field"):
+        validate_graph_nodes(bad_config)
+
+
+def test_topological_order_is_deterministic_regardless_of_input_order() -> None:
+    n_a = WorkflowNodeSpec(id="alpha", type="ohlcv_data", config={})
+    n_b = WorkflowNodeSpec(id="beta", type="ohlcv_data", config={})
+    n_c = WorkflowNodeSpec(id="gamma", type="indicator", config={})
+    edges = (
+        WorkflowEdgeSpec(id="e1", source="beta", target="gamma"),
+        WorkflowEdgeSpec(id="e2", source="alpha", target="gamma"),
+    )
+    g1 = WorkflowGraph(id="g1", name="G1", nodes=(n_c, n_b, n_a), edges=edges)
+    g2 = WorkflowGraph(id="g2", name="G2", nodes=(n_a, n_c, n_b), edges=tuple(reversed(edges)))
+    assert g1.topological_order() == ("alpha", "beta", "gamma")
+    assert g2.topological_order() == ("alpha", "beta", "gamma")
+
+
+def test_decimal_indicator_math_exactness() -> None:
+    closes = [Decimal(x) for x in ("10", "12", "14", "16", "18")]
+    assert compute_sma_series(closes, 3) == [
+        Decimal("12.00000000"),
+        Decimal("14.00000000"),
+        Decimal("16.00000000"),
+    ]
+    ema = compute_ema_series(closes, 3)
+    # Seed SMA(3)=12; alpha=2/4=0.5 -> 0.5*16+0.5*12=14 -> 0.5*18+0.5*14=16
+    assert ema == [
+        Decimal("12.00000000"),
+        Decimal("14.00000000"),
+        Decimal("16.00000000"),
+    ]
+    # Monotonically rising closes -> RSI == 100
+    assert compute_rsi_series(closes, 3) == [Decimal("100"), Decimal("100")]
+    # Momentum over 2 bars: (14-10)/10=0.4, (16-12)/12=0.33333333, (18-14)/14=0.28571429
+    mom = compute_momentum_series(closes, 2)
+    assert mom == [
+        Decimal("0.40000000"),
+        Decimal("0.33333333"),
+        Decimal("0.28571429"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_sma_crossover_workflow_emits_exact_buy_order_intent() -> None:
+    sym = Symbol(exchange=Exchange.KRX, ticker="005930")
+    start = datetime(2026, 12, 1, 6, 0, tzinfo=UTC)
+    # Slow SMA(3) vs Fast SMA(2):
+    # day 0..3: 100, 90, 80, 120
+    # At day 2: fast(2)=(90+80)/2=85, slow(3)=(100+90+80)/3=90 (fast <= slow)
+    # At day 3: fast(2)=(80+120)/2=100, slow(3)=(90+80+120)/3=96.66666667 (fast > slow -> crosses_above!)
+    bars = _make_bars(sym, ["100", "90", "80", "120"], start)
+    market = HistoricalMarketDataProvider({sym: bars})
+    portfolio = _StaticPortfolio(_sample_snapshot(krw_cash=Decimal("10000")))
+
+    graph = WorkflowGraph(
+        id="wf-sma-cross",
+        name="SMA Crossover",
+        nodes=(
+            WorkflowNodeSpec(
+                id="data",
+                type="ohlcv_data",
+                config={"symbol": {"exchange": "KRX", "ticker": "005930"}, "lookback": 10},
+            ),
+            WorkflowNodeSpec(
+                id="fast_sma",
+                type="indicator",
+                config={"source_node_id": "data", "indicator": "sma", "period": 2},
+            ),
+            WorkflowNodeSpec(
+                id="slow_sma",
+                type="indicator",
+                config={"source_node_id": "data", "indicator": "sma", "period": 3},
+            ),
+            WorkflowNodeSpec(
+                id="signal",
+                type="condition_filter",
+                config={
+                    "left_node_id": "fast_sma",
+                    "operator": "crosses_above",
+                    "right_node_id": "slow_sma",
+                    "emit_direction": "bullish",
+                    "else_direction": "neutral",
+                    "rationale": "golden_cross",
+                },
+            ),
+            WorkflowNodeSpec(
+                id="sizer",
+                type="position_sizer",
+                config={
+                    "signal_node_id": "signal",
+                    "sizing_mode": "percent_of_equity",
+                    "equity_fraction": "0.50",
+                },
+            ),
+            WorkflowNodeSpec(
+                id="intent",
+                type="order_intent",
+                config={"source_node_id": "sizer", "order_kind": "market"},
+            ),
+        ),
+        edges=(
+            WorkflowEdgeSpec(id="e1", source="data", target="fast_sma"),
+            WorkflowEdgeSpec(id="e2", source="data", target="slow_sma"),
+            WorkflowEdgeSpec(id="e3", source="fast_sma", target="signal"),
+            WorkflowEdgeSpec(id="e4", source="slow_sma", target="signal"),
+            WorkflowEdgeSpec(id="e5", source="signal", target="sizer"),
+            WorkflowEdgeSpec(id="e6", source="sizer", target="intent"),
+        ),
+    )
+
+    runner = WorkflowRunner()
+    result = await runner.run(
+        graph,
+        run_id="run-1",
+        mode=TradingMode.BACKTEST,
+        as_of_utc=bars[-1].timestamp_utc,
+        market=market,
+        portfolio=portfolio,
+    )
+
+    assert result.halted_reason is None
+    assert len(result.node_records) == 6
+    assert all(rec.status == "ok" for rec in result.node_records)
+    assert len(result.intents) == 1
+    intent = result.intents[0]
+    assert intent.symbol == sym
+    assert intent.side == OrderSide.BUY
+    # 50% of 10,000 KRW = 5,000 KRW / 120 = floor(41.66) = 41 shares
+    assert intent.quantity == Decimal("41")
+    assert intent.reference_price == Decimal("120")
+    assert intent.rationale == "golden_cross"
+
+
+@pytest.mark.asyncio
+async def test_rebalance_allocator_emits_sell_before_buy_and_rejects_overweight_config() -> None:
+    bad_graph = WorkflowGraph(
+        id="wf-rebal-bad",
+        name="Overweight",
+        nodes=(
+            WorkflowNodeSpec(
+                id="rebal",
+                type="rebalance_allocator",
+                config={
+                    "target_weights": {"NASDAQ:AAPL": "0.7", "NASDAQ:MSFT": "0.5"},
+                },
+            ),
+        ),
+    )
+    with pytest.raises(WorkflowValidationError, match="cannot exceed 1"):
+        validate_graph_nodes(bad_graph)
+
+    aapl = Symbol(exchange=Exchange.NASDAQ, ticker="AAPL")
+    msft = Symbol(exchange=Exchange.NASDAQ, ticker="MSFT")
+    ts = datetime(2026, 12, 1, 15, 0, tzinfo=UTC)
+    market = HistoricalMarketDataProvider(
+        {
+            aapl: _make_bars(aapl, ["100"], ts),
+            msft: _make_bars(msft, ["100"], ts),
+        }
+    )
+    # Currently 80% AAPL (80 shares = $8000), 20% cash ($2000), 0% MSFT.
+    # Target: 50% AAPL, 50% MSFT -> must SELL 30 AAPL first, then BUY 50 MSFT!
+    snapshot = _sample_snapshot(
+        usd_cash=Decimal("2000"),
+        positions=(
+            Position(
+                symbol=aapl,
+                quantity=Decimal("80"),
+                avg_cost=Decimal("90"),
+                last_price=Decimal("100"),
+                currency=Currency.USD,
+            ),
+        ),
+        as_of=ts,
+    )
+    graph = WorkflowGraph(
+        id="wf-rebal-ok",
+        name="50/50 Rebalance",
+        nodes=(
+            WorkflowNodeSpec(
+                id="rebal",
+                type="rebalance_allocator",
+                config={
+                    "target_weights": {"NASDAQ:AAPL": "0.50", "NASDAQ:MSFT": "0.50"},
+                    "drift_threshold": "0.05",
+                },
+            ),
+        ),
+    )
+    res = await WorkflowRunner().run(
+        graph,
+        run_id="rebal-1",
+        mode=TradingMode.BACKTEST,
+        as_of_utc=ts,
+        market=market,
+        portfolio=_StaticPortfolio(snapshot),
+    )
+    assert len(res.intents) == 2
+    assert res.intents[0].side == OrderSide.SELL
+    assert res.intents[0].symbol == aapl
+    assert res.intents[0].quantity == Decimal("30")
+    assert res.intents[1].side == OrderSide.BUY
+    assert res.intents[1].symbol == msft
+    assert res.intents[1].quantity == Decimal("50")
+
+
+@pytest.mark.asyncio
+async def test_workflow_runner_enforces_node_timeout_and_skips_downstream() -> None:
+    class _SlowConfig(BaseModel):
+        model_config = ConfigDict(frozen=True, extra="forbid")
+
+    class _SlowNode:
+        node_type: ClassVar[str] = "_test_slow_node"
+        title: ClassVar[str] = "Slow"
+        category: ClassVar[str] = "data"
+        description: ClassVar[str] = "Sleeps past timeout"
+        config_model: ClassVar[type[BaseModel]] = _SlowConfig
+
+        def __init__(self, _cfg: _SlowConfig) -> None:
+            pass
+
+        async def run(self, _ctx: NodeContext) -> NodeOutput:
+            await asyncio.sleep(0.5)
+            return NodeOutput()
+
+    NODE_REGISTRY["_test_slow_node"] = _SlowNode  # type: ignore[assignment]
+    try:
+        sym = Symbol(exchange=Exchange.KRX, ticker="005930")
+        ts = datetime(2026, 12, 1, tzinfo=UTC)
+        graph = WorkflowGraph(
+            id="wf-timeout",
+            name="Timeout test",
+            nodes=(
+                WorkflowNodeSpec(id="slow", type="_test_slow_node", config={}),
+                WorkflowNodeSpec(
+                    id="after",
+                    type="ohlcv_data",
+                    config={"symbol": {"exchange": "KRX", "ticker": "005930"}},
+                ),
+            ),
+            edges=(WorkflowEdgeSpec(id="e1", source="slow", target="after"),),
+        )
+        runner = WorkflowRunner(node_timeout_seconds=Decimal("0.05"))
+        res = await runner.run(
+            graph,
+            run_id="timeout-1",
+            mode=TradingMode.BACKTEST,
+            as_of_utc=ts,
+            market=HistoricalMarketDataProvider({sym: _make_bars(sym, ["100"], ts)}),
+            portfolio=_StaticPortfolio(_sample_snapshot()),
+        )
+        assert res.halted_reason == "node_timeout:slow"
+        assert res.node_records[0].status == "error"
+        assert res.node_records[1].status == "skipped"
+        assert res.intents == ()
+    finally:
+        NODE_REGISTRY.pop("_test_slow_node", None)
+
+
+def test_describe_registered_nodes_exposes_all_builtin_schemas() -> None:
+    descriptors = describe_registered_nodes()
+    names = {d.type for d in descriptors}
+    assert {
+        "ohlcv_data",
+        "indicator",
+        "condition_filter",
+        "position_sizer",
+        "order_intent",
+        "rebalance_allocator",
+    }.issubset(names)
