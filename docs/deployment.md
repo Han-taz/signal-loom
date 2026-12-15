@@ -1,0 +1,55 @@
+# Deployment Guide (GHCR + Home Mac Mini over Tailscale)
+
+SignalLoom ships multi-architecture (`linux/amd64`, `linux/arm64`) Docker images to GitHub Container Registry (GHCR) and deploys to a self-hosted Apple Silicon Mac Mini over Tailscale.
+
+## CD trigger policy
+
+| Trigger | `verify-release-candidate` | `build-and-push-images` (GHCR) | `publish-release` | `deploy-macmini` |
+|---|---|---|---|---|
+| Push / merge to `main` | Yes | Yes (`latest`, `sha-<7>`) | No | **No** (manual or tag only) |
+| Tag `vX.Y.Z` on `main` | Yes | Yes (`latest`, `sha-<7>`, `vX.Y.Z`) | Yes | Yes |
+| Manual `workflow_dispatch` | Yes | Yes | If `release_tag` set | If `deploy_to_macmini=true` |
+
+Plain merges into `main` never restart a running trading host unexpectedly. Production updates happen only when explicitly requested via `workflow_dispatch` or a SemVer release tag.
+
+## Published GHCR images
+
+- `ghcr.io/han-taz/signal-loom-backend` (FastAPI + KISAdapter + SQLite WAL in `/app/data`)
+- `ghcr.io/han-taz/signal-loom-frontend` (Next.js standalone production server on port `3000`)
+
+Both containers bind `127.0.0.1` only in [docker-compose.yml](../docker-compose.yml) so trading controls are never exposed directly to the public internet.
+
+## Mac Mini one-time host setup
+
+1. Clone the repository on the Mac Mini (e.g., `~/signal-loom`) and create `backend/.env` from `backend/.env.example` with `TRADING_MODE=paper` (or explicitly opted-in `live`) and `MATTERMOST_WEBHOOK_URL`.
+2. Ensure Docker / OrbStack is running and logged into GHCR if packages are private (`docker login ghcr.io`).
+3. Expose the local dashboard privately inside your Tailnet using Tailscale Serve:
+   ```sh
+   tailscale serve --bg --https=443 http://127.0.0.1:3000
+   ```
+4. Test a manual deployment locally on the Mac Mini:
+   ```sh
+   ./deploy/macmini/deploy.sh latest
+   ```
+
+## GitHub Actions secrets & variables (for automated Mac Mini deploy)
+
+Configure these in **GitHub Repository Settings -> Secrets and variables -> Actions**:
+
+| Name | Kind | Purpose |
+|---|---|---|
+| `TS_OAUTH_CLIENT_ID` | Secret | Tailscale OAuth client ID (authorized for `tag:ci`) |
+| `TS_OAUTH_SECRET` | Secret | Tailscale OAuth client secret |
+| `MACMINI_SSH_HOST` | Secret | Mac Mini Tailscale MagicDNS hostname (e.g., `macmini-home.tail...ts.net`) |
+| `MACMINI_SSH_USER` | Secret | SSH username on the Mac Mini |
+| `MACMINI_SSH_PRIVATE_KEY` | Secret | Dedicated Ed25519 private key authorized on the Mac Mini |
+| `MACMINI_DEPLOY_DIR` | Secret (optional) | Repo directory on the Mac Mini (default `~/signal-loom`) |
+| `FRONTEND_API_BASE_URL` | Variable (optional) | Public/Tailnet API URL baked into the Next.js frontend image |
+
+## Rollback
+
+Every `main` commit publishes an immutable `sha-<7>` image tag (and every release publishes `vX.Y.Z`). Roll back on the Mac Mini in one command:
+
+```sh
+./deploy/macmini/deploy.sh sha-<previous-7-chars>
+```
