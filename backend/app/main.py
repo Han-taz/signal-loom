@@ -29,6 +29,7 @@ from app.engine.execution import ExecutionEngine
 from app.engine.risk import RiskManager
 from app.notifications.base import Notifier
 from app.notifications.factory import build_notifier
+from app.scheduler import StrategyScheduler
 
 
 def _build_default_broker(settings: Settings, store: StateStore) -> BrokerAdapter:
@@ -61,6 +62,7 @@ def create_app(
     store: StateStore | None = None,
     broker: BrokerAdapter | None = None,
     notifier: Notifier | None = None,
+    start_scheduler: bool = True,
 ) -> FastAPI:
     """Create the SignalLoom FastAPI application with explicit lifespan management (B.3)."""
     cfg = settings or Settings()
@@ -84,16 +86,26 @@ def create_app(
             store=active_store,
             notifier=active_notifier,
         )
+        scheduler = StrategyScheduler(
+            store=active_store,
+            broker=active_broker,
+            execution=execution,
+            notifier=active_notifier,
+        )
         app.state.container = AppContainer(
             mode=cfg.trading_mode,
             store=active_store,
             broker=active_broker,
             execution=execution,
             notifier=active_notifier,
+            scheduler=scheduler,
         )
+        if start_scheduler:
+            await scheduler.start()
         try:
             yield
         finally:
+            await scheduler.stop()
             if owns_broker:
                 await active_broker.close()
             if owns_notifier:

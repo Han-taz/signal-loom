@@ -17,6 +17,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { BacktestPanel } from "@/components/studio/BacktestPanel";
 import { NodeInspector } from "@/components/studio/NodeInspector";
+import { SchedulerPanel } from "@/components/studio/SchedulerPanel";
 import { StrategyNodeCard } from "@/components/studio/StrategyNodeCard";
 import {
   Alert,
@@ -48,6 +49,9 @@ import type {
   ExecutionPolicy,
   NodeTypeDescriptor,
   OHLCVBar,
+  ScheduleCreateRequest,
+  StrategyRunSummary,
+  StrategySchedule,
   WorkflowGraph,
 } from "@/lib/workflow-schemas";
 
@@ -99,6 +103,7 @@ export function StudioClient({ apiClient }: StudioClientProps) {
 
   const [nodeCatalog, setNodeCatalog] = useState<NodeTypeDescriptor[]>([]);
   const [savedWorkflows, setSavedWorkflows] = useState<WorkflowGraph[]>([]);
+  const [schedules, setSchedules] = useState<StrategySchedule[]>([]);
   const [saving, setSaving] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -116,12 +121,14 @@ export function StudioClient({ apiClient }: StudioClientProps) {
 
   const refreshCatalogAndSaved = useCallback(async () => {
     try {
-      const [catalog, saved] = await Promise.all([
+      const [catalog, saved, schedList] = await Promise.all([
         client.listWorkflowNodeTypes(),
         client.listWorkflows(),
+        client.listSchedules(),
       ]);
       setNodeCatalog(catalog);
       setSavedWorkflows(saved);
+      setSchedules(schedList);
     } catch (err) {
       setErrorMessage(
         err instanceof Error ? err.message : messages.errors.apiReachFailed,
@@ -329,6 +336,29 @@ export function StudioClient({ apiClient }: StudioClientProps) {
     } finally {
       setRunningBacktest(false);
     }
+  }
+
+  async function handleCreateSchedule(req: ScheduleCreateRequest) {
+    await client.saveSchedule(req);
+    await refreshCatalogAndSaved();
+  }
+
+  async function handleToggleSchedule(scheduleId: string, enabled: boolean) {
+    await client.toggleSchedule(scheduleId, enabled);
+    await refreshCatalogAndSaved();
+  }
+
+  async function handleRunScheduleNow(
+    scheduleId: string,
+  ): Promise<StrategyRunSummary> {
+    const summary = await client.runScheduleNow(scheduleId, true);
+    await refreshCatalogAndSaved();
+    return summary;
+  }
+
+  async function handleDeleteSchedule(scheduleId: string) {
+    await client.deleteSchedule(scheduleId);
+    await refreshCatalogAndSaved();
   }
 
   const selectedNode = useMemo(
@@ -572,6 +602,16 @@ export function StudioClient({ apiClient }: StudioClientProps) {
         onChangeFillTiming={setFillTiming}
         onChangeKillSwitchSim={setKillSwitchSim}
         onRunBacktest={() => void handleRunBacktest()}
+      />
+
+      {/* Recurring Market-Aware Auto-Trading Scheduler */}
+      <SchedulerPanel
+        savedWorkflows={savedWorkflows}
+        schedules={schedules}
+        onCreateSchedule={handleCreateSchedule}
+        onToggleSchedule={handleToggleSchedule}
+        onRunNow={handleRunScheduleNow}
+        onDeleteSchedule={handleDeleteSchedule}
       />
     </div>
   );

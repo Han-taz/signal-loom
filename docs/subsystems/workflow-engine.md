@@ -34,3 +34,10 @@ Load-time validation rejects cyclic graphs, missing node types, disconnected req
 - `BacktestEngine` replays bars chronologically through a point-in-time `HistoricalMarketDataProvider` (`bar.timestamp_utc <= as_of_utc`) and sends every emitted `OrderIntent` through `RiskManager` -> `ExecutionEngine`.
 - Default fill timing is `next_open` (signal on bar `t` fills on bar `t+1` open) to prevent look-ahead bias; `same_close` requires explicit opt-in.
 - Identical `(WorkflowGraph, bars, BacktestConfig)` inputs produce identical `fills`, `equity_curve`, and `BacktestMetrics`.
+
+## Scheduled paper/live execution (`backend/app/scheduler/`)
+
+- `StrategyScheduler` is owned by the FastAPI `lifespan` context ([B.3](../core-guidelines/backend.md#b3)) with per-schedule locks preventing overlapping ticks.
+- `market_hours_only=True` checks `is_regular_market_open` in `Asia/Seoul` / `America/New_York` ([B.2](../core-guidelines/backend.md#b2)) before fetching quotes or running the DAG.
+- `LiveBrokerMarketDataProvider` combines persisted `market_bars` history with live `BrokerAdapter.get_quote` snapshots.
+- `ExecutionPolicy` strictly gates dispatch: `DRY_RUN` logs only, `APPROVAL_REQUIRED` alerts via `Notifier` without auto-submitting, and `AUTO` routes every `OrderIntent` through `ExecutionEngine.process_intent` ([B.1](../core-guidelines/backend.md#b1)).

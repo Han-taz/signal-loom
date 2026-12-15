@@ -24,6 +24,15 @@ from app.domain.models import (
 )
 from app.engine.execution import ExecutionEngine
 from app.notifications.base import AlertEvent, AlertSeverity, Notifier
+from app.scheduler import (
+    ScheduleCreateRequest,
+    ScheduleRunNowRequest,
+    ScheduleToggleRequest,
+    StrategyRunSummary,
+    StrategySchedule,
+    StrategyScheduler,
+    WorkflowRunAuditItem,
+)
 from app.workflow import (
     NodeTypeDescriptor,
     OHLCVBar,
@@ -42,6 +51,7 @@ class AppContainer:
     broker: BrokerAdapter
     execution: ExecutionEngine
     notifier: Notifier
+    scheduler: StrategyScheduler
 
 
 class KillSwitchToggleRequest(BaseModel):
@@ -161,6 +171,17 @@ async def list_workflow_node_types() -> list[NodeTypeDescriptor]:
     return describe_registered_nodes()
 
 
+@router.get("/workflows/runs", response_model=list[WorkflowRunAuditItem])
+async def list_workflow_runs(
+    workflow_id: str | None = None,
+    limit: int = 50,
+    container: AppContainer = Depends(get_container),  # noqa: B008
+) -> list[WorkflowRunAuditItem]:
+    bounded = max(1, min(limit, 500))
+    rows = await container.store.list_workflow_runs(workflow_id=workflow_id, limit=bounded)
+    return [WorkflowRunAuditItem.model_validate(row) for row in rows]
+
+
 @router.get("/workflows", response_model=list[WorkflowGraph])
 async def list_workflows(
     limit: int = 100,
@@ -250,3 +271,70 @@ async def run_backtest(
         summary_json=result.metrics.model_dump_json(),
     )
     return result
+
+
+@router.get("/schedules", response_model=list[StrategySchedule])
+async def list_schedules(
+    limit: int = 100,
+    container: AppContainer = Depends(get_container),  # noqa: B008
+) -> list[StrategySchedule]:
+    bounded = max(1, min(limit, 500))
+    rows = await container.store.list_schedules(limit=bounded)
+    return [StrategySchedule.model_validate(row) for row in rows]
+
+
+@router.post(
+    "/schedules",
+    response_model=StrategySchedule,
+    status_code=status.HTTP_201_CREATED,
+)
+async def upsert_schedule(
+    body: ScheduleCreateRequest,
+    container: AppContainer = Depends(get_container),  # noqa: B008
+) -> StrategySchedule:
+    existing_wf = await container.store.get_workflow_json(body.workflow_id)
+    if existing_wf is None:
+        raise KeyError(f"Workflow not found: {body.workflow_id!r}")
+    saved = await container.store.upsert_schedule(
+        schedule_id=body.schedule_id,
+        workflow_id=body.workflow_id,
+        name=body.name,
+        enabled=body.enabled,
+        interval_seconds=body.interval_seconds,
+        market_hours_only=body.market_hours_only,
+        execution_policy=body.execution_policy.value,
+    )
+    return StrategySchedule.model_validate(saved)
+
+
+@router.post("/schedules/{schedule_id}/toggle", response_model=StrategySchedule)
+async def toggle_schedule(
+    schedule_id: str,
+    body: ScheduleToggleRequest,
+    container: AppContainer = Depends(get_container),  # noqa: B008
+) -> StrategySchedule:
+    updated = await container.store.set_schedule_enabled(schedule_id, body.enabled)
+    return StrategySchedule.model_validate(updated)
+
+
+@router.post("/schedules/{schedule_id}/run-now", response_model=StrategyRunSummary)
+async def run_schedule_now(
+    schedule_id: str,
+    body: ScheduleRunNowRequest | None = None,
+    container: AppContainer = Depends(get_container),  # noqa: B008
+) -> StrategyRunSummary:
+    req = body or ScheduleRunNowRequest()
+    return await container.scheduler.execute_schedule(
+        schedule_id,
+        force=req.force_market_hours,
+    )
+
+
+@router.delete("/schedules/{schedule_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_schedule(
+    schedule_id: str,
+    container: AppContainer = Depends(get_container),  # noqa: B008
+) -> None:
+    deleted = await container.store.delete_schedule(schedule_id)
+    if not deleted:
+        raise KeyError(f"Schedule not found: {schedule_id!r}")

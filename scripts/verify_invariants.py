@@ -24,7 +24,7 @@ ALLOWED_ORDER_CALLERS = {
     Path("backend/app/engine/execution.py"),
 }
 
-FINANCIAL_DIRS = {"domain", "engine", "brokers", "db", "workflow", "backtest"}
+FINANCIAL_DIRS = {"domain", "engine", "brokers", "db", "workflow", "backtest", "scheduler"}
 FINANCIAL_TOKENS = {
     "price",
     "qty",

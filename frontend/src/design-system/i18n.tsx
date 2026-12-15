@@ -211,6 +211,29 @@ export interface Messages {
       execution: string;
       rebalance: string;
     };
+    scheduler: {
+      title: string;
+      desc: string;
+      scheduleId: string;
+      scheduleName: string;
+      workflowId: string;
+      intervalSeconds: string;
+      policy: string;
+      marketHoursOnly: string;
+      createAction: string;
+      creatingAction: string;
+      empty: string;
+      enabledBadge: string;
+      pausedBadge: string;
+      enableBtn: string;
+      pauseBtn: string;
+      runNowBtn: string;
+      runningBtn: string;
+      deleteBtn: string;
+      lastStatus: string;
+      saveWorkflowFirstHint: string;
+      runSummaryPrefix: string;
+    };
   };
 }
 
@@ -427,6 +450,29 @@ export const MESSAGES: Record<Locale, Messages> = {
         execution: "주문",
         rebalance: "리밸런싱",
       },
+      scheduler: {
+        title: "자동매매 스케줄러 (모의/실전 실행 루프)",
+        desc: "저장된 전략을 정규장 시간(KRX/US)에 맞춰 주기 실행하고 RiskManager → KIS → Mattermost로 연결합니다.",
+        scheduleId: "스케줄 ID",
+        scheduleName: "스케줄 이름",
+        workflowId: "대상 저장 전략",
+        intervalSeconds: "실행 주기 (초)",
+        policy: "실행 정책",
+        marketHoursOnly: "정규장 시간만 실행",
+        createAction: "스케줄 등록",
+        creatingAction: "등록 중...",
+        empty: "등록된 자동매매 스케줄이 없습니다.",
+        enabledBadge: "가동 중",
+        pausedBadge: "일시중지",
+        enableBtn: "켜기",
+        pauseBtn: "중지",
+        runNowBtn: "지금 1회 실행",
+        runningBtn: "실행 중...",
+        deleteBtn: "삭제",
+        lastStatus: "최근 상태",
+        saveWorkflowFirstHint: "먼저 상단에서 '전략 저장'을 눌러 전략을 저장해야 스케줄에 연결할 수 있습니다.",
+        runSummaryPrefix: "실행 완료",
+      },
     },
   },
   en: {
@@ -640,6 +686,29 @@ export const MESSAGES: Record<Locale, Messages> = {
         sizing: "Sizing",
         execution: "Execution",
         rebalance: "Rebalance",
+      },
+      scheduler: {
+        title: "Auto-Trading Scheduler (Paper/Live Loop)",
+        desc: "Runs saved workflows periodically during KR/US regular hours through RiskManager → KIS → Mattermost.",
+        scheduleId: "Schedule ID",
+        scheduleName: "Schedule Name",
+        workflowId: "Saved Workflow",
+        intervalSeconds: "Interval (sec)",
+        policy: "Execution Policy",
+        marketHoursOnly: "Regular Market Hours Only",
+        createAction: "Add Schedule",
+        creatingAction: "Saving...",
+        empty: "No recurring schedules registered yet.",
+        enabledBadge: "Active",
+        pausedBadge: "Paused",
+        enableBtn: "Enable",
+        pauseBtn: "Pause",
+        runNowBtn: "Run Now",
+        runningBtn: "Running...",
+        deleteBtn: "Delete",
+        lastStatus: "Last Status",
+        saveWorkflowFirstHint: "Save a workflow first above before attaching a recurring schedule.",
+        runSummaryPrefix: "Run finished",
       },
     },
   },

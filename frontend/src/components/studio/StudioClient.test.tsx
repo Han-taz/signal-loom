@@ -35,6 +35,8 @@ function renderStudio(client: SignalLoomApiClient) {
 describe("StudioClient visual workflow editor & backtest runner", () => {
   it("loads node catalog, saves workflow, surfaces 422 rejection, and renders deterministic backtest results", async () => {
     let failFirstSave = true;
+    const savedWfs: unknown[] = [];
+    const savedScheds: unknown[] = [];
     const fakeFetch: FetchLike = async (input, init) => {
       const url = String(input);
       if (url.endsWith("/api/v1/workflows/node-types")) {
@@ -56,7 +58,39 @@ describe("StudioClient visual workflow editor & backtest runner", () => {
         ]);
       }
       if (url.endsWith("/api/v1/workflows") && init?.method === "GET") {
-        return jsonResponse([]);
+        return jsonResponse(savedWfs);
+      }
+      if (url.endsWith("/api/v1/schedules") && init?.method === "GET") {
+        return jsonResponse(savedScheds);
+      }
+      if (url.endsWith("/api/v1/schedules") && init?.method === "POST") {
+        const parsed = JSON.parse(String(init.body));
+        const row = {
+          ...parsed,
+          last_run_at_utc: null,
+          last_status: null,
+          last_error: null,
+          created_at_utc: "2026-12-15T12:00:00Z",
+          updated_at_utc: "2026-12-15T12:00:00Z",
+        };
+        savedScheds.push(row);
+        return jsonResponse(row, 201);
+      }
+      if (url.endsWith("/api/v1/schedules/paper-loop-1/run-now") && init?.method === "POST") {
+        return jsonResponse({
+          run_id: "sched-paper-loop-1-1",
+          workflow_id: "krx-samsung-sma-cross",
+          schedule_id: "paper-loop-1",
+          mode: "paper",
+          execution_policy: "DRY_RUN",
+          as_of_utc: "2026-12-15T12:00:00Z",
+          status: "dry_run",
+          intents_emitted: 1,
+          orders_submitted: 0,
+          orders_rejected: 0,
+          halted_reason: null,
+          messages: ["[DRY_RUN] BUY KRX:005930 qty=1"],
+        });
       }
       if (url.endsWith("/api/v1/workflows") && init?.method === "POST") {
         if (failFirstSave) {
@@ -70,7 +104,9 @@ describe("StudioClient visual workflow editor & backtest runner", () => {
             422,
           );
         }
-        return jsonResponse(JSON.parse(String(init.body)), 201);
+        const wfObj = JSON.parse(String(init.body));
+        savedWfs.push(wfObj);
+        return jsonResponse(wfObj, 201);
       }
       if (url.endsWith("/api/v1/backtests/run") && init?.method === "POST") {
         return jsonResponse({
@@ -179,5 +215,13 @@ describe("StudioClient visual workflow editor & backtest runner", () => {
       "2 / 100.0000%",
     );
     expect(screen.getByText("643,146 KRW")).toBeInTheDocument();
+
+    // Register recurring schedule and trigger immediate run-now
+    await user.click(screen.getByTestId("create-schedule-btn"));
+    const runSchedBtn = await screen.findByTestId("run-schedule-paper-loop-1");
+    await user.click(runSchedBtn);
+    expect(
+      await screen.findByText(/실행 완료 \[dry_run\] — intents:1, submitted:0, rejected:0/),
+    ).toBeInTheDocument();
   });
 });
