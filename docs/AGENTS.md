@@ -19,6 +19,7 @@ Each fact has one owning tier; every other document links to that home rather th
 | [Agent Notes](../.agents/notes/README.md) | Decision records (`proposed/`, `implemented/`, `rejected/`, `archived/`): problem, decision, alternatives considered, consequences | Current API reference (-> `subsystems/`), incident war stories (-> `postmortem/`) |
 | [verification.md](verification.md) | Deterministic 5-layer verification policy (zero LLM-as-judge, anti-gaming, able-to-fail standards) | Per-layer test commands (-> `testing.md`), coding rules (-> `core-guidelines/`) |
 | [design-system.md](design-system.md) | Frontend semantic tokens, Dark/Light & KR/Global palettes, shadcn/Radix primitive catalog | Feature business rules (-> `subsystems/`), general frontend coding rules (-> `core-guidelines/frontend.md`) |
+| [deployment.md](deployment.md) | GHCR multi-arch images, Docker Compose self-hosting, Mac Mini Tailscale CD & rollback | Local dev setup (-> `development.md`), CI workflow rationale (-> `.agents/notes/`) |
 | [development.md](development.md) / [testing.md](testing.md) / [glossary.md](glossary.md) | Local dev workflow, test strategy, and canonical domain vocabulary | Subsystem schemas (-> `subsystems/`) |
 
 ## Writing rules
