@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.backtest import BacktestConfig, BacktestEngine, BacktestResult
 from app.brokers.base import BrokerAdapter
 from app.db.store import StateStore
+from app.domain.errors import WorkflowValidationError
 from app.domain.models import (
     AccountSnapshot,
     Exchange,
@@ -21,6 +24,13 @@ from app.domain.models import (
 )
 from app.engine.execution import ExecutionEngine
 from app.notifications.base import AlertEvent, AlertSeverity, Notifier
+from app.workflow import (
+    NodeTypeDescriptor,
+    OHLCVBar,
+    WorkflowGraph,
+    describe_registered_nodes,
+    validate_graph_nodes,
+)
 
 
 @dataclass(frozen=True)
@@ -47,6 +57,18 @@ class SystemStatusResponse(BaseModel):
     trading_mode: TradingMode
     broker: str
     kill_switch: KillSwitchState
+
+
+class BacktestRunRequest(BaseModel):
+    """Request payload for running a deterministic historical backtest."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    workflow: WorkflowGraph | None = None
+    workflow_id: str | None = Field(default=None, min_length=1, max_length=64)
+    bars: list[OHLCVBar] = Field(min_length=1)
+    config: BacktestConfig = Field(default_factory=BacktestConfig)
+    run_id: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 def get_container(request: Request) -> AppContainer:
@@ -132,3 +154,99 @@ async def cancel_order(
     container: AppContainer = Depends(get_container),  # noqa: B008
 ) -> OrderRecord:
     return await container.execution.request_cancel(idempotency_key)
+
+
+@router.get("/workflows/node-types", response_model=list[NodeTypeDescriptor])
+async def list_workflow_node_types() -> list[NodeTypeDescriptor]:
+    return describe_registered_nodes()
+
+
+@router.get("/workflows", response_model=list[WorkflowGraph])
+async def list_workflows(
+    limit: int = 100,
+    container: AppContainer = Depends(get_container),  # noqa: B008
+) -> list[WorkflowGraph]:
+    bounded = max(1, min(limit, 500))
+    raw_list = await container.store.list_workflow_jsons(limit=bounded)
+    return [WorkflowGraph.model_validate_json(raw) for raw in raw_list]
+
+
+@router.post(
+    "/workflows",
+    response_model=WorkflowGraph,
+    status_code=status.HTTP_201_CREATED,
+)
+async def save_workflow(
+    graph: WorkflowGraph,
+    container: AppContainer = Depends(get_container),  # noqa: B008
+) -> WorkflowGraph:
+    validate_graph_nodes(graph)
+    await container.store.save_workflow(
+        workflow_id=graph.id,
+        name=graph.name,
+        schema_version=graph.schema_version,
+        graph_json=graph.model_dump_json(),
+    )
+    return graph
+
+
+@router.get("/workflows/{workflow_id}", response_model=WorkflowGraph)
+async def get_workflow(
+    workflow_id: str,
+    container: AppContainer = Depends(get_container),  # noqa: B008
+) -> WorkflowGraph:
+    raw = await container.store.get_workflow_json(workflow_id)
+    if raw is None:
+        raise KeyError(f"Workflow not found: {workflow_id!r}")
+    return WorkflowGraph.model_validate_json(raw)
+
+
+@router.delete("/workflows/{workflow_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_workflow(
+    workflow_id: str,
+    container: AppContainer = Depends(get_container),  # noqa: B008
+) -> None:
+    deleted = await container.store.delete_workflow(workflow_id)
+    if not deleted:
+        raise KeyError(f"Workflow not found: {workflow_id!r}")
+
+
+@router.post("/backtests/run", response_model=BacktestResult)
+async def run_backtest(
+    body: BacktestRunRequest,
+    container: AppContainer = Depends(get_container),  # noqa: B008
+) -> BacktestResult:
+    if (body.workflow is None) == (body.workflow_id is None):
+        raise WorkflowValidationError(
+            ["Provide exactly one of 'workflow' or 'workflow_id' to run a backtest."]
+        )
+
+    if body.workflow is not None:
+        graph = body.workflow
+    else:
+        assert body.workflow_id is not None
+        raw = await container.store.get_workflow_json(body.workflow_id)
+        if raw is None:
+            raise KeyError(f"Workflow not found: {body.workflow_id!r}")
+        graph = WorkflowGraph.model_validate_json(raw)
+
+    bars_by_symbol: dict[Symbol, list[OHLCVBar]] = {}
+    for bar in body.bars:
+        bars_by_symbol.setdefault(bar.symbol, []).append(bar)
+
+    engine = BacktestEngine()
+    result = await engine.run(
+        graph,
+        bars_by_symbol,
+        body.config,
+        run_id=body.run_id,
+    )
+    await container.store.save_workflow_run(
+        run_id=result.run_id,
+        workflow_id=result.workflow_id,
+        mode=TradingMode.BACKTEST,
+        as_of_utc=datetime.now(UTC),
+        status="completed",
+        summary_json=result.metrics.model_dump_json(),
+    )
+    return result

@@ -137,3 +137,154 @@ async def test_api_lifecycle_kill_switch_and_idempotent_order(tmp_path: Path) ->
                 assert cancel_resp.json()["status"] == "cancelled"
     finally:
         await store.close()
+
+
+async def test_api_workflow_crud_validation_and_backtest_run(tmp_path: Path) -> None:
+    store = StateStore(tmp_path / "wf_api.db")
+    await store.open()
+    broker = StubBroker()
+    settings = Settings(
+        _env_file=None,
+        trading_mode=TradingMode.PAPER,
+        risk_enforce_market_hours=False,
+    )
+    app = create_app(settings=settings, store=store, broker=broker)
+
+    workflow_payload = {
+        "schema_version": 1,
+        "id": "wf-api-test",
+        "name": "API Threshold Test",
+        "execution_policy": "AUTO",
+        "nodes": [
+            {
+                "id": "data",
+                "type": "ohlcv_data",
+                "config": {"symbol": {"exchange": "KRX", "ticker": "005930"}, "lookback": 5},
+            },
+            {
+                "id": "sma",
+                "type": "indicator",
+                "config": {"source_node_id": "data", "indicator": "sma", "period": 1},
+            },
+            {
+                "id": "cond",
+                "type": "condition_filter",
+                "config": {
+                    "left_node_id": "sma",
+                    "operator": "gt",
+                    "threshold": "100",
+                    "emit_direction": "bullish",
+                    "else_direction": "bearish",
+                },
+            },
+            {
+                "id": "sizer",
+                "type": "position_sizer",
+                "config": {
+                    "signal_node_id": "cond",
+                    "sizing_mode": "fixed_qty",
+                    "fixed_quantity": "5",
+                },
+            },
+            {
+                "id": "intent",
+                "type": "order_intent",
+                "config": {"source_node_id": "sizer", "order_kind": "market"},
+            },
+        ],
+        "edges": [
+            {"id": "e1", "source": "data", "target": "sma"},
+            {"id": "e2", "source": "sma", "target": "cond"},
+            {"id": "e3", "source": "cond", "target": "sizer"},
+            {"id": "e4", "source": "sizer", "target": "intent"},
+        ],
+    }
+
+    try:
+        async with app.router.lifespan_context(app):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                # 1. Node catalog introspection
+                types_resp = await client.get("/api/v1/workflows/node-types")
+                assert types_resp.status_code == 200
+                node_types = {item["type"] for item in types_resp.json()}
+                assert "ohlcv_data" in node_types
+                assert "rebalance_allocator" in node_types
+
+                # 2. Reject unknown node type with HTTP 422
+                bad_wf = {
+                    "id": "wf-bad",
+                    "name": "Bad",
+                    "nodes": [{"id": "n1", "type": "unknown_magic_node", "config": {}}],
+                }
+                bad_resp = await client.post("/api/v1/workflows", json=bad_wf)
+                assert bad_resp.status_code == 422
+                assert bad_resp.json()["code"] == "workflow_validation_error"
+
+                # 3. Save, get, and list workflow
+                save_resp = await client.post("/api/v1/workflows", json=workflow_payload)
+                assert save_resp.status_code == 201
+                assert save_resp.json()["id"] == "wf-api-test"
+
+                get_resp = await client.get("/api/v1/workflows/wf-api-test")
+                assert get_resp.status_code == 200
+                assert get_resp.json()["name"] == "API Threshold Test"
+
+                list_resp = await client.get("/api/v1/workflows")
+                assert list_resp.status_code == 200
+                assert len(list_resp.json()) == 1
+
+                # 4. Run backtest referencing saved workflow_id
+                bt_resp = await client.post(
+                    "/api/v1/backtests/run",
+                    json={
+                        "workflow_id": "wf-api-test",
+                        "bars": [
+                            {
+                                "symbol": {"exchange": "KRX", "ticker": "005930"},
+                                "timestamp_utc": "2026-12-01T06:00:00Z",
+                                "open": "105",
+                                "high": "115",
+                                "low": "100",
+                                "close": "110",
+                                "volume": 1000,
+                            },
+                            {
+                                "symbol": {"exchange": "KRX", "ticker": "005930"},
+                                "timestamp_utc": "2026-12-02T06:00:00Z",
+                                "open": "120",
+                                "high": "125",
+                                "low": "85",
+                                "close": "90",
+                                "volume": 1000,
+                            },
+                            {
+                                "symbol": {"exchange": "KRX", "ticker": "005930"},
+                                "timestamp_utc": "2026-12-03T06:00:00Z",
+                                "open": "130",
+                                "high": "135",
+                                "low": "125",
+                                "close": "130",
+                                "volume": 1000,
+                            },
+                        ],
+                        "config": {
+                            "initial_cash_krw": "10000",
+                            "initial_cash_usd": "0",
+                            "fill_timing": "next_open",
+                        },
+                    },
+                )
+                assert bt_resp.status_code == 200
+                bt_json = bt_resp.json()
+                assert bt_json["bar_count"] == 3
+                assert bt_json["metrics"]["total_fills"] == 2
+                assert bt_json["metrics"]["winning_trades"] == 1
+
+                # 5. Delete workflow
+                del_resp = await client.delete("/api/v1/workflows/wf-api-test")
+                assert del_resp.status_code == 204
+                missing = await client.get("/api/v1/workflows/wf-api-test")
+                assert missing.status_code == 404
+    finally:
+        await store.close()

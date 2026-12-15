@@ -1,0 +1,357 @@
+"""BacktestBroker implementing BrokerAdapter for Backtest/Paper/Live parity (G.6, B.4)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Literal
+
+from app.backtest.models import FeeModel, RejectedOrderRecord, SimulatedFill
+from app.brokers.base import register_broker
+from app.domain.errors import BrokerRejectedError
+from app.domain.models import (
+    AccountSnapshot,
+    ApprovedOrder,
+    Balance,
+    BrokerOrderAck,
+    Currency,
+    LimitOrderSpec,
+    OrderSide,
+    OrderStatus,
+    Position,
+    Quote,
+    Symbol,
+    TradingMode,
+)
+from app.workflow.models import OHLCVBar
+
+ZERO = Decimal("0")
+ONE = Decimal("1")
+QUANT_4 = Decimal("0.0001")
+
+
+def _q4(value: Decimal) -> Decimal:
+    return value.quantize(QUANT_4, rounding=ROUND_HALF_UP)
+
+
+@dataclass
+class _PositionLot:
+    symbol: Symbol
+    quantity: Decimal
+    avg_cost: Decimal
+    currency: Currency
+
+
+@dataclass(frozen=True)
+class _QueuedOrder:
+    broker_order_id: str
+    order: ApprovedOrder
+
+
+@register_broker("backtest")
+class BacktestBroker:
+    """In-memory deterministic BrokerAdapter with KR/US fee, tax, and slippage simulation."""
+
+    def __init__(
+        self,
+        *,
+        initial_cash_krw: Decimal,
+        initial_cash_usd: Decimal,
+        kr_fees: FeeModel,
+        us_fees: FeeModel,
+        fill_timing: Literal["next_open", "same_close"] = "next_open",
+    ) -> None:
+        self._cash: dict[Currency, Decimal] = {
+            Currency.KRW: initial_cash_krw,
+            Currency.USD: initial_cash_usd,
+        }
+        self._peak_equity: dict[Currency, Decimal] = {
+            Currency.KRW: initial_cash_krw,
+            Currency.USD: initial_cash_usd,
+        }
+        self._daily_pnl: dict[Currency, Decimal] = {
+            Currency.KRW: ZERO,
+            Currency.USD: ZERO,
+        }
+        self._fees: dict[Currency, FeeModel] = {
+            Currency.KRW: kr_fees,
+            Currency.USD: us_fees,
+        }
+        self._fill_timing = fill_timing
+        self._positions: dict[Symbol, _PositionLot] = {}
+        self._latest_bars: dict[Symbol, OHLCVBar] = {}
+        self._current_time: datetime = datetime(1970, 1, 1, tzinfo=UTC)
+        self._current_day: date | None = None
+        self._order_seq = 0
+        self._pending_orders: list[_QueuedOrder] = []
+        self._fills: list[SimulatedFill] = []
+        self._deferred_rejections: list[RejectedOrderRecord] = []
+
+    @property
+    def name(self) -> str:
+        return "backtest"
+
+    @property
+    def mode(self) -> TradingMode:
+        return TradingMode.BACKTEST
+
+    @property
+    def fills(self) -> tuple[SimulatedFill, ...]:
+        return tuple(self._fills)
+
+    @property
+    def deferred_rejections(self) -> tuple[RejectedOrderRecord, ...]:
+        return tuple(self._deferred_rejections)
+
+    def advance_bar(self, bars_at_ts: dict[Symbol, OHLCVBar], timestamp_utc: datetime) -> None:
+        """Advance simulated market clock to `timestamp_utc` and fill queued next_open orders."""
+        ts = timestamp_utc.astimezone(UTC)
+        if self._current_day is None or ts.date() != self._current_day:
+            self._daily_pnl[Currency.KRW] = ZERO
+            self._daily_pnl[Currency.USD] = ZERO
+            self._current_day = ts.date()
+
+        self._current_time = ts
+        for sym, bar in bars_at_ts.items():
+            self._latest_bars[sym] = bar
+
+        if self._fill_timing == "next_open" and self._pending_orders:
+            still_pending: list[_QueuedOrder] = []
+            for queued in self._pending_orders:
+                sym = queued.order.intent.symbol
+                sym_bar = bars_at_ts.get(sym)
+                if sym_bar is None:
+                    still_pending.append(queued)
+                    continue
+                try:
+                    self._execute_against_bar(
+                        queued.broker_order_id, queued.order, sym_bar, use_open=True
+                    )
+                except BrokerRejectedError as exc:
+                    self._deferred_rejections.append(
+                        RejectedOrderRecord(
+                            timestamp_utc=ts,
+                            symbol=sym,
+                            side=queued.order.intent.side,
+                            quantity=queued.order.intent.quantity,
+                            reason=str(exc),
+                        )
+                    )
+            self._pending_orders = still_pending
+
+        self._update_peak_equity()
+
+    def _update_peak_equity(self) -> None:
+        for currency in (Currency.KRW, Currency.USD):
+            eq = self._compute_equity(currency)
+            if eq > self._peak_equity[currency]:
+                self._peak_equity[currency] = eq
+
+    def _compute_equity(self, currency: Currency) -> Decimal:
+        total = self._cash[currency]
+        for sym, lot in self._positions.items():
+            if lot.currency != currency or lot.quantity <= ZERO:
+                continue
+            bar = self._latest_bars.get(sym)
+            mark = bar.close if bar is not None else lot.avg_cost
+            total += lot.quantity * mark
+        return total
+
+    async def get_quote(self, symbol: Symbol) -> Quote:
+        bar = self._latest_bars.get(symbol)
+        if bar is None:
+            raise BrokerRejectedError(f"No market bar available for {symbol.canonical}")
+        return Quote(
+            symbol=symbol,
+            last_price=bar.close,
+            currency=symbol.exchange.currency,
+            volume=bar.volume,
+            as_of_utc=bar.timestamp_utc,
+        )
+
+    async def get_account_snapshot(self) -> AccountSnapshot:
+        balances: dict[Currency, Balance] = {}
+        for currency in (Currency.KRW, Currency.USD):
+            equity = self._compute_equity(currency)
+            peak = max(self._peak_equity[currency], equity)
+            balances[currency] = Balance(
+                currency=currency,
+                cash_available=self._cash[currency],
+                total_equity=equity,
+                daily_pnl=self._daily_pnl[currency],
+                peak_equity=peak,
+                as_of_utc=self._current_time,
+            )
+
+        positions: list[Position] = []
+        for sym in sorted(self._positions, key=lambda s: s.canonical):
+            lot = self._positions[sym]
+            if lot.quantity <= ZERO:
+                continue
+            bar = self._latest_bars.get(sym)
+            last_price = bar.close if bar is not None else lot.avg_cost
+            positions.append(
+                Position(
+                    symbol=sym,
+                    quantity=lot.quantity,
+                    avg_cost=lot.avg_cost,
+                    last_price=last_price,
+                    currency=lot.currency,
+                )
+            )
+        return AccountSnapshot(balances=balances, positions=tuple(positions))
+
+    async def submit_order(self, order: ApprovedOrder) -> BrokerOrderAck:
+        self._order_seq += 1
+        broker_order_id = f"BT-{self._order_seq:06d}"
+
+        if self._fill_timing == "next_open":
+            self._pending_orders.append(_QueuedOrder(broker_order_id=broker_order_id, order=order))
+            return BrokerOrderAck(
+                broker_order_id=broker_order_id,
+                status=OrderStatus.SUBMITTED,
+                message="Queued for next_open fill",
+                submitted_at_utc=self._current_time,
+            )
+
+        bar = self._latest_bars.get(order.intent.symbol)
+        if bar is None:
+            raise BrokerRejectedError(f"No bar loaded for {order.intent.symbol.canonical}")
+
+        self._execute_against_bar(broker_order_id, order, bar, use_open=False)
+        self._update_peak_equity()
+        return BrokerOrderAck(
+            broker_order_id=broker_order_id,
+            status=OrderStatus.FILLED,
+            message="Filled at same_close",
+            submitted_at_utc=self._current_time,
+        )
+
+    async def cancel_order(self, symbol: Symbol, broker_order_id: str) -> BrokerOrderAck:
+        before = len(self._pending_orders)
+        self._pending_orders = [
+            q for q in self._pending_orders if q.broker_order_id != broker_order_id
+        ]
+        if len(self._pending_orders) == before:
+            raise BrokerRejectedError(
+                f"Order {broker_order_id!r} for {symbol.canonical} is not pending."
+            )
+        return BrokerOrderAck(
+            broker_order_id=broker_order_id,
+            status=OrderStatus.CANCELLED,
+            message="Cancelled queued backtest order",
+            submitted_at_utc=self._current_time,
+        )
+
+    async def close(self) -> None:
+        return None
+
+    def _execute_against_bar(
+        self,
+        broker_order_id: str,
+        approved: ApprovedOrder,
+        bar: OHLCVBar,
+        *,
+        use_open: bool,
+    ) -> SimulatedFill:
+        intent = approved.intent
+        currency = intent.symbol.exchange.currency
+        fees = self._fees[currency]
+        base_price = bar.open if use_open else bar.close
+
+        if isinstance(intent.spec, LimitOrderSpec):
+            limit_price = intent.spec.limit_price
+            if intent.side == OrderSide.BUY:
+                if bar.low > limit_price:
+                    raise BrokerRejectedError(
+                        f"limit_buy_not_touched (limit={limit_price}, bar_low={bar.low})"
+                    )
+                raw_price = min(base_price, limit_price)
+            else:
+                if bar.high < limit_price:
+                    raise BrokerRejectedError(
+                        f"limit_sell_not_touched (limit={limit_price}, bar_high={bar.high})"
+                    )
+                raw_price = max(base_price, limit_price)
+        else:
+            raw_price = base_price
+
+        if intent.side == OrderSide.BUY:
+            fill_price = _q4(raw_price * (ONE + fees.slippage_rate))
+            slippage_cost = _q4((fill_price - raw_price) * intent.quantity)
+            notional = fill_price * intent.quantity
+            commission = _q4(notional * fees.commission_rate)
+            tax = ZERO
+            total_cost = notional + commission
+            if total_cost > self._cash[currency]:
+                raise BrokerRejectedError(
+                    f"insufficient_cash (need={total_cost}, available={self._cash[currency]})"
+                )
+            self._cash[currency] -= total_cost
+            existing = self._positions.get(intent.symbol)
+            if existing is None or existing.quantity <= ZERO:
+                self._positions[intent.symbol] = _PositionLot(
+                    symbol=intent.symbol,
+                    quantity=intent.quantity,
+                    avg_cost=fill_price,
+                    currency=currency,
+                )
+            else:
+                new_qty = existing.quantity + intent.quantity
+                weighted_cost = (
+                    (existing.avg_cost * existing.quantity) + (fill_price * intent.quantity)
+                ) / new_qty
+                self._positions[intent.symbol] = _PositionLot(
+                    symbol=intent.symbol,
+                    quantity=new_qty,
+                    avg_cost=_q4(weighted_cost),
+                    currency=currency,
+                )
+            realized_pnl: Decimal | None = None
+        else:
+            existing = self._positions.get(intent.symbol)
+            if existing is None or existing.quantity < intent.quantity:
+                held = existing.quantity if existing is not None else ZERO
+                raise BrokerRejectedError(
+                    f"insufficient_position (sell={intent.quantity}, held={held})"
+                )
+            fill_price = _q4(raw_price * (ONE - fees.slippage_rate))
+            slippage_cost = _q4((raw_price - fill_price) * intent.quantity)
+            notional = fill_price * intent.quantity
+            commission = _q4(notional * fees.commission_rate)
+            tax = _q4(notional * fees.sell_tax_rate)
+            proceeds = notional - commission - tax
+            self._cash[currency] += proceeds
+
+            realized_pnl = _q4(
+                (fill_price - existing.avg_cost) * intent.quantity - commission - tax
+            )
+            self._daily_pnl[currency] += realized_pnl
+
+            remaining_qty = existing.quantity - intent.quantity
+            if remaining_qty <= ZERO:
+                del self._positions[intent.symbol]
+            else:
+                self._positions[intent.symbol] = _PositionLot(
+                    symbol=intent.symbol,
+                    quantity=remaining_qty,
+                    avg_cost=existing.avg_cost,
+                    currency=currency,
+                )
+
+        fill = SimulatedFill(
+            broker_order_id=broker_order_id,
+            idempotency_key=approved.idempotency_key,
+            symbol=intent.symbol,
+            side=intent.side,
+            quantity=intent.quantity,
+            fill_price=fill_price,
+            commission=commission,
+            tax=tax,
+            slippage_cost=slippage_cost,
+            realized_pnl=realized_pnl,
+            filled_at_utc=self._current_time,
+        )
+        self._fills.append(fill)
+        return fill

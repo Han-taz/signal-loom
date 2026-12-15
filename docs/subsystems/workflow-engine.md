@@ -27,3 +27,10 @@ Load-time validation rejects cyclic graphs, missing node types, disconnected req
 - **Multi-Agent AI:** `ohlcv_data` + `news_sentiment` -> `llm_analyst` -> `multi_agent_debate` -> `llm_signal_synthesizer` (emits `AgentSignal` per [P.1](../core-guidelines/prompt.md#p1)) -> deterministic `position_sizer` -> `order_intent`.
 - **DCA / Portfolio Rebalancing:** `schedule_trigger` -> `account_portfolio` -> `rebalance_allocator` -> `order_intent`.
 - **Hybrid & Custom:** Any combination above, optionally extended via sandboxed `python_code` (`CodeNode`).
+
+## Backtest replay parity (`backend/app/backtest/`)
+
+- `BacktestBroker` implements `BrokerAdapter` with exact `Decimal` KR/US commission, sell transaction tax, and directional slippage.
+- `BacktestEngine` replays bars chronologically through a point-in-time `HistoricalMarketDataProvider` (`bar.timestamp_utc <= as_of_utc`) and sends every emitted `OrderIntent` through `RiskManager` -> `ExecutionEngine`.
+- Default fill timing is `next_open` (signal on bar `t` fills on bar `t+1` open) to prevent look-ahead bias; `same_close` requires explicit opt-in.
+- Identical `(WorkflowGraph, bars, BacktestConfig)` inputs produce identical `fills`, `equity_curve`, and `BacktestMetrics`.

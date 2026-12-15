@@ -59,3 +59,13 @@ class BrokerUnavailableError(BrokerError):
     """Raised on transport timeouts, connection errors, or 5xx responses."""
 
     code = "broker_unavailable"
+
+
+class WorkflowValidationError(SignalLoomError):
+    """Raised when a WorkflowGraph fails structural, DAG, or node-config validation."""
+
+    code = "workflow_validation_error"
+
+    def __init__(self, reasons: list[str]) -> None:
+        self.reasons = reasons
+        super().__init__("; ".join(reasons))

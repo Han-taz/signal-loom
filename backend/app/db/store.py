@@ -54,6 +54,29 @@ CREATE TABLE IF NOT EXISTS broker_tokens (
     updated_at_utc TEXT NOT NULL,
     PRIMARY KEY (broker, mode, token_kind)
 );
+
+CREATE TABLE IF NOT EXISTS workflows (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    schema_version INTEGER NOT NULL,
+    graph_json TEXT NOT NULL,
+    created_at_utc TEXT NOT NULL,
+    updated_at_utc TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_workflows_updated_at ON workflows (updated_at_utc DESC);
+
+CREATE TABLE IF NOT EXISTS workflow_runs (
+    run_id TEXT PRIMARY KEY,
+    workflow_id TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    as_of_utc TEXT NOT NULL,
+    status TEXT NOT NULL,
+    summary_json TEXT NOT NULL,
+    created_at_utc TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_workflow_runs_wf ON workflow_runs (workflow_id, created_at_utc DESC);
 """
 
 
@@ -263,6 +286,84 @@ class StateStore:
             WHERE broker = ? AND mode = ? AND token_kind = ?
             """,
             (broker, mode.value, token_kind),
+        )
+        await conn.commit()
+
+    async def save_workflow(
+        self,
+        *,
+        workflow_id: str,
+        name: str,
+        schema_version: int,
+        graph_json: str,
+    ) -> None:
+        conn = self._require_conn()
+        now = datetime.now(UTC).isoformat()
+        await conn.execute(
+            """
+            INSERT INTO workflows (
+                id, name, schema_version, graph_json, created_at_utc, updated_at_utc
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                schema_version = excluded.schema_version,
+                graph_json = excluded.graph_json,
+                updated_at_utc = excluded.updated_at_utc
+            """,
+            (workflow_id, name, schema_version, graph_json, now, now),
+        )
+        await conn.commit()
+
+    async def get_workflow_json(self, workflow_id: str) -> str | None:
+        conn = self._require_conn()
+        async with conn.execute(
+            "SELECT graph_json FROM workflows WHERE id = ?", (workflow_id,)
+        ) as cur:
+            row = await cur.fetchone()
+        return str(row["graph_json"]) if row is not None else None
+
+    async def list_workflow_jsons(self, limit: int = 100) -> list[str]:
+        conn = self._require_conn()
+        async with conn.execute(
+            "SELECT graph_json FROM workflows ORDER BY updated_at_utc DESC LIMIT ?",
+            (limit,),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [str(r["graph_json"]) for r in rows]
+
+    async def delete_workflow(self, workflow_id: str) -> bool:
+        conn = self._require_conn()
+        cur = await conn.execute("DELETE FROM workflows WHERE id = ?", (workflow_id,))
+        await conn.commit()
+        return cur.rowcount > 0
+
+    async def save_workflow_run(
+        self,
+        *,
+        run_id: str,
+        workflow_id: str,
+        mode: TradingMode,
+        as_of_utc: datetime,
+        status: str,
+        summary_json: str,
+    ) -> None:
+        conn = self._require_conn()
+        now = datetime.now(UTC).isoformat()
+        await conn.execute(
+            """
+            INSERT OR REPLACE INTO workflow_runs (
+                run_id, workflow_id, mode, as_of_utc, status, summary_json, created_at_utc
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                run_id,
+                workflow_id,
+                mode.value,
+                as_of_utc.astimezone(UTC).isoformat(),
+                status,
+                summary_json,
+                now,
+            ),
         )
         await conn.commit()
 
