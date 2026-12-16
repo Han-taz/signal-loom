@@ -13,6 +13,7 @@ import {
 } from "react";
 
 import type { OrderSide, OrderStatus } from "@/lib/schemas";
+import type { ExecutionPolicy } from "@/lib/workflow-schemas";
 
 export type Locale = "ko" | "en";
 
@@ -20,6 +21,12 @@ const STORAGE_LOCALE_KEY = "signalloom.locale";
 const ASTRYX_MESSAGES = { "ko-KR": korean };
 
 export interface Messages {
+  autopilot: {
+    policies: Record<ExecutionPolicy, string>;
+    glossary: [string, string][];
+    runStates: Record<string, string>;
+    paperOnly: string;
+  };
   workspace: {
     dashboard: string;
     nav: string;
@@ -307,8 +314,20 @@ export interface Messages {
 
 export const MESSAGES: Record<Locale, Messages> = {
   ko: {
+    autopilot: {
+      policies: { DRY_RUN: "신호만 구경하기", APPROVAL_REQUIRED: "내 승인 후 주문", AUTO: "모의투자 자동매매" },
+      glossary: [
+        ["모의투자란?", "진짜 돈 대신 가상 자금으로 주문을 연습해요."],
+        ["추세 추종이란?", "가격이 오르는 흐름을 확인한 뒤 사고, 흐름이 약해지면 팔아요."],
+        ["최대 낙폭이란?", "계좌가 이전 최고점에서 가장 많이 내려간 비율이에요."],
+        ["신호만 확인이란?", "사거나 팔 조건이 맞아도 주문하지 않고 알려주기만 해요."],
+      ],
+      runStates: { completed: "실행 완료", dry_run: "신호 확인 완료", awaiting_approval: "승인 대기", skipped_market_closed: "장 마감으로 건너뜀",
+        blocked_kill_switch: "긴급 중지로 차단", halted_node_error: "규칙 실행 중단", error: "실행 실패" },
+      paperOnly: "거래 가능한 모의투자 계좌에서만 시작하거나 시험할 수 있어요.",
+    },
     workspace: {
-      dashboard: "운영 대시보드",
+      dashboard: "홈",
       nav: "작업 공간",
       navToggle: "메뉴 접기 또는 펼치기",
       daily: "오늘 손익",
@@ -399,7 +418,7 @@ export const MESSAGES: Record<Locale, Messages> = {
     header: {
       brokerLabel: "증권사",
       subtitle: "결정론적 리스크 · 주문 실행 코어",
-      studioLink: "전략 스튜디오",
+      studioLink: "간편 자동매매",
       designSystemLink: "디자인 시스템",
       refreshNow: "새로고침",
       refreshing: "갱신 중...",
@@ -460,8 +479,8 @@ export const MESSAGES: Record<Locale, Messages> = {
       sideBuy: "매수 (BUY)",
       sideSell: "매도 (SELL)",
       orderType: "주문유형",
-      orderTypeLimit: "지정가 (LIMIT)",
-      orderTypeMarket: "시장가 (KRX 전용)",
+      orderTypeLimit: "지정가 · 가격을 직접 정해요",
+      orderTypeMarket: "시장가 · 지금 거래되는 가격",
       quantity: "수량",
       limitPrice: "지정가",
       referencePrice: "기준가",
@@ -609,8 +628,20 @@ export const MESSAGES: Record<Locale, Messages> = {
     },
   },
   en: {
+    autopilot: {
+      policies: { DRY_RUN: "Signals only", APPROVAL_REQUIRED: "Ask me first", AUTO: "Automatic paper orders" },
+      glossary: [
+        ["What is paper trading?", "Practice placing orders with virtual funds instead of real money."],
+        ["What is trend following?", "Buy after prices start rising and sell when that trend weakens."],
+        ["What is maximum drawdown?", "The biggest drop from a previous account high during a test."],
+        ["What does signals only mean?", "You get alerts when a rule matches, but no orders are placed."],
+      ],
+      runStates: { completed: "Run complete", dry_run: "Signals checked", awaiting_approval: "Waiting for approval", skipped_market_closed: "Skipped: market closed",
+        blocked_kill_switch: "Blocked by emergency stop", halted_node_error: "Rule stopped", error: "Run failed" },
+      paperOnly: "Starting or testing requires a verified paper account with trading enabled.",
+    },
     workspace: {
-      dashboard: "Dashboard",
+      dashboard: "Home",
       nav: "Workspace",
       navToggle: "Toggle navigation",
       daily: "Daily P&L",
@@ -701,7 +732,7 @@ export const MESSAGES: Record<Locale, Messages> = {
     header: {
       brokerLabel: "Broker",
       subtitle: "Deterministic Risk & Execution Core",
-      studioLink: "Strategy Studio",
+      studioLink: "Easy autopilot",
       designSystemLink: "Design System",
       refreshNow: "Refresh Now",
       refreshing: "Refreshing...",

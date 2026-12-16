@@ -8,9 +8,9 @@
     "computer": { "command": "orca computer", "oracle": "node scripts/e2e_gui/check_native.mjs <capture-directory> plus browser matrix", "readOnly": true }
   },
   "nativeCheckpoints": [
-    { "phase": "ko", "required": ["SignalLoom", "모의투자", "전략 스튜디오"], "absent": ["PAPER MODE"] },
-    { "phase": "en", "required": ["SignalLoom", "PAPER MODE", "Strategy Studio"], "absent": ["모의투자"] },
-    { "phase": "restored", "required": ["SignalLoom", "모의투자", "전략 스튜디오"], "absent": ["PAPER MODE"] },
+    { "phase": "ko", "required": ["SignalLoom", "모의투자", "간편 자동매매"], "absent": ["PAPER MODE", "디자인 시스템"] },
+    { "phase": "en", "required": ["SignalLoom", "PAPER MODE", "Easy autopilot"], "absent": ["모의투자", "Design System"] },
+    { "phase": "restored", "required": ["SignalLoom", "모의투자", "간편 자동매매"], "absent": ["PAPER MODE", "디자인 시스템"] },
     { "phase": "design", "required": ["SignalLoom 디자인 시스템", "종목코드 입력", "005930"], "absent": ["000660"] },
     { "phase": "typed", "required": ["SignalLoom 디자인 시스템", "종목코드 입력", "000660"], "absent": ["005930000660"] }
   ],
@@ -38,7 +38,7 @@
     },
     {
       "id": "S3", "title": "Strategy DAG and persistence", "route": "/studio", "suites": ["studio"],
-      "writes": ["POST /workflows", "DELETE /workflows/{workflow}"], "targets": ["strategy-flow-canvas", ".react-flow__node", "#wf-id", "#wf-name", "#wf-policy", "save-workflow-btn"],
+      "writes": ["POST /workflows", "DELETE /workflows/{workflow}"], "targets": ["plain-rules", "expert-mode", "strategy-flow-canvas", ".react-flow__node", "#wf-id", "#wf-name", "#wf-policy", "save-workflow-btn"],
       "assert": ["Samsung 6 nodes → AAPL 5 nodes", "HTTP 201 DRY_RUN", "saved name and ID after reload", "HTTP 204 and absent"]
     },
     {

@@ -34,8 +34,8 @@ state ko
 
 Confirm focus, the exact address, and the Korean paper badge in the fresh tree. Use only the newest sparse index printed for the intended control. Reacquire state after any focus change, scroll, delay or navigation; never guess an index. For a missing index, use only window-local coordinates from that window's latest screenshot (`orca computer click "${target[@]}" --x "$x" --y "$y"`). Stop if the target is ambiguous. Do not infer success from an action receipt.
 
-1. Mouse: `click "$locale_index"` on `표시 언어 전환 (한국어 / 영어)` then `state en`. Require `PAPER MODE` and `Strategy Studio`. Use the **new** English locale toggle index (`Switch display language (Korean / English)`), `click "$return_index"`, then `state restored`. Restore Korean even if the English check fails, provided the window still belongs to this test.
-2. Click the dashboard link `디자인 시스템` with `click "$design_index"`. Run `state design` after the showcase loads. If necessary, use `orca computer scroll "${target[@]}" --element-index "$panel_index" --direction down`, then reacquire state. Identify the **showcase** field `종목코드 입력` with value `005930`, never an order form.
+1. Mouse: `click "$locale_index"` on `표시 언어 전환 (한국어 / 영어)` then `state en`. Require `PAPER MODE` and `Easy autopilot`. Use the **new** English locale toggle index (`Switch display language (Korean / English)`), `click "$return_index"`, then `state restored`. Restore Korean even if the English check fails, provided the window still belongs to this test.
+2. Open `/design-system` directly on the verified paper origin in the dedicated window. The showcase has no trading sidebar link. Run `state design` after the showcase loads. If necessary, use `orca computer scroll "${target[@]}" --element-index "$panel_index" --direction down`, then reacquire state. Identify the **showcase** field `종목코드 입력` with value `005930`, never an order form.
 3. Keyboard: `click "$input_index"`, then verify the field has focus in the returned state. Run the commands individually and inspect the returned tree before the next input. Never press Return or submit.
 
 ```bash
