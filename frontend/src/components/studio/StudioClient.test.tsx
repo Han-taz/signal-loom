@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -35,6 +35,157 @@ function renderStudio(client: SignalLoomApiClient) {
 }
 
 describe("StudioClient visual workflow editor & backtest runner", () => {
+  it("does not schedule a late workflow receipt after leaving Studio", async () => {
+    const user = userEvent.setup();
+    let complete: () => void = () => { throw new Error("Expected a pending workflow save"); };
+    let schedules = 0;
+    const view = renderStudio(new SignalLoomApiClient("http://test", async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/system/status")) return jsonResponse({ trading_mode: "paper", broker: "kis",
+        kill_switch: { active: false, reason: "", updated_at_utc: "2026-12-14T01:00:00Z" } });
+      if (url.endsWith("/workflows") && init?.method === "POST") {
+        return new Promise<Response>((resolve) => { complete = () => resolve(jsonResponse(JSON.parse(String(init.body)), 201)); });
+      }
+      if (url.endsWith("/schedules") && init?.method === "POST") schedules++;
+      return jsonResponse([]);
+    }));
+    await screen.findByText("모의투자");
+    await user.click(screen.getByTestId("start-autopilot"));
+    expect(screen.getByTestId("start-autopilot")).toBeDisabled();
+    view.unmount();
+    await act(async () => complete());
+    expect(schedules).toBe(0);
+  });
+
+  it("starts from signals only, translates fast Apple rules in English, and refuses live activation", async () => {
+    const user = userEvent.setup();
+    let posts = 0;
+    renderStudio(new SignalLoomApiClient("http://test", async (input, init) => {
+      if (init?.method === "POST") posts++;
+      if (String(input).endsWith("/system/status")) return jsonResponse({ trading_mode: "live", broker: "kis",
+        kill_switch: { active: false, reason: "", updated_at_utc: "2026-12-14T01:00:00Z" } });
+      return jsonResponse([]);
+    }));
+    await user.click(screen.getByTestId("locale-toggle"));
+    expect(await screen.findByText("LIVE TRADING")).toBeVisible();
+    await user.click(screen.getByRole("radio", { name: "Apple" }));
+    await user.click(screen.getByRole("radio", { name: /Fast/ }));
+    await user.click(screen.getByRole("radio", { name: /Practice 20%/ }));
+    expect(screen.getByTestId("plain-rules")).toHaveTextContent(/Apple.*1-day.*1.5%.*20%.*\$2,000.00/);
+    expect(screen.getByRole("radio", { name: "Signals only" })).toBeChecked();
+    await user.click(screen.getByRole("radio", { name: "Automatic paper orders" }));
+    expect(screen.getByTestId("start-autopilot")).toBeDisabled();
+    await user.click(screen.getByTestId("start-autopilot"));
+    expect(posts).toBe(0);
+  });
+
+  it("rechecks the halt after saving and never registers a schedule under newly blocked status", async () => {
+    const user = userEvent.setup();
+    let saved = false;
+    let schedules = 0;
+    renderStudio(new SignalLoomApiClient("http://test", async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/system/status")) return jsonResponse({ trading_mode: "paper", broker: "kis",
+        kill_switch: { active: saved, reason: "", updated_at_utc: "2026-12-14T01:00:00Z" } });
+      if (url.endsWith("/workflows") && init?.method === "POST") {
+        saved = true;
+        return jsonResponse(JSON.parse(String(init.body)), 201);
+      }
+      if (url.endsWith("/schedules") && init?.method === "POST") schedules++;
+      return jsonResponse([]);
+    }));
+    await screen.findByText("모의투자");
+    await user.click(screen.getByRole("radio", { name: "모의투자 자동매매" }));
+    await user.click(screen.getByTestId("start-autopilot"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("규칙은 저장했지만");
+    expect(screen.getByTestId("kill-switch-status")).toHaveTextContent("발동됨");
+    expect(screen.getByTestId("start-autopilot")).toBeDisabled();
+    expect(schedules).toBe(0);
+  });
+
+  it("reuses both identifiers after an uncertain schedule write and only confirms the server response", async () => {
+    const user = userEvent.setup();
+    const schedules: unknown[] = [];
+    renderStudio(new SignalLoomApiClient("http://test", async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/system/status")) return jsonResponse({ trading_mode: "paper", broker: "kis",
+        kill_switch: { active: false, reason: "", updated_at_utc: "2026-12-14T01:00:00Z" } });
+      if (init?.method !== "POST") return jsonResponse([]);
+      const body = JSON.parse(String(init.body));
+      if (url.endsWith("/workflows")) return jsonResponse(body, 201);
+      schedules.push(body);
+      if (schedules.length === 1) return jsonResponse({ code: "offline", message: "offline" }, 503);
+      return jsonResponse({ ...body, last_run_at_utc: null, last_status: null, last_error: null,
+        created_at_utc: "2026-12-15T12:00:00Z", updated_at_utc: "2026-12-15T12:00:00Z" }, 201);
+    }));
+    await screen.findByText("모의투자");
+    await user.click(screen.getByTestId("start-autopilot"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("확인하지 못했어요");
+    expect(screen.queryByText("지금 1회 시험 실행")).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("start-autopilot"));
+    expect(await screen.findByText("지금 1회 시험 실행")).toBeVisible();
+    expect(schedules).toHaveLength(2);
+    expect(schedules[1]).toEqual(schedules[0]);
+    expect(schedules[0]).toMatchObject({ enabled: true, execution_policy: "DRY_RUN", market_hours_only: true });
+  });
+
+  it("changes the real recipe, keeps expert edits and activates the same paper rules", async () => {
+    const user = userEvent.setup();
+    const writes: { url: string; body: Record<string, unknown> }[] = [];
+    renderStudio(new SignalLoomApiClient("http://test", async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/system/status")) return jsonResponse({ trading_mode: "paper", broker: "kis",
+        kill_switch: { active: false, reason: "", updated_at_utc: "2026-12-14T01:00:00Z" } });
+      if (init?.method !== "POST") return jsonResponse([]);
+      const body = JSON.parse(String(init.body));
+      writes.push({ url, body });
+      if (url.endsWith("/backtests/run")) return jsonResponse({ code: "offline", message: "offline" }, 503);
+      if (url.endsWith("/workflows")) return jsonResponse(body, 201);
+      if (url.endsWith("/run-now")) return jsonResponse({ run_id: "trial", workflow_id: "saved", schedule_id: "trial",
+        mode: "paper", execution_policy: "APPROVAL_REQUIRED", as_of_utc: "2026-12-15T12:00:00Z", status: "awaiting_approval",
+        intents_emitted: 1, orders_submitted: 0, orders_rejected: 0, halted_reason: null, messages: [] });
+      return jsonResponse({ ...body, last_run_at_utc: null, last_status: null, last_error: null,
+        created_at_utc: "2026-12-15T12:00:00Z", updated_at_utc: "2026-12-15T12:00:00Z" }, 201);
+    }));
+    expect(screen.queryByText(/fast_sma|krx-samsung-sma-cross|0\.60/)).not.toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /신호만 구경하기/ })).toBeChecked();
+    await user.click(screen.getByRole("radio", { name: /애플/ }));
+    expect(screen.getByTestId("plain-rules")).toHaveTextContent(/애플.*3일.*1.5%/);
+    await user.click(screen.getByRole("radio", { name: /마이크로소프트/ }));
+    await user.click(screen.getByRole("radio", { name: /신중하게/ }));
+    await user.click(screen.getByRole("radio", { name: /적당히/ }));
+    await user.click(screen.getByRole("radio", { name: /내 승인 후 주문/ }));
+    expect(screen.getByTestId("plain-rules")).toHaveTextContent(/마이크로소프트.*5일.*12일.*40%/);
+    expect(screen.getByTestId("plain-rules")).toHaveTextContent("$4,000.00");
+    await user.click(screen.getByTestId("expert-mode"));
+    await user.click(screen.getByRole("button", { name: /지표 · fast_sma/ }));
+    const period = screen.getByLabelText("지표 기간 (봉)");
+    expect(period).toHaveValue(5);
+    await user.clear(period);
+    await user.type(period, "4");
+    expect(screen.getByTestId("expert-summary")).toHaveTextContent(/4일.*12일/);
+    await user.click(screen.getByTestId("easy-mode"));
+    expect(screen.getByTestId("plain-rules")).toHaveTextContent(/4일.*12일/);
+    await user.click(screen.getByTestId("run-backtest-btn"));
+    await waitFor(() => expect(writes).toHaveLength(1));
+    const { workflow, bars } = writes[0]!.body;
+    expect(bars).toEqual(STRATEGY_PRESETS[2]!.sampleBars.filter(({ symbol }) => symbol.ticker === "MSFT"));
+    expect(workflow).toMatchObject({ execution_policy: "APPROVAL_REQUIRED", nodes: expect.arrayContaining([
+      expect.objectContaining({ config: expect.objectContaining({ period: 4 }) }),
+      expect.objectContaining({ config: expect.objectContaining({ equity_fraction: "0.40" }) }),
+      expect.objectContaining({ config: expect.objectContaining({ order_kind: "limit" }) }),
+    ]) });
+    await user.click(screen.getByTestId("start-autopilot"));
+    await user.click(await screen.findByRole("button", { name: "지금 1회 시험 실행" }));
+    expect(writes.map(({ url }) => url.split("/").at(-1))).toEqual(["run", "workflows", "schedules", "run-now"]);
+    expect(writes[1]!.body.nodes).toEqual((workflow as WorkflowGraph).nodes);
+    expect(writes[1]!.body.id).toMatch(/^msft-/);
+    expect(writes[2]!.body).toMatchObject({ workflow_id: writes[1]!.body.id, enabled: true,
+      market_hours_only: true, execution_policy: "APPROVAL_REQUIRED", interval_seconds: 300 });
+    expect(writes[3]!.body).toEqual({ force_market_hours: false });
+    expect(await screen.findByText(/승인 대기.*1.*0/)).toBeVisible();
+  });
+
   it("uses saved symbols, edits the shared graph immediately and refuses unsupported samples", async () => {
     const user = userEvent.setup();
     const saved = { ...STRATEGY_PRESETS[1]!.graph, id: "custom-us", name: "US saved" };
@@ -60,6 +211,8 @@ describe("StudioClient visual workflow editor & backtest runner", () => {
     }));
     expect(await screen.findByText("실전매매")).toBeInTheDocument();
     expect(screen.getByTestId("kill-switch-status")).toHaveTextContent("발동됨");
+    expect(screen.getByTestId("start-autopilot")).toBeDisabled();
+    await user.click(screen.getByTestId("expert-mode"));
     await user.selectOptions(screen.getByLabelText("저장된 전략"), "custom-us");
     expect(screen.getByTestId("sample-source")).toHaveTextContent(/샘플.*NASDAQ:AAPL.*USD/);
     expect(screen.queryByRole("textbox", { name: /JSON/ })).not.toBeInTheDocument();
@@ -101,6 +254,8 @@ describe("StudioClient visual workflow editor & backtest runner", () => {
       }]);
       return jsonResponse([]);
     }));
+    expect(screen.getByTestId("start-autopilot")).toBeDisabled();
+    await user.click(screen.getByTestId("expert-mode"));
     await user.click(screen.getByRole("tab", { name: "스케줄러" }));
     const run = await screen.findByTestId("run-schedule-auto-test");
     expect(run).toBeDisabled();
@@ -265,6 +420,7 @@ describe("StudioClient visual workflow editor & backtest runner", () => {
     renderStudio(client);
 
     // Korean default heading + loaded node palette button
+    await user.click(screen.getByTestId("expert-mode"));
     expect(screen.getByText("비주얼 전략 스튜디오")).toBeInTheDocument();
     await user.click(screen.getByText("노드 추가"));
     expect(
@@ -295,6 +451,11 @@ describe("StudioClient visual workflow editor & backtest runner", () => {
     expect(screen.getByTestId("fill-sell")).toBeInTheDocument();
     await user.click(screen.getByRole("tab", { name: "체결 내역" }));
     expect(screen.getByText("643,146 KRW")).toBeInTheDocument();
+    await user.click(screen.getByTestId("easy-mode"));
+    expect(screen.getByTestId("backtest-story")).toHaveTextContent(/10,000,000원.*10,642,500원.*\+642,500원.*\+6.425%/);
+    expect(screen.getByTestId("trade-story")).toHaveTextContent(/삼성전자 80주.*샀어요.*2일.*5일.*팔았어요/);
+    expect(screen.getByTestId("trade-story")).toHaveTextContent(/2026-11-08.*71,900원.*71,420원/);
+    await user.click(screen.getByTestId("expert-mode"));
     await user.clear(screen.getByLabelText("조회 기간 (봉)"));
     expect(screen.getByTestId("stale-result")).toBeVisible();
     expect(screen.queryByTestId("bt-total-return")).not.toBeInTheDocument();

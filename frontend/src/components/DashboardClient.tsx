@@ -2,9 +2,15 @@
 
 import { Button as Action } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
+import { Grid } from "@astryxdesign/core/Grid";
+import { Heading } from "@astryxdesign/core/Heading";
+import { HStack } from "@astryxdesign/core/HStack";
+import { Text } from "@astryxdesign/core/Text";
+import { VStack } from "@astryxdesign/core/VStack";
 import { ChevronDown, CircleDollarSign, CirclePlus, RefreshCw, Wallet } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 
+import { AutopilotPanel } from "@/components/AutopilotPanel";
 import { OrderIntentForm } from "@/components/OrderIntentForm";
 import { useTradingStatus, Workspace } from "@/components/Workspace";
 import {
@@ -29,6 +35,7 @@ import type {
   OrderRecord,
   Balance,
 } from "@/lib/schemas";
+import type { StrategySchedule, WorkflowGraph } from "@/lib/workflow-schemas";
 
 interface DashboardClientProps {
   apiClient?: SignalLoomApiClient;
@@ -39,7 +46,7 @@ export function DashboardClient({
   apiClient,
   pollIntervalMs = 15_000,
 }: DashboardClientProps) {
-  const { messages } = useI18n();
+  const { messages, locale } = useI18n();
   const client = useMemo(
     () => apiClient ?? new SignalLoomApiClient(),
     [apiClient],
@@ -47,13 +54,18 @@ export function DashboardClient({
 
   const [account, setAccount] = useState<AccountSnapshot | null>(null);
   const [orders, setOrders] = useState<OrderRecord[] | null>(null);
+  const [schedules, setSchedules] = useState<StrategySchedule[] | null>();
+  const [workflows, setWorkflows] = useState<WorkflowGraph[] | null>(null);
   const [cancellingKey, setCancellingKey] = useState<string | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const refreshData = useCallback(async (signal: AbortSignal) => {
-    const [balances, history] = await Promise.allSettled([
+    const [balances, history, tasks, rules] = await Promise.allSettled([
       client.getAccountSummary(signal), client.listOrders(50, signal),
+      client.listSchedules(signal), client.listWorkflows(signal),
     ]);
     if (signal.aborted) return;
+    setSchedules(tasks.status === "fulfilled" ? tasks.value : null);
+    setWorkflows(rules.status === "fulfilled" ? rules.value : null);
     setAccount(balances.status === "fulfilled" ? balances.value : null);
     setOrders(history.status === "fulfilled" ? history.value : null);
     const failed = [balances, history].find((response) => response.status === "rejected");
@@ -84,34 +96,43 @@ export function DashboardClient({
   }
 
   const error = safety.error ?? bannerError;
+  const mode = safety.status?.trading_mode;
+  const title = mode === "paper" ? (locale === "ko" ? "내 모의투자 계좌" : "My paper account")
+    : mode === "live" ? (locale === "ko" ? "내 실전매매 계좌" : "My live account") : (locale === "ko" ? "내 계좌" : "My account");
   return (
     <Workspace page="/" safety={safety}>
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">{messages.workspace.dashboard}</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {messages.header.brokerLabel} · {safety.status?.broker.toUpperCase() ?? "—"}
-          </p>
-        </div>
-        <Action label={refreshing ? messages.header.refreshing : messages.header.refreshNow}
-          icon={<RefreshCw size={16} className={refreshing ? "animate-spin" : ""} />}
-          data-testid="refresh-now" onClick={() => void refreshAll()} />
-      </header>
       {error && <Alert role="alert" tone="warning">{error}</Alert>}
       {safety.status?.kill_switch.active && (
         <Alert tone="error">{messages.killSwitch.statusActive} · {safety.status.kill_switch.reason}</Alert>
       )}
-      <section aria-label={messages.balances.sectionLabel} className="sl-metrics-grid">
-        <EquityCard currency="KRW" balance={account?.balances.KRW} />
-        <EquityCard currency="USD" balance={account?.balances.USD} />
-      </section>
-      <details className="group rounded-lg bg-surface">
-        <summary className="flex items-center gap-2 px-5 py-4 text-sm font-semibold">
-          <CirclePlus size={18} /> {messages.orderForm.title}
-          <ChevronDown size={16} className="ml-auto group-open:rotate-180" />
-        </summary>
-        <OrderIntentForm blocked={blocked} onSubmitIntent={handleSubmitIntent} />
-      </details>
+      <Card padding={5}>
+        <VStack gap={4}>
+          <HStack wrap="wrap" align="center" justify="between" gap={3}>
+            <VStack gap={1}>
+              <Heading level={1}>{title}</Heading>
+              <Text size="sm" color="secondary">{messages.header.brokerLabel} · {safety.status?.broker.toUpperCase() ?? "—"}</Text>
+            </VStack>
+            <Action label={refreshing ? messages.header.refreshing : messages.header.refreshNow}
+              icon={<RefreshCw size={16} className={refreshing ? "animate-spin" : ""} />}
+              data-testid="refresh-now" onClick={() => void refreshAll()} />
+          </HStack>
+          <Grid columns={{ minWidth: 315, max: 2 }} gap={4} aria-label={messages.balances.sectionLabel}>
+            <EquityCard currency="KRW" balance={account?.balances.KRW} />
+            <EquityCard currency="USD" balance={account?.balances.USD} />
+          </Grid>
+        </VStack>
+      </Card>
+      <AutopilotPanel schedules={schedules} workflows={workflows} client={client} safety={safety} refresh={refreshAll} />
+      <Card padding={0}>
+        <details className="group">
+          <summary className="flex items-center gap-2 px-5 py-4 text-sm font-semibold">
+            <CirclePlus size={18} /> <Text weight="semibold">{messages.orderForm.title}</Text>
+            <Text color="secondary" size="sm">{locale === "ko" ? "바로 사고팔기" : "Quick buy & sell"}</Text>
+            <ChevronDown size={16} className="ml-auto group-open:rotate-180" />
+          </summary>
+          <OrderIntentForm client={client} mode={mode} blocked={blocked} onSubmitIntent={handleSubmitIntent} />
+        </details>
+      </Card>
 
       <section aria-label={messages.positions.title}>
         <CardHeader>

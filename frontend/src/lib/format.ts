@@ -46,9 +46,44 @@ function formatScaled(dec: ScaledDecimal, decimals: number): string {
 }
 
 export function formatMoney(raw: string, currency: Currency): string {
+  return scaledMoney(parseScaled(raw), currency);
+}
+
+function scaledMoney(amount: ScaledDecimal, currency: Currency): string {
   const decimals = currency === "KRW" ? 0 : 2;
-  const formatted = formatScaled(parseScaled(raw), decimals);
+  const formatted = formatScaled(amount, decimals);
   return currency === "KRW" ? `${formatted} KRW` : `$${formatted}`;
+}
+
+export function compactDecimal(raw: string): string {
+  return raw.includes(".") ? raw.replace(/0+$/, "").replace(/\.$/, "") : raw;
+}
+
+export function ratio(numerator: bigint, denominator: bigint): string {
+  if (denominator <= 0n) throw new RangeError("Expected a positive divisor");
+  const magnitude = numerator < 0n ? -numerator : numerator;
+  const units = (magnitude * 100_000_000n + denominator / 2n) / denominator;
+  return formatScaled({ value: numerator < 0n ? -units : units, scale: 8 }, 8).replaceAll(",", "");
+}
+
+export function percent(fraction: string): string {
+  const { value, scale } = parseScaled(fraction);
+  return `${compactDecimal(formatScaled({ value: value * 100n, scale }, scale))}%`;
+}
+
+export function productMoney(amount: string, multiplier: string, currency: Currency): string {
+  const base = parseScaled(amount);
+  const factor = parseScaled(multiplier);
+  return scaledMoney({ value: base.value * factor.value, scale: base.scale + factor.scale }, currency);
+}
+
+export function differenceMoney(final: string, initial: string, currency: Currency): string {
+  const end = parseScaled(final);
+  const start = parseScaled(initial);
+  const scale = Math.max(end.scale, start.scale);
+  const value = end.value * 10n ** BigInt(scale - end.scale) - start.value * 10n ** BigInt(scale - start.scale);
+  const amount = scaledMoney({ value: value < 0n ? -value : value, scale }, currency);
+  return `${decimalSign(amount) === 0 ? "" : value < 0n ? "-" : "+"}${amount}`;
 }
 
 export function computePositionMetrics(pos: Position): {

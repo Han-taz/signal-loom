@@ -2,7 +2,7 @@
 
 SignalLoom uses Meta Astryx Core with the prebuilt Neutral theme. SignalLoom owns financial and safety colors in [tokens.css](../frontend/src/design-system/tokens.css).
 
-Inspect sample balances, typography, status badges and market colors at `/design-system`. Run `pnpm --dir frontend exec astryx doctor --built .` after building to check the source and bundle together.
+Open `/design-system` by direct URL to inspect sample balances, typography, status badges and market colors. The trading sidebar exposes only Home and Easy autopilot. Run `pnpm --dir frontend exec astryx doctor --built .` after building to check the source and bundle together.
 
 ## Architecture layers
 
@@ -14,6 +14,9 @@ Inspect sample balances, typography, status badges and market colors at `/design
    - Use Astryx cards, tables, text inputs, segmented controls and tabs. [Local primitives](../frontend/src/components/ui/) provide native selects, financial variants and the Radix confirmation dialog.
 3. **Feature layer (`frontend/src/components/` & `frontend/src/app/`):**
    - Feature components compose primitives and semantic tokens only; raw Tailwind palette classes (`bg-slate-*`, `text-rose-*`, etc.) and hex literals are statically rejected by `scripts/verify_invariants.py` ([F.3](core-guidelines/frontend.md#f3)).
+   - `/studio` opens the three-question recipe. Astryx `SelectableCardGroup` choices and the expert editor share the same graph. [Rule translation](../frontend/src/lib/plain-strategy.ts) follows connected inputs, not preset names. Unsupported graphs show a review prompt rather than invented conditions. A stock change loads a new recipe; switching modes does not.
+   - The backtest story labels synthetic data and derives signal-day examples from matching sample bars. The API owns fill dates, quantities, drawdown and final equity. Editing rules or test inputs hides obsolete results.
+   - Recipes start with signals only. Quick activation saves a separate workflow and registers a five-minute, regular-hours schedule after checking paper status again. Home and recipe test runs preserve the schedule policy and market-hours check; automatic schedules can submit paper orders. Pausing remains available during a halt.
 
 ## Theme and market-palette matrices
 

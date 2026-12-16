@@ -136,12 +136,17 @@ function context(page, job, target, report, screenshotDir) {
     assert.equal(await page.url(), target.origin + route, 'Unexpected redirect');
     await visible('h1');
     const required = route === '/studio' ? ['/workflows', '/workflows/node-types', '/schedules']
-      : route === '/' ? ['/system/status', '/orders', '/account/summary'] : [];
+      : route === '/' ? ['/system/status', '/orders', '/account/summary', '/schedules', '/workflows'] : [];
     await wait(paths => Boolean(window.__slProof) && paths.every(path =>
       window.__slProof.requests.some(item => item.path === path && item.status === 200)), required);
     await page.evaluate(async () => { await document.fonts.ready; });
     if (route === '/') await expectText(testId('trading-mode-badge'), '모의투자');
-    if (route === '/studio') await visible('.sl-builder-steps button');
+    if (route === '/studio') {
+      await visible(testId('plain-rules'));
+      await layout('easy', [testId('expert-mode'), testId('plain-rules'), testId('run-backtest-btn')]);
+      await page.click(testId('expert-mode'));
+      await visible('.sl-builder-steps button');
+    }
     await page.snapshot({ scope: 'full_page' });
   }
 

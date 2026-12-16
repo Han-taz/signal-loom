@@ -4,7 +4,7 @@ import { AppShell } from "@astryxdesign/core/AppShell";
 import { Layout } from "@astryxdesign/core/Layout";
 import { SideNav, SideNavItem } from "@astryxdesign/core/SideNav";
 import { TopNav } from "@astryxdesign/core/TopNav";
-import { ChartNoAxesCombined, LayoutDashboard, Palette, Workflow } from "lucide-react";
+import { ChartNoAxesCombined, LayoutDashboard, Workflow } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { KillSwitchControl } from "@/components/KillSwitchControl";
@@ -33,33 +33,40 @@ export function useTradingStatus(
     abortRef.current?.abort();
   }, []);
 
-  const refreshAll = useCallback(async () => {
-    if (mutating.current) return;
+  const poll = useCallback(async (includeData: boolean) => {
+    if (mutating.current) return null;
     invalidate();
     const sequence = requestSeqRef.current;
     const controller = new AbortController();
     abortRef.current = controller;
     setRefreshing(true);
-    const data = refreshData?.(controller.signal);
+    const data = includeData ? refreshData?.(controller.signal) : undefined;
     try {
       const next = await client.getSystemStatus(controller.signal);
-      if (sequence !== requestSeqRef.current) return;
+      if (sequence !== requestSeqRef.current) return null;
       const timestamp = Date.parse(next.kill_switch.updated_at_utc);
-      if (timestamp < lastConfirmed.current) return;
+      if (timestamp < lastConfirmed.current) {
+        setUnverified(true);
+        return null;
+      }
       lastConfirmed.current = timestamp;
       setStatus(next);
       setUnverified(false);
       setError(null);
+      return next;
     } catch (failure) {
-      if (sequence !== requestSeqRef.current) return;
+      if (sequence !== requestSeqRef.current) return null;
       setStatus(null);
       setUnverified(true);
       setError(String(failure));
+      return null;
     } finally {
       await data;
       if (sequence === requestSeqRef.current) setRefreshing(false);
     }
   }, [client, invalidate, refreshData]);
+
+  const refreshAll = useCallback(async () => { await poll(true); }, [poll]);
 
   useEffect(() => {
     void refreshAll();
@@ -86,7 +93,13 @@ export function useTradingStatus(
   }
 
   const blocked = unverified || status?.kill_switch.active !== false;
-  return { status, refreshing, refreshAll, toggle, blocked, error, unverified };
+  const paperReady = !blocked && status?.trading_mode === "paper";
+  async function verifyPaper() {
+    if (!paperReady || mutating.current) return false;
+    const fresh = await poll(false);
+    return fresh?.trading_mode === "paper" && !fresh.kill_switch.active && !mutating.current;
+  }
+  return { status, refreshing, refreshAll, toggle, blocked, error, unverified, paperReady, verifyPaper };
 }
 
 interface WorkspaceProps {
@@ -100,7 +113,6 @@ export function Workspace({ page, safety, children }: WorkspaceProps) {
   const links = [
     { href: "/", icon: <LayoutDashboard size={19} />, label: workspace.dashboard },
     { href: "/studio", icon: <Workflow size={19} />, label: header.studioLink },
-    { href: "/design-system", icon: <Palette size={19} />, label: header.designSystemLink },
   ];
 
   return (

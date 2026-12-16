@@ -3,9 +3,14 @@
 import { Badge } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
+import { Grid } from "@astryxdesign/core/Grid";
+import { Heading } from "@astryxdesign/core/Heading";
+import { HStack } from "@astryxdesign/core/HStack";
 import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { Tab, TabList } from "@astryxdesign/core/TabList";
+import { Text } from "@astryxdesign/core/Text";
+import { VStack } from "@astryxdesign/core/VStack";
 import {
   addEdge,
   Background,
@@ -17,17 +22,24 @@ import {
   type Connection,
   type NodeTypes,
 } from "@xyflow/react";
-import { ArrowRight, ListOrdered, Plus, Save, Trash2, Workflow } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { ArrowRight, History, ListOrdered, Plus, Save, Trash2, Workflow } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { AutopilotActions } from "@/components/AutopilotActions";
 import { useTradingStatus, Workspace } from "@/components/Workspace";
 import { BacktestPanel, FillsPanel } from "@/components/studio/BacktestPanel";
+import { BacktestStory } from "@/components/studio/BacktestStory";
 import { NodeInspector } from "@/components/studio/NodeInspector";
+import { RecipeQuestions, RulePreview } from "@/components/studio/RecipeQuestions";
 import { SchedulerPanel } from "@/components/studio/SchedulerPanel";
 import { StrategyNodeCard, summarizeConfig } from "@/components/studio/StrategyNodeCard";
 import { Alert, Label, Select } from "@/components/ui";
 import { useI18n } from "@/design-system/i18n";
 import { ApiRequestError, SignalLoomApiClient } from "@/lib/api";
+import { decimalSign, formatMoney } from "@/lib/format";
+import { stockName, translateStrategy } from "@/lib/plain-strategy";
+import { currentPace, PACES, recipeFor } from "@/lib/recipes";
+import { DecimalStringSchema } from "@/lib/schemas";
 import {
   createDefaultConfigForNodeType,
   flowToWorkflowGraph,
@@ -55,10 +67,12 @@ const NODE_TYPES: NodeTypes = {
 
 interface StudioClientProps {
   apiClient?: SignalLoomApiClient;
+  initialStock?: string;
 }
 
-export function StudioClient({ apiClient }: StudioClientProps) {
+export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
   const { locale, messages } = useI18n();
+  const ko = locale === "ko";
   const s = messages.studio;
   const copy = messages.workspace;
 
@@ -67,21 +81,28 @@ export function StudioClient({ apiClient }: StudioClientProps) {
     [apiClient],
   );
 
-  const initialPreset = STRATEGY_PRESETS[0]!;
+  const initialGraph = useMemo(() => recipeFor(initialStock), [initialStock]);
   const initialFlow = useMemo(
-    () => workflowGraphToFlow(initialPreset.graph),
-    [initialPreset],
+    () => workflowGraphToFlow(initialGraph),
+    [initialGraph],
   );
 
-  const [workflowId, setWorkflowId] = useState(initialPreset.graph.id);
-  const [workflowName, setWorkflowName] = useState(initialPreset.graph.name);
+  const [workflowId, setWorkflowId] = useState(initialGraph.id);
+  const [workflowName, setWorkflowName] = useState(initialGraph.name);
   const [workflowDesc, setWorkflowDesc] = useState(
-    initialPreset.graph.description,
+    initialGraph.description,
   );
   const [executionPolicy, setExecutionPolicy] = useState<ExecutionPolicy>(
-    initialPreset.graph.execution_policy,
+    initialGraph.execution_policy,
   );
   const safety = useTradingStatus(client);
+  const [easy, setEasy] = useState(true);
+  const [activating, setActivating] = useState(false);
+  const [activation, setActivation] = useState<{ key: string; schedule: StrategySchedule } | null>(null);
+  const [activationError, setActivationError] = useState<{ key: string; saved: boolean } | null>(null);
+  const attempt = useRef<{ key: string; id: string } | null>(null);
+  const activationRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => activationRequest.current?.abort(), []);
   const [mode, setMode] = useState("guided");
   const [panel, setPanel] = useState("results");
   const [inspect, setInspect] = useState(false);
@@ -125,18 +146,37 @@ export function StudioClient({ apiClient }: StudioClientProps) {
   const runKey = graphKey + JSON.stringify(config);
   const stale = run !== null && run.key !== runKey;
   const result = stale ? null : run?.result ?? null;
+  const currency = samples?.currency ?? "KRW";
+  const cashInput = currency === "KRW" ? config.initial_cash_krw : config.initial_cash_usd;
+  const cash = DecimalStringSchema.safeParse(cashInput).success && decimalSign(cashInput) > 0 ? cashInput : null;
+  let graph: WorkflowGraph | null = null;
+  try {
+    graph = flowToWorkflowGraph(meta, nodes, edges);
+  } catch {
+    graph = null;
+  }
+  const rules = translateStrategy(graph, locale);
+  const supported = !!samples && !!rules.symbol && rules.supported && (currency === "KRW" || rules.orderKind === "limit");
+  const confirmed = activation?.key === graphKey ? activation.schedule : null;
+  const catalogRequest = useRef<AbortController | null>(null);
 
   const refreshCatalogAndSaved = useCallback(async () => {
+    catalogRequest.current?.abort();
+    const controller = new AbortController();
+    catalogRequest.current = controller;
+    const { signal } = controller;
     try {
       const [catalog, saved, schedList] = await Promise.all([
-        client.listWorkflowNodeTypes(),
-        client.listWorkflows(),
-        client.listSchedules(),
+        client.listWorkflowNodeTypes(signal),
+        client.listWorkflows(signal),
+        client.listSchedules(signal),
       ]);
+      if (signal.aborted) return;
       setNodeCatalog(catalog);
       setSavedWorkflows(saved);
       setSchedules(schedList);
     } catch (err) {
+      if (signal.aborted) return;
       setErrorMessage(
         err instanceof Error ? err.message : messages.errors.apiReachFailed,
       );
@@ -145,6 +185,7 @@ export function StudioClient({ apiClient }: StudioClientProps) {
 
   useEffect(() => {
     void refreshCatalogAndSaved();
+    return () => catalogRequest.current?.abort();
   }, [refreshCatalogAndSaved]);
 
   const onConnect = useCallback(
@@ -211,6 +252,66 @@ export function StudioClient({ apiClient }: StudioClientProps) {
     setMode("canvas");
     setSelectedNodeId(candidateId);
     setInspect(true);
+  }
+
+  function changePace(key: string, target = rules) {
+    const pace = PACES.find((item) => item.key === key);
+    const { windows } = target;
+    if (!pace || !windows) return;
+    setNodes((previous) => previous.map((node) => {
+      const period = node.id === windows.left ? (windows.right ? pace.pair[0] : pace.single[0])
+        : node.id === windows.right ? pace.pair[1] : null;
+      if (!period) return node;
+      return { ...node, data: { ...node.data, config: { ...node.data.config, period } } };
+    }));
+  }
+
+  function changeStock(ticker: string) {
+    const preset = recipeFor(ticker, executionPolicy, rules.fraction);
+    applySavedWorkflow(preset);
+    changePace(currentPace(rules) ?? "standard", translateStrategy(preset, locale));
+  }
+
+  function changeAllocation(fraction: string) {
+    const sizer = nodes.find(({ data }) => data.nodeType === "position_sizer");
+    if (sizer) handleUpdateNodeConfig(sizer.id, { ...sizer.data.config, equity_fraction: fraction });
+  }
+
+  async function activate() {
+    if (!graph || !rules.symbol || !supported || !safety.paperReady || activationRequest.current || confirmed) return;
+    const controller = new AbortController();
+    activationRequest.current = controller;
+    const { signal } = controller;
+    setActivating(true);
+    setActivationError(null);
+    const name = `${stockName(rules.symbol, locale)} · ${messages.autopilot.policies[executionPolicy]}`;
+    const prefix = rules.symbol.ticker === "005930" ? "samsung" : rules.symbol.ticker.toLowerCase();
+    let saved = false;
+    try {
+      if (attempt.current?.key !== graphKey) {
+        attempt.current = { key: graphKey, id: `${prefix}-${crypto.randomUUID().slice(0, 12)}` };
+      }
+      const { id } = attempt.current;
+      const stored = await client.saveWorkflow({ ...graph, id, name, description: rules.summary }, signal);
+      if (signal.aborted) return;
+      if (stored.id !== id || stored.execution_policy !== executionPolicy) throw new Error(s.saveFailed);
+      saved = true;
+      if (!(await safety.verifyPaper())) throw new Error(messages.autopilot.paperOnly);
+      if (signal.aborted) return;
+      const schedule = await client.saveSchedule({ schedule_id: `watch-${id}`, workflow_id: id, name, enabled: true,
+        interval_seconds: 300, market_hours_only: true, execution_policy: executionPolicy }, signal);
+      if (signal.aborted) return;
+      if (!schedule.enabled || !schedule.market_hours_only || schedule.workflow_id !== id || schedule.schedule_id !== `watch-${id}`
+        || schedule.execution_policy !== executionPolicy || schedule.interval_seconds !== 300) throw new Error(copy.unavailable);
+      setActivation({ key: graphKey, schedule });
+      await refreshCatalogAndSaved();
+    } catch {
+      if (signal.aborted) return;
+      setActivationError({ key: graphKey, saved });
+    } finally {
+      activationRequest.current = null;
+      setActivating(false);
+    }
   }
 
   function handleUpdateNodeConfig(
@@ -326,6 +427,7 @@ export function StudioClient({ apiClient }: StudioClientProps) {
 
   async function handleDeleteSchedule(scheduleId: string) {
     await client.deleteSchedule(scheduleId);
+    setActivation((previous) => previous?.schedule.schedule_id === scheduleId ? null : previous);
     await refreshCatalogAndSaved();
   }
 
@@ -344,6 +446,71 @@ export function StudioClient({ apiClient }: StudioClientProps) {
   const selectedSaved = savedWorkflows.find(({ id }) => id === workflowId);
   const tabs = { results: copy.results, fills: copy.fills, schedules: copy.schedules };
 
+  if (easy) {
+    const principal = cash ? formatMoney(cash, currency) : "—";
+    const example = ko ? principal.replace("10,000,000 KRW", "1,000만원").replace(" KRW", "원") : principal;
+    return (
+      <Workspace page="/studio" safety={safety}>
+        <HStack wrap="wrap" justify="between" align="center" gap={3}>
+          <VStack gap={2}>
+            <HStack align="center" gap={2} wrap="wrap">
+              <Heading level={1}>{messages.header.studioLink}</Heading>
+              <Badge label={ko ? "주린이 모드" : "Easy mode"} />
+            </HStack>
+            <Text color="secondary">{ko ? "세 가지만 골라보세요. 규칙을 바꾸는 동안에는 주문하지 않아요." : "Make three choices. Editing rules never places an order."}</Text>
+          </VStack>
+          <Button data-testid="expert-mode" icon={<Workflow size={16} />} isDisabled={activating}
+            label={ko ? "전문가 모드" : "Expert mode"} onClick={() => setEasy(false)} />
+        </HStack>
+        <Grid columns={{ minWidth: 475, max: 2 }} gap={5}>
+          <fieldset disabled={activating} className="min-w-0">
+            <RecipeQuestions rules={rules} policy={executionPolicy} onStock={changeStock} onPace={changePace}
+              onAllocation={changeAllocation} onPolicy={setExecutionPolicy} />
+          </fieldset>
+          <VStack gap={4}>
+            <RulePreview rules={rules} currency={currency} cash={cash} policy={executionPolicy} />
+            <Card padding={5}>
+              <VStack gap={3}>
+                <Heading level={3}>{ko ? `${example}으로 과거에 돌렸다면?` : `What if I started with ${example}?`}</Heading>
+                <Text color="secondary" size="sm">{!samples ? copy.noSample : ko
+                  ? "연습용 가격으로 계산해요. 실제 시세나 미래 수익이 아니에요." : "Uses sample prices, not actual quotes or a forecast."}</Text>
+                {killSwitchSim && <Text>{ko ? "주문 차단을 가정한 연습이에요." : "The simulation blocks orders."}</Text>}
+                <fieldset disabled={!graph || !samples || !cash || runningBacktest}>
+                  <Button width="100%" variant="primary" size="lg" icon={<History size={18} />} data-testid="run-backtest-btn"
+                    label={runningBacktest ? (ko ? "계산 중…" : "Calculating…") : (ko ? "과거 결과 보기" : "Try on sample prices")}
+                    isDisabled={!graph || !samples || !cash || runningBacktest} onClick={() => void handleRunBacktest()} />
+                </fieldset>
+                {backtestError && <Alert tone="error" role="alert">{ko ? "계산하지 못했어요. 전문가 모드에서 설정과 연결을 확인해 주세요." : "Test failed. Check settings and connectivity in Expert mode."}</Alert>}
+                {stale && <Text color="secondary">{ko ? "규칙이 바뀌었어요. 다시 계산해 주세요." : "The rules changed. Please rerun the test."}</Text>}
+              </VStack>
+            </Card>
+          </VStack>
+        </Grid>
+        {result && cash && samples && <BacktestStory result={result} cash={cash} currency={currency} rules={rules} timing={fillTiming} bars={samples.bars} />}
+        <Card padding={5}>
+          <VStack gap={3}>
+            <Heading level={3}>{confirmed ? (ko ? "모의투자 일정을 등록했어요" : "Paper schedule registered") : (ko ? "이 규칙으로 연습할까요?" : "Practice with these rules?")}</Heading>
+            <Text color="secondary">{ko ? "정규장에 5분마다 확인해요." : "Checks every five minutes during regular market hours."} · {messages.autopilot.policies[executionPolicy]}</Text>
+            {confirmed ? <AutopilotActions schedule={confirmed} client={client} safety={safety} refresh={refreshCatalogAndSaved} /> : <>
+              {activation && <Text>{ko ? "이전 일정은 계속 실행돼요. 새 일정은 별도로 추가돼요." : "The previous schedule stays active. This adds a separate schedule."}</Text>}
+              {!safety.paperReady && <Text>{messages.autopilot.paperOnly}</Text>}
+              {!supported && <Text>{ko ? "간편 시작은 단일 종목 규칙만 지원해요. 미국 주식은 지정가가 필요해요." : "Quick start requires one stock and a limit order for US shares."}</Text>}
+              <fieldset disabled={!supported || !safety.paperReady || activating}>
+                <Button data-testid="start-autopilot" size="lg" isDisabled={!supported || !safety.paperReady || activating}
+                  label={activating ? (ko ? "등록 중…" : "Registering…") : (ko ? "모의투자로 자동매매 시작하기" : "Start paper autopilot")}
+                  onClick={() => void activate()} />
+              </fieldset>
+              {activationError?.key === graphKey && <Alert role="alert" tone="error">{activationError.saved
+                ? (ko ? "규칙은 저장했지만 자동매매 시작을 확인하지 못했어요. 홈에서 상태를 확인해 주세요."
+                  : "Rules saved, but activation is unconfirmed. Check Home before retrying.")
+                : (ko ? "규칙을 저장하지 못했어요." : "Could not save the rules.")}</Alert>}
+            </>}
+          </VStack>
+        </Card>
+      </Workspace>
+    );
+  }
+
   return (
     <Workspace page="/studio" safety={safety}>
       <header className="flex flex-wrap items-center justify-between gap-3">
@@ -351,9 +518,13 @@ export function StudioClient({ apiClient }: StudioClientProps) {
           <h1 className="text-2xl font-bold tracking-tight">{s.title}</h1>
           <p className="mt-1 text-sm text-muted-foreground">{s.subtitle}</p>
         </div>
-        <Button variant="primary" icon={<Save size={16} />} label={saving ? s.savingWorkflow : s.saveWorkflow}
-          isDisabled={saving} data-testid="save-workflow-btn" onClick={() => void handleSaveWorkflow()} />
+        <HStack wrap="wrap" gap={2}>
+          <Button label={ko ? "주린이 모드" : "Easy mode"} data-testid="easy-mode" onClick={() => setEasy(true)} />
+          <Button variant="primary" icon={<Save size={16} />} label={saving ? s.savingWorkflow : s.saveWorkflow}
+            isDisabled={saving} data-testid="save-workflow-btn" onClick={() => void handleSaveWorkflow()} />
+        </HStack>
       </header>
+      <Text data-testid="expert-summary" aria-live="polite" color="secondary">{rules.summary}</Text>
       {errorMessage && <Alert role="alert" tone="error">{errorMessage}</Alert>}
       {lastSave?.key === graphKey && <Alert role="status" aria-label={s.saveWorkflow} tone="success">
         {s.savedSuccess} ({lastSave.id})
