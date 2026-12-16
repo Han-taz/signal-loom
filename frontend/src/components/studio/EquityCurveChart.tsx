@@ -1,7 +1,7 @@
 "use client";
 
 import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useI18n } from "@/design-system/i18n";
 import { parseScaled } from "@/lib/format";
 import type { Currency } from "@/lib/schemas";
@@ -32,6 +32,7 @@ export function EquityCurveChart({ points, currency, fills = [] }: EquityCurveCh
   const { messages: { workspace, studio, orderSide } } = useI18n();
   const [view, setView] = useState("equity");
   const [cursor, setCursor] = useState<number | null>(null);
+  const gradientId = useId();
   if (!points.length) return null;
 
   const drawdown = view === "drawdown";
@@ -65,17 +66,32 @@ export function EquityCurveChart({ points, currency, fills = [] }: EquityCurveCh
           <span data-testid="curve-max">{workspace.max} · {display(max)}</span>
         </div>
       </div>
-      <div className="relative">
+      <div className="sl-sparkline-box relative p-2">
         <svg role="img" viewBox="0 0 760 210" preserveAspectRatio="none" className="h-56 w-full"
           aria-label={drawdown ? workspace.drawdown : studio.equityCurveTitle} onMouseLeave={() => setCursor(null)}>
-          {[20, 105, 190].map((top) => <line key={top} x1="12" x2="748" y1={top} y2={top} stroke="var(--sl-border)" />)}
-          <polyline fill="none" stroke={color} strokeWidth="2.5" strokeLinejoin="round" points={coordinates} />
+          <defs>
+            <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor={color} stopOpacity="0.24" />
+              <stop offset="100%" stopColor={color} stopOpacity="0.01" />
+            </linearGradient>
+          </defs>
+          {[20, 105, 190].map((top) => (
+            <line key={top} x1="12" x2="748" y1={top} y2={top} stroke="var(--sl-border)" strokeDasharray="4 4" />
+          ))}
+          {positions.length > 1 && (
+            <polygon
+              points={`${positions[0]},196 ${coordinates} ${positions[positions.length - 1]},196`}
+              fill={`url(#${gradientId})`}
+            />
+          )}
+          <polyline fill="none" stroke={color} strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" points={coordinates} />
           {positions.map((left, index) => {
             const start = index ? (positions[index - 1]! + left) / 2 : 0;
             const end = index === positions.length - 1 ? 760 : (left + positions[index + 1]!) / 2;
             return (
               <g key={index}>
-                {index === active && <line x1={left} x2={left} y1="10" y2="200" stroke="var(--sl-border-strong)" />}
+                {index === active && <line x1={left} x2={left} y1="10" y2="200" stroke="var(--sl-border-strong)" strokeDasharray="3 3" />}
+                {index === active && <circle cx={left} cy={heights[index]} r={9} fill={color} fillOpacity="0.2" />}
                 <circle cx={left} cy={heights[index]} r={index === active ? 5 : 2} fill={color} />
                 <rect x={start} width={end - start} height="210" fill="transparent" tabIndex={0}
                   aria-label={`${points[index]!.timestamp_utc} ${display(index)}`} data-testid={`curve-point-${index}`}

@@ -9,6 +9,7 @@ import { VStack } from "@astryxdesign/core/VStack";
 import { BookOpen, CircleDollarSign, TrendingDown, TrendingUp } from "lucide-react";
 
 import { StockPicker } from "@/components/StockPicker";
+import { MiniSparkline, sampleSeriesForTicker } from "@/components/ui/sparkline";
 import { useI18n } from "@/design-system/i18n";
 import { compactDecimal, formatMoney, percent, productMoney } from "@/lib/format";
 import type { PlainRules } from "@/lib/plain-strategy";
@@ -83,43 +84,57 @@ export function RulePreview({ rules, cash, currency, policy }: {
   const { locale, messages: { autopilot } } = useI18n();
   const ko = locale === "ko";
   const allocation = cash && rules.fraction ? productMoney(cash, rules.fraction, currency) : null;
+  const series = rules.symbol ? sampleSeriesForTicker(rules.symbol.ticker) : null;
   const rows = [
-    { title: ko ? "언제 사나요?" : "When do I buy?", value: rules.buy, icon: TrendingUp },
-    { title: ko ? "얼마나 사나요?" : "How much?", value: rules.size, icon: CircleDollarSign },
-    { title: ko ? "언제 파나요?" : "When do I sell?", value: rules.sell, icon: TrendingDown },
+    { title: ko ? "언제 사나요?" : "When do I buy?", value: rules.buy, icon: TrendingUp, pill: "bg-profit-surface text-profit" },
+    { title: ko ? "얼마나 사나요?" : "How much?", value: rules.size, icon: CircleDollarSign, pill: "bg-backtest-surface text-backtest" },
+    { title: ko ? "언제 파나요?" : "When do I sell?", value: rules.sell, icon: TrendingDown, pill: "bg-loss-surface text-loss" },
   ];
   return (
-    <Card padding={5} data-testid="plain-rules" className="sl-tabular">
+    <div data-testid="plain-rules" className="sl-rulebook-card sl-tabular p-5">
       <VStack gap={4}>
         <HStack justify="between" wrap="wrap" align="center" gap={2}>
           <Heading level={2}>{ko ? "내 자동매매 규칙서" : "My trading rules"}</Heading><Badge label={rules.tag} variant="info" />
         </HStack>
         <Text aria-live="polite" weight="medium">{rules.summary}</Text>
-        {rules.supported && rows.map(({ title, value, icon: Icon }) => (
-          <HStack key={title} align="start" gap={3}>
-            <Icon size={19} className="shrink-0 text-accent" />
-            <VStack gap={1}>
-              <Text weight="semibold">{title}</Text><Text color="secondary">{value}</Text>
-              {value === rules.size && cash && allocation && <Text size="sm" weight="medium">
-                {ko ? `예: ${formatMoney(cash, currency).replace(" KRW", "원")} 중 ${allocation.replace(" KRW", "원")}`
-                  : `Example: ${allocation} of ${formatMoney(cash, currency)}`}
-              </Text>}
-            </VStack>
-          </HStack>
-        ))}
+        {series && rules.symbol && (
+          <div className="sl-sparkline-box p-3">
+            <HStack justify="between" align="center" gap={2} className="mb-1">
+              <Text size="sm" color="secondary">
+                {ko ? `${rules.symbol.ticker} 샘플 ${series.days}일 흐름` : `${rules.symbol.ticker} ${series.days}-day sample`}
+              </Text>
+              <span className={`text-sm font-bold ${series.positive ? "text-profit" : "text-loss"}`}>{series.changePct}</span>
+            </HStack>
+            <MiniSparkline values={series.closes} positive={series.positive} label={`${rules.symbol.ticker} ${series.changePct}`} height={48} />
+          </div>
+        )}
+        <VStack gap={3}>
+          {rules.supported && rows.map(({ title, value, icon: Icon, pill }) => (
+            <HStack key={title} align="start" gap={3}>
+              <span className={`sl-icon-pill ${pill}`}><Icon size={18} /></span>
+              <VStack gap={1}>
+                <Text weight="semibold">{title}</Text><Text color="secondary">{value}</Text>
+                {value === rules.size && cash && allocation && <Text size="sm" weight="medium">
+                  {ko ? `예: ${formatMoney(cash, currency).replace(" KRW", "원")} 중 ${allocation.replace(" KRW", "원")}`
+                    : `Example: ${allocation} of ${formatMoney(cash, currency)}`}
+                </Text>}
+              </VStack>
+            </HStack>
+          ))}
+        </VStack>
         <HStack gap={2} wrap="wrap" align="center">
           <Badge label={autopilot.policies[policy]} variant={policy === "AUTO" ? "warning" : "neutral"} />
           {rules.orderKind && <Text size="sm" color="secondary">{rules.orderKind === "limit" ? (ko ? "지정가" : "Limit price") : (ko ? "시장가" : "Market price")}</Text>}
         </HStack>
-        <details>
-          <summary className="flex items-center gap-2 text-sm font-semibold"><BookOpen size={16} />{ko ? "용어 쉽게 보기" : "Explain the terms"}</summary>
+        <details className="rounded-lg border border-border bg-canvas/50 px-3 py-2.5">
+          <summary className="flex items-center gap-2 text-sm font-semibold"><BookOpen size={16} className="text-accent" />{ko ? "용어 쉽게 보기" : "Explain the terms"}</summary>
           <VStack gap={2} className="mt-3">
-            {autopilot.glossary.map(([term, definition]) => <details key={term}>
-              <summary className="text-sm">{term}</summary><Text size="sm" color="secondary">{definition}</Text>
+            {autopilot.glossary.map(([term, definition]) => <details key={term} className="rounded-md bg-surface px-3 py-2">
+              <summary className="text-sm font-medium">{term}</summary><Text size="sm" color="secondary">{definition}</Text>
             </details>)}
           </VStack>
         </details>
       </VStack>
-    </Card>
+    </div>
   );
 }

@@ -1,4 +1,3 @@
-import { Badge } from "@astryxdesign/core/Badge";
 import { Card } from "@astryxdesign/core/Card";
 import { Grid } from "@astryxdesign/core/Grid";
 import { Heading } from "@astryxdesign/core/Heading";
@@ -37,14 +36,23 @@ export function BacktestStory({ result, rules, cash, currency, timing, bars }: S
   const bands = ko ? ["하락 없음", "5% 미만", "5% 이상 15% 미만", "15% 이상"] : ["No drop", "Below 5%", "5% to under 15%", "15% or more"];
   const money = (raw: string) => ko ? raw.replace(" KRW", "원") : raw;
   const drawdown = `${ko ? "최대 하락폭" : "Largest drop"} ${value ? "−" : ""}${loss}% · ${bands[band]}`;
+  const positiveOutcome = decimalSign(rate) >= 0;
   return (
     <Card padding={5} data-testid="backtest-story" className="sl-tabular">
       <VStack gap={5}>
-        <HStack gap={3} align="center" wrap="wrap">
-          <Heading level={2}>{money(formatMoney(cash, currency))} → {money(formatMoney(final, currency))}</Heading>
-          <Badge variant={decimalSign(rate) < 0 ? "warning" : "neutral"}
-            label={`${money(differenceMoney(final, cash, currency))} · ${decimalSign(rate) > 0 ? "+" : ""}${rate}%`} />
-        </HStack>
+        <div className={`${positiveOutcome ? "sl-outcome-profit" : "sl-outcome-loss"} p-4`}>
+          <HStack gap={3} align="center" justify="between" wrap="wrap">
+            <VStack gap={1}>
+              <Text size="sm" color="secondary">
+                {ko ? "샘플 기간 시뮬레이션 결과" : "Sample period simulation outcome"}
+              </Text>
+              <Heading level={2}>{money(formatMoney(cash, currency))} → {money(formatMoney(final, currency))}</Heading>
+            </VStack>
+            <div className={`rounded-full px-3.5 py-1.5 text-sm font-bold ${positiveOutcome ? "bg-profit-surface text-profit" : "bg-loss-surface text-loss"}`}>
+              {money(differenceMoney(final, cash, currency))} · {decimalSign(rate) > 0 ? "+" : ""}{rate}%
+            </div>
+          </HStack>
+        </div>
         <Grid columns={{ minWidth: 360, max: 2 }} gap={6}>
           <VStack gap={3}>
             <ProgressBar label={drawdown} value={band} max={3} />
@@ -57,21 +65,26 @@ export function BacktestStory({ result, rules, cash, currency, timing, bars }: S
             <Text size="sm" color="secondary">{ko ? `규칙을 바탕으로 설명해요. 신호가 나온 ${timing === "next_open" ? "다음 날 시가" : "날 종가"} 기준이에요.`
               : `Explanations use your rules. Trades use the ${timing === "next_open" ? "next open" : "same close"}.`}</Text>
             {!fills.length && <Text>{ko ? "이 기간에는 체결된 주문이 없어요." : "No orders filled during this period."}</Text>}
-            <ol data-testid="trade-story" className="max-h-96 space-y-4 overflow-y-auto">
+            <ol data-testid="trade-story" className="max-h-96 space-y-3 overflow-y-auto pr-1">
               {fills.map((fill) => {
                 const buy = fill.side === "buy";
                 const name = stockName(fill.symbol, locale);
                 const quantity = compactDecimal(fill.quantity);
                 const price = money(formatMoney(fill.fill_price, currency));
                 const evidence = signalEvidence(rules, bars, fill, timing, currency, locale);
-                return <li key={fill.broker_order_id} className={`border-l-2 pl-4 ${buy ? "border-profit-border" : "border-loss-border"}`}>
+                return <li key={fill.broker_order_id} className={`rounded-lg border border-border bg-canvas/55 p-3.5 border-l-4 ${buy ? "border-l-profit" : "border-l-loss"}`}>
                   <VStack gap={1}>
-                    <Text size="sm" color="secondary">{fill.filled_at_utc.slice(0, 10)} · UTC</Text>
+                    <HStack justify="between" align="center" gap={2}>
+                      <span className={`text-xs font-bold ${buy ? "text-profit" : "text-loss"}`}>
+                        {buy ? (ko ? "▲ 매수" : "▲ BUY") : (ko ? "▼ 매도" : "▼ SELL")}
+                      </span>
+                      <Text size="sm" color="secondary">{fill.filled_at_utc.slice(0, 10)}</Text>
+                    </HStack>
                     <Text weight="semibold">{ko ? `${name} ${quantity}주를 주당 ${price}에 ${buy ? "샀어요" : "팔았어요"}.`
                       : `${buy ? "Bought" : "Sold"} ${quantity} shares of ${name} at ${price}.`}</Text>
                     <Text size="sm" color="secondary">{buy ? rules.buy : rules.sell}</Text>
                     {evidence && <Text size="sm" color="secondary">{evidence}</Text>}
-                    {fill.realized_pnl !== null && <Text size="sm">{ko ? "실현 손익" : "Realized gain/loss"} · {money(formatMoney(fill.realized_pnl, currency))}</Text>}
+                    {fill.realized_pnl !== null && <Text size="sm" weight="semibold">{ko ? "실현 손익" : "Realized gain/loss"} · {money(formatMoney(fill.realized_pnl, currency))}</Text>}
                   </VStack>
                 </li>;
               })}
