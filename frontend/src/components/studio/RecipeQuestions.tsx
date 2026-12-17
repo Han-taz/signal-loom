@@ -9,9 +9,10 @@ import { VStack } from "@astryxdesign/core/VStack";
 import { BookOpen, CircleDollarSign, TrendingDown, TrendingUp } from "lucide-react";
 
 import { StockPicker } from "@/components/StockPicker";
+import { Alert } from "@/components/ui";
 import { MiniSparkline, sampleSeriesForTicker } from "@/components/ui/sparkline";
 import { useI18n } from "@/design-system/i18n";
-import { compactDecimal, formatMoney, percent, productMoney } from "@/lib/format";
+import { compactDecimal, formatMoney, parseScaled, percent, productMoney } from "@/lib/format";
 import type { PlainRules } from "@/lib/plain-strategy";
 import { currentPace, PACES } from "@/lib/recipes";
 import type { Currency } from "@/lib/schemas";
@@ -84,6 +85,10 @@ export function RulePreview({ rules, cash, currency, policy }: {
   const { locale, messages: { autopilot } } = useI18n();
   const ko = locale === "ko";
   const allocation = cash && rules.fraction ? productMoney(cash, rules.fraction, currency) : null;
+  const parsedFraction = rules.fraction ? parseScaled(rules.fraction) : null;
+  const exceedsDefaultWeight =
+    parsedFraction !== null &&
+    parsedFraction.value * 5n > 10n ** BigInt(parsedFraction.scale);
   const series = rules.symbol ? sampleSeriesForTicker(rules.symbol.ticker) : null;
   const rows = [
     { title: ko ? "언제 사나요?" : "When do I buy?", value: rules.buy, icon: TrendingUp, pill: "bg-profit-surface text-profit" },
@@ -126,6 +131,13 @@ export function RulePreview({ rules, cash, currency, policy }: {
           <Badge label={autopilot.policies[policy]} variant={policy === "AUTO" ? "warning" : "neutral"} />
           {rules.orderKind && <Text size="sm" color="secondary">{rules.orderKind === "limit" ? (ko ? "지정가" : "Limit price") : (ko ? "시장가" : "Market price")}</Text>}
         </HStack>
+        {policy === "AUTO" && exceedsDefaultWeight && (
+          <Alert tone="warning" className="text-xs">
+            {ko
+              ? "기본 안전 한도(1회 최대 100만원 · 종목당 최대 20%)보다 큰 비중이에요. 실제 자동 주문을 넣으려면 비중을 낮추거나 백엔드 리스크 한도(RISK_MAX_*)를 조정해 주세요."
+              : "This exceeds default risk limits (1M KRW per order, 20% per symbol). Lower the allocation or update backend RISK_MAX_* settings before auto-ordering."}
+          </Alert>
+        )}
         <details className="rounded-lg border border-border bg-canvas/50 px-3 py-2.5">
           <summary className="flex items-center gap-2 text-sm font-semibold"><BookOpen size={16} className="text-accent" />{ko ? "용어 쉽게 보기" : "Explain the terms"}</summary>
           <VStack gap={2} className="mt-3">

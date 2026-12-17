@@ -354,3 +354,146 @@ async def test_account_snapshot_combines_kr_and_us_balances_and_positions(
             await adapter.close()
     finally:
         await store.close()
+
+
+@respx.mock
+async def test_egw00215_retries_on_reads_and_raises_rate_limit_on_orders(
+    tmp_path: Path,
+) -> None:
+    store = StateStore(tmp_path / "kis.db")
+    await store.open()
+    try:
+        respx.post(f"{KIS_PAPER_BASE_URL}/oauth2/tokenP").mock(
+            return_value=httpx.Response(200, json={"access_token": "tok", "expires_in": 86400})
+        )
+        quote_route = respx.get(
+            f"{KIS_PAPER_BASE_URL}/uapi/domestic-stock/v1/quotations/inquire-price"
+        ).mock(
+            side_effect=[
+                httpx.Response(
+                    500,
+                    json={
+                        "rt_cd": "1",
+                        "msg_cd": "EGW00215",
+                        "msg1": "원장에서 허용 가능한 초당 거래건수를 초과하였습니다.",
+                    },
+                ),
+                httpx.Response(
+                    200,
+                    json={"rt_cd": "0", "output": {"stck_prpr": "72000", "acml_vol": "500"}},
+                ),
+            ]
+        )
+        order_route = respx.post(
+            f"{KIS_PAPER_BASE_URL}/uapi/domestic-stock/v1/trading/order-cash"
+        ).mock(
+            return_value=httpx.Response(
+                500,
+                json={
+                    "rt_cd": "1",
+                    "msg_cd": "EGW00215",
+                    "msg1": "원장에서 허용 가능한 초당 거래건수를 초과하였습니다.",
+                },
+            )
+        )
+        adapter = KISAdapter(
+            mode=TradingMode.PAPER,
+            credentials=PAPER_CREDS,
+            store=store,
+            rate_limit_tps=100.0,
+            backoff_base_seconds=0.001,
+        )
+        try:
+            q = await adapter.get_quote(Symbol(exchange=Exchange.KRX, ticker="005930"))
+            assert q.last_price == Decimal("72000")
+            assert quote_route.call_count == 2
+
+            with pytest.raises(BrokerRateLimitError, match="EGW00215"):
+                await adapter.submit_order(
+                    _approved_order(
+                        Symbol(exchange=Exchange.KRX, ticker="005930"),
+                        limit_price=None,
+                    )
+                )
+            assert order_route.call_count == 1
+        finally:
+            await adapter.close()
+    finally:
+        await store.close()
+
+
+@respx.mock
+async def test_account_snapshot_caches_within_ttl_and_invalidates_after_order(
+    tmp_path: Path,
+) -> None:
+    store = StateStore(tmp_path / "kis.db")
+    await store.open()
+    try:
+        respx.post(f"{KIS_PAPER_BASE_URL}/oauth2/tokenP").mock(
+            return_value=httpx.Response(200, json={"access_token": "tok", "expires_in": 86400})
+        )
+        kr_route = respx.get(
+            f"{KIS_PAPER_BASE_URL}/uapi/domestic-stock/v1/trading/inquire-balance"
+        ).mock(
+            side_effect=[
+                httpx.Response(
+                    200,
+                    json={
+                        "rt_cd": "0",
+                        "output1": [],
+                        "output2": [{"dnca_tot_amt": "10000000", "tot_evlu_amt": "10000000"}],
+                    },
+                ),
+                httpx.Response(
+                    200,
+                    json={
+                        "rt_cd": "0",
+                        "output1": [],
+                        "output2": [{"dnca_tot_amt": "9800000", "tot_evlu_amt": "10000000"}],
+                    },
+                ),
+            ]
+        )
+        us_route = respx.get(
+            f"{KIS_PAPER_BASE_URL}/uapi/overseas-stock/v1/trading/inquire-balance"
+        ).mock(
+            return_value=httpx.Response(
+                200,
+                json={"rt_cd": "0", "output1": [], "output2": {"frcr_dncl_amt_2": "0"}},
+            )
+        )
+        respx.post(f"{KIS_PAPER_BASE_URL}/uapi/domestic-stock/v1/trading/order-cash").mock(
+            return_value=httpx.Response(
+                200,
+                json={"rt_cd": "0", "msg1": "ok", "output": {"ODNO": "00012345"}},
+            )
+        )
+
+        adapter = KISAdapter(
+            mode=TradingMode.PAPER,
+            credentials=PAPER_CREDS,
+            store=store,
+            rate_limit_tps=100.0,
+            account_cache_ttl_seconds=30.0,
+        )
+        try:
+            snap1 = await adapter.get_account_snapshot()
+            snap2 = await adapter.get_account_snapshot()
+            assert snap1.balances[Currency.KRW].cash_available == Decimal("10000000")
+            assert snap2.balances[Currency.KRW].cash_available == Decimal("10000000")
+            assert kr_route.call_count == 1
+            assert us_route.call_count == 1
+
+            await adapter.submit_order(
+                _approved_order(
+                    Symbol(exchange=Exchange.KRX, ticker="005930"),
+                    limit_price=None,
+                )
+            )
+            snap3 = await adapter.get_account_snapshot()
+            assert snap3.balances[Currency.KRW].cash_available == Decimal("9800000")
+            assert kr_route.call_count == 2
+        finally:
+            await adapter.close()
+    finally:
+        await store.close()
