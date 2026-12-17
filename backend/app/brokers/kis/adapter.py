@@ -416,6 +416,9 @@ class KISAdapter:
                     method, url, headers=headers, params=params, json=json_body
                 )
             except httpx.HTTPError as exc:
+                if idempotent and attempt + 1 < max_attempts:
+                    await asyncio.sleep(self._backoff_base * (2**attempt))
+                    continue
                 raise BrokerUnavailableError(
                     f"KIS transport error on {method} {path}: {exc.__class__.__name__}"
                 ) from exc
