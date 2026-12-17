@@ -29,6 +29,7 @@ from app.notifications.base import AlertEvent
 from app.scheduler import StrategyScheduler
 from app.workflow import (
     ExecutionPolicy,
+    OHLCVBar,
     WorkflowEdgeSpec,
     WorkflowGraph,
     WorkflowNodeSpec,
@@ -377,3 +378,129 @@ async def test_scheduler_persists_rejection_reason_in_last_error(tmp_path: Path)
         assert "order_notional_exceeds_limit" in str(row["last_error"])
     finally:
         await store.close()
+
+
+class _FakeHistoricalBroker(_FakePaperBroker):
+    def __init__(self, quote_price: Decimal = Decimal("178000")) -> None:
+        super().__init__(quote_price=quote_price)
+        self.daily_calls = 0
+
+    async def get_daily_bars(
+        self,
+        symbol: Symbol,
+        *,
+        limit: int = 120,
+        end_date_utc: datetime | None = None,
+    ) -> tuple[OHLCVBar, ...]:
+        self.daily_calls += 1
+        _ = (limit, end_date_utc)
+        return (
+            OHLCVBar(
+                symbol=symbol,
+                timestamp_utc=datetime(2026, 12, 11, 6, 30, tzinfo=UTC),
+                open=Decimal("170000"),
+                high=Decimal("172000"),
+                low=Decimal("169000"),
+                close=Decimal("171000"),
+                volume=1000000,
+            ),
+            OHLCVBar(
+                symbol=symbol,
+                timestamp_utc=datetime(2026, 12, 14, 6, 30, tzinfo=UTC),
+                open=Decimal("171000"),
+                high=Decimal("175000"),
+                low=Decimal("170500"),
+                close=Decimal("174000"),
+                volume=1200000,
+            ),
+        )
+
+
+@pytest.mark.asyncio
+async def test_live_market_data_seeds_daily_cache_and_overlays_live_quote(
+    tmp_path: Path,
+) -> None:
+    from app.scheduler.market_data import LiveBrokerMarketDataProvider
+
+    store = StateStore(tmp_path / "daily-cache.db")
+    await store.open()
+    broker = _FakeHistoricalBroker(quote_price=Decimal("178500"))
+    provider = LiveBrokerMarketDataProvider(broker, store)
+    sym = Symbol(exchange=Exchange.KRX, ticker="005930")
+
+    try:
+        # 1. Cold cache -> fetches from broker and caches in daily_bars
+        bars1, src1 = await provider.get_daily_bars(
+            sym, as_of_utc=datetime(2026, 12, 15, 2, 0, tzinfo=UTC), limit=2
+        )
+        assert src1 == "broker"
+        assert len(bars1) == 2
+        assert broker.daily_calls == 1
+
+        # 2. Warm cache -> returns SQLite cache without hitting broker again
+        bars2, src2 = await provider.get_daily_bars(
+            sym, as_of_utc=datetime(2026, 12, 15, 2, 0, tzinfo=UTC), limit=2
+        )
+        assert src2 == "cache"
+        assert len(bars2) == 2
+        assert broker.daily_calls == 1
+
+        # 3. Live workflow get_bars overlays today's live quote on top of historical daily bars
+        live_bars = await provider.get_bars(
+            sym, as_of_utc=datetime(2026, 12, 15, 2, 0, tzinfo=UTC), limit=3
+        )
+        assert len(live_bars) == 3
+        assert [b.close for b in live_bars] == [
+            Decimal("171000"),
+            Decimal("174000"),
+            Decimal("178500"),
+        ]
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_get_market_bars_api_serves_cached_bars_and_rejects_unsupported_broker(
+    tmp_path: Path,
+) -> None:
+    from httpx import ASGITransport, AsyncClient
+
+    from app.main import create_app
+
+    store1 = StateStore(tmp_path / "api-bars.db")
+    await store1.open()
+    hist_broker = _FakeHistoricalBroker()
+    app1 = create_app(store=store1, broker=hist_broker, start_scheduler=False)
+    try:
+        async with (
+            app1.router.lifespan_context(app1),
+            AsyncClient(transport=ASGITransport(app=app1), base_url="http://test") as client,
+        ):
+            r1 = await client.get("/api/v1/market/bars/KRX/005930?limit=2")
+            assert r1.status_code == 200
+            body1 = r1.json()
+            assert body1["source"] == "broker"
+            assert len(body1["bars"]) == 2
+            assert body1["bars"][-1]["close"] == "174000"
+
+            r2 = await client.get("/api/v1/market/bars/KRX/005930?limit=2")
+            assert r2.status_code == 200
+            assert r2.json()["source"] == "cache"
+            assert hist_broker.daily_calls == 1
+    finally:
+        await store1.close()
+
+    # Broker without HistoricalBarProvider fails closed with 503
+    store2 = StateStore(tmp_path / "api-bars-unsupported.db")
+    await store2.open()
+    app2 = create_app(store=store2, broker=_FakePaperBroker(), start_scheduler=False)
+    try:
+        async with (
+            app2.router.lifespan_context(app2),
+            AsyncClient(transport=ASGITransport(app=app2), base_url="http://test") as client,
+        ):
+            r_err = await client.get("/api/v1/market/bars/KRX/005930?limit=2")
+            assert r_err.status_code == 503
+            assert r_err.json()["code"] == "broker_unavailable"
+    finally:
+        await store2.close()

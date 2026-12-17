@@ -172,6 +172,14 @@ export const BacktestRunRequestSchema = z.object({
 });
 export type BacktestRunRequest = z.infer<typeof BacktestRunRequestSchema>;
 
+export const MarketBarsResponseSchema = z.object({
+  symbol: SymbolSchema,
+  bars: z.array(OHLCVBarSchema),
+  source: z.enum(["broker", "cache"]),
+  as_of_utc: z.string(),
+});
+export type MarketBarsResponse = z.infer<typeof MarketBarsResponseSchema>;
+
 export const StrategyScheduleSchema = z.object({
   schedule_id: z.string(),
   workflow_id: z.string(),

@@ -19,6 +19,7 @@ import {
 } from "@/lib/schemas";
 import {
   BacktestResultSchema,
+  MarketBarsResponseSchema,
   NodeTypeDescriptorListSchema,
   ScheduleCreateRequestSchema,
   StrategyRunSummarySchema,
@@ -28,6 +29,7 @@ import {
   WorkflowGraphSchema,
   type BacktestResult,
   type BacktestRunRequest,
+  type MarketBarsResponse,
   type NodeTypeDescriptor,
   type ScheduleCreateRequest,
   type StrategyRunSummary,
@@ -156,6 +158,25 @@ export class SignalLoomApiClient {
     return this.request(
       `/api/v1/quotes/${exchange}/${encodedTicker}`,
       QuoteSchema,
+      { method: "GET", signal },
+    );
+  }
+
+  getMarketBars(
+    exchange: Exchange,
+    ticker: string,
+    limit = 120,
+    refresh = false,
+    signal?: AbortSignal,
+  ): Promise<MarketBarsResponse> {
+    const encodedTicker = encodeURIComponent(ticker.trim().toUpperCase());
+    const qs = new URLSearchParams({
+      limit: String(limit),
+      ...(refresh ? { refresh: "true" } : {}),
+    });
+    return this.request(
+      `/api/v1/market/bars/${exchange}/${encodedTicker}?${qs.toString()}`,
+      MarketBarsResponseSchema,
       { method: "GET", signal },
     );
   }

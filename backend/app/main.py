@@ -29,7 +29,7 @@ from app.engine.execution import ExecutionEngine
 from app.engine.risk import RiskManager
 from app.notifications.base import Notifier
 from app.notifications.factory import build_notifier
-from app.scheduler import StrategyScheduler
+from app.scheduler import LiveBrokerMarketDataProvider, StrategyScheduler
 
 
 def _build_default_broker(settings: Settings, store: StateStore) -> BrokerAdapter:
@@ -86,11 +86,13 @@ def create_app(
             store=active_store,
             notifier=active_notifier,
         )
+        market_data = LiveBrokerMarketDataProvider(active_broker, active_store)
         scheduler = StrategyScheduler(
             store=active_store,
             broker=active_broker,
             execution=execution,
             notifier=active_notifier,
+            market_data=market_data,
         )
         app.state.container = AppContainer(
             mode=cfg.trading_mode,
@@ -99,6 +101,7 @@ def create_app(
             execution=execution,
             notifier=active_notifier,
             scheduler=scheduler,
+            market_data=market_data,
         )
         if start_scheduler:
             await scheduler.start()

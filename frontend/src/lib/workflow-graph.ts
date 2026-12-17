@@ -401,6 +401,35 @@ function indexSamples() {
 
 const samples = indexSamples();
 
+export function resolveGraphSymbols(nodes: readonly StrategyFlowNode[]) {
+  const byKey = new Map<string, { exchange: "KRX" | "NXT" | "NASDAQ" | "NYSE" | "AMEX"; ticker: string }>();
+  for (const { data: { nodeType, config } } of nodes) {
+    if (nodeType === "ohlcv_data") {
+      const symbol = SymbolSchema.safeParse(config.symbol);
+      if (!symbol.success) return null;
+      byKey.set(`${symbol.data.exchange}:${symbol.data.ticker}`, symbol.data);
+    } else if (nodeType === "rebalance_allocator") {
+      const weights = config.target_weights;
+      if (!weights || typeof weights !== "object" || !Object.keys(weights).length) return null;
+      for (const rawKey of Object.keys(weights)) {
+        const [ex, ...rest] = rawKey.split(":");
+        const ticker = rest.join(":");
+        const parsed = SymbolSchema.safeParse({ exchange: ex, ticker });
+        if (!parsed.success) return null;
+        byKey.set(`${parsed.data.exchange}:${parsed.data.ticker}`, parsed.data);
+      }
+    }
+  }
+  if (!byKey.size) return null;
+  let currency: StrategyPreset["currency"] | undefined;
+  for (const sym of byKey.values()) {
+    const nextCurrency: StrategyPreset["currency"] = sym.exchange === "KRX" || sym.exchange === "NXT" ? "KRW" : "USD";
+    if (currency && currency !== nextCurrency) return null;
+    currency = nextCurrency;
+  }
+  return currency ? { symbols: [...byKey.values()], keys: [...byKey.keys()], currency } : null;
+}
+
 export function resolveSamples(nodes: readonly StrategyFlowNode[]) {
   const symbols = new Set<string>();
   for (const { data: { nodeType, config } } of nodes) {

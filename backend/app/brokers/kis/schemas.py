@@ -96,3 +96,33 @@ class KisOrderOutput(BaseModel):
 
 class KisOrderResponse(KisEnvelope):
     output: KisOrderOutput | None = None
+
+
+class KisDomesticDailyBarItem(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    stck_bsop_date: str = ""
+    stck_oprc: str = ""
+    stck_hgpr: str = ""
+    stck_lwpr: str = ""
+    stck_clpr: str = ""
+    acml_vol: str = "0"
+
+
+class KisDomesticDailyChartResponse(KisEnvelope):
+    output2: list[KisDomesticDailyBarItem] = Field(default_factory=list)
+
+
+class KisOverseasDailyBarItem(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    xymd: str = ""
+    open: str = ""
+    high: str = ""
+    low: str = ""
+    clos: str = ""
+    tvol: str = "0"
+
+
+class KisOverseasDailyChartResponse(KisEnvelope):
+    output2: list[KisOverseasDailyBarItem] = Field(default_factory=list)

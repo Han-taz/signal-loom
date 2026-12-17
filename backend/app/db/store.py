@@ -107,6 +107,21 @@ CREATE TABLE IF NOT EXISTS market_bars (
 );
 
 CREATE INDEX IF NOT EXISTS idx_market_bars_sym_ts ON market_bars (symbol, timestamp_utc DESC);
+
+CREATE TABLE IF NOT EXISTS daily_bars (
+    symbol TEXT NOT NULL,
+    trading_date TEXT NOT NULL,
+    timestamp_utc TEXT NOT NULL,
+    open TEXT NOT NULL,
+    high TEXT NOT NULL,
+    low TEXT NOT NULL,
+    close TEXT NOT NULL,
+    volume INTEGER NOT NULL,
+    fetched_at_utc TEXT NOT NULL,
+    PRIMARY KEY (symbol, trading_date)
+);
+
+CREATE INDEX IF NOT EXISTS idx_daily_bars_sym_ts ON daily_bars (symbol, timestamp_utc DESC);
 """
 
 
@@ -619,6 +634,93 @@ class StateStore:
             }
             for r in ordered
         ]
+
+    async def upsert_daily_bars(
+        self,
+        bars: list[tuple[Symbol, str, datetime, Decimal, Decimal, Decimal, Decimal, int]],
+        *,
+        fetched_at_utc: datetime | None = None,
+    ) -> None:
+        if not bars:
+            return
+        conn = self._require_conn()
+        fetched_iso = (fetched_at_utc or datetime.now(UTC)).astimezone(UTC).isoformat()
+        await conn.executemany(
+            """
+            INSERT INTO daily_bars (
+                symbol, trading_date, timestamp_utc, open, high, low, close, volume, fetched_at_utc
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(symbol, trading_date) DO UPDATE SET
+                timestamp_utc = excluded.timestamp_utc,
+                open = excluded.open,
+                high = excluded.high,
+                low = excluded.low,
+                close = excluded.close,
+                volume = excluded.volume,
+                fetched_at_utc = excluded.fetched_at_utc
+            """,
+            [
+                (
+                    sym.canonical,
+                    trading_date,
+                    ts.astimezone(UTC).isoformat(),
+                    str(open_p),
+                    str(high_p),
+                    str(low_p),
+                    str(close_p),
+                    vol,
+                    fetched_iso,
+                )
+                for sym, trading_date, ts, open_p, high_p, low_p, close_p, vol in bars
+            ],
+        )
+        await conn.commit()
+
+    async def list_daily_bars(
+        self,
+        symbol: Symbol,
+        *,
+        as_of_utc: datetime,
+        limit: int,
+    ) -> list[dict[str, str | int]]:
+        conn = self._require_conn()
+        cutoff = as_of_utc.astimezone(UTC).isoformat()
+        async with conn.execute(
+            """
+            SELECT symbol, trading_date, timestamp_utc, open, high, low, close, volume
+            FROM daily_bars
+            WHERE symbol = ? AND timestamp_utc <= ?
+            ORDER BY trading_date DESC
+            LIMIT ?
+            """,
+            (symbol.canonical, cutoff, limit),
+        ) as cur:
+            rows = await cur.fetchall()
+        ordered = list(rows)[::-1]
+        return [
+            {
+                "symbol": str(r["symbol"]),
+                "trading_date": str(r["trading_date"]),
+                "timestamp_utc": str(r["timestamp_utc"]),
+                "open": str(r["open"]),
+                "high": str(r["high"]),
+                "low": str(r["low"]),
+                "close": str(r["close"]),
+                "volume": int(r["volume"]),
+            }
+            for r in ordered
+        ]
+
+    async def get_daily_bars_fetched_at(self, symbol: Symbol) -> datetime | None:
+        conn = self._require_conn()
+        async with conn.execute(
+            "SELECT MAX(fetched_at_utc) AS latest FROM daily_bars WHERE symbol = ?",
+            (symbol.canonical,),
+        ) as cur:
+            row = await cur.fetchone()
+        if row is None or row["latest"] is None:
+            return None
+        return datetime.fromisoformat(str(row["latest"]))
 
 
 def _row_to_schedule_dict(row: aiosqlite.Row) -> dict[str, object]:

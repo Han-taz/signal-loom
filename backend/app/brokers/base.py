@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime
 from typing import Protocol, TypeVar, runtime_checkable
 
 from app.domain.models import (
@@ -13,6 +14,7 @@ from app.domain.models import (
     Symbol,
     TradingMode,
 )
+from app.workflow.models import OHLCVBar
 
 
 @runtime_checkable
@@ -34,6 +36,19 @@ class BrokerAdapter(Protocol):
     async def cancel_order(self, symbol: Symbol, broker_order_id: str) -> BrokerOrderAck: ...
 
     async def close(self) -> None: ...
+
+
+@runtime_checkable
+class HistoricalBarProvider(Protocol):
+    """Optional capability for BrokerAdapters that expose historical daily OHLCV bars."""
+
+    async def get_daily_bars(
+        self,
+        symbol: Symbol,
+        *,
+        limit: int = 120,
+        end_date_utc: datetime | None = None,
+    ) -> tuple[OHLCVBar, ...]: ...
 
 
 TBroker = TypeVar("TBroker")
