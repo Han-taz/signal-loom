@@ -1,17 +1,22 @@
 "use client";
 
-import { RefreshCw } from "lucide-react";
-import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Button as Action } from "@astryxdesign/core/Button";
+import { Card } from "@astryxdesign/core/Card";
+import { Grid } from "@astryxdesign/core/Grid";
+import { Heading } from "@astryxdesign/core/Heading";
+import { HStack } from "@astryxdesign/core/HStack";
+import { Text } from "@astryxdesign/core/Text";
+import { VStack } from "@astryxdesign/core/VStack";
+import { ArrowRight, Briefcase, ChevronDown, CircleDollarSign, CirclePlus, ReceiptText, RefreshCw, Sparkles, Wallet } from "lucide-react";
+import { useCallback, useMemo, useState } from "react";
 
-import { KillSwitchControl } from "@/components/KillSwitchControl";
+import { AutopilotPanel } from "@/components/AutopilotPanel";
 import { OrderIntentForm } from "@/components/OrderIntentForm";
-import { TradingModeBadge } from "@/components/TradingModeBadge";
+import { useTradingStatus, Workspace } from "@/components/Workspace";
 import {
   Alert,
   Badge,
   Button,
-  Card,
   CardHeader,
   CardTitle,
   Table,
@@ -20,17 +25,17 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-  ThemeControls,
 } from "@/components/ui";
 import { useI18n } from "@/design-system/i18n";
 import { SignalLoomApiClient } from "@/lib/api";
-import { computePositionMetrics, formatMoney } from "@/lib/format";
+import { computePositionMetrics, decimalSign, formatMoney } from "@/lib/format";
 import type {
   AccountSnapshot,
   OrderIntentRequest,
   OrderRecord,
-  SystemStatus,
+  Balance,
 } from "@/lib/schemas";
+import type { StrategySchedule, WorkflowGraph } from "@/lib/workflow-schemas";
 
 interface DashboardClientProps {
   apiClient?: SignalLoomApiClient;
@@ -41,93 +46,36 @@ export function DashboardClient({
   apiClient,
   pollIntervalMs = 15_000,
 }: DashboardClientProps) {
-  const { messages } = useI18n();
+  const { messages, locale } = useI18n();
   const client = useMemo(
     () => apiClient ?? new SignalLoomApiClient(),
     [apiClient],
   );
 
-  const [systemStatus, setSystemStatus] = useState<SystemStatus | null>(null);
   const [account, setAccount] = useState<AccountSnapshot | null>(null);
-  const [orders, setOrders] = useState<OrderRecord[]>([]);
-  const [refreshing, setRefreshing] = useState(false);
+  const [orders, setOrders] = useState<OrderRecord[] | null>(null);
+  const [schedules, setSchedules] = useState<StrategySchedule[] | null>();
+  const [workflows, setWorkflows] = useState<WorkflowGraph[] | null>(null);
   const [cancellingKey, setCancellingKey] = useState<string | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
-
-  // Stale-polling guard (docs/defensive-patterns/frontend.md)
-  const requestSeqRef = useRef(0);
-  const abortRef = useRef<AbortController | null>(null);
-
-  const refreshAll = useCallback(async () => {
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-    const seq = ++requestSeqRef.current;
-
-    setRefreshing(true);
-    try {
-      const [statusRes, ordersRes] = await Promise.all([
-        client.getSystemStatus(controller.signal),
-        client.listOrders(50, controller.signal),
-      ]);
-
-      let accountRes: AccountSnapshot | null = null;
-      let accountErr: string | null = null;
-      try {
-        accountRes = await client.getAccountSummary(controller.signal);
-      } catch (err) {
-        accountErr =
-          err instanceof Error ? err.message : messages.errors.balancesLoadFailed;
-      }
-
-      if (seq !== requestSeqRef.current || controller.signal.aborted) {
-        return;
-      }
-
-      setSystemStatus(statusRes);
-      setOrders(ordersRes);
-      if (accountRes !== null) {
-        setAccount(accountRes);
-      }
-      setBannerError(accountErr);
-    } catch (err) {
-      if (controller.signal.aborted || seq !== requestSeqRef.current) {
-        return;
-      }
-      setBannerError(
-        err instanceof Error ? err.message : messages.errors.apiReachFailed,
-      );
-    } finally {
-      if (seq === requestSeqRef.current) {
-        setRefreshing(false);
-      }
-    }
-  }, [client, messages.errors.apiReachFailed, messages.errors.balancesLoadFailed]);
-
-  useEffect(() => {
-    void refreshAll();
-    if (pollIntervalMs <= 0) {
-      return () => {
-        abortRef.current?.abort();
-      };
-    }
-    const timer = window.setInterval(() => {
-      void refreshAll();
-    }, pollIntervalMs);
-    return () => {
-      window.clearInterval(timer);
-      abortRef.current?.abort();
-    };
-  }, [refreshAll, pollIntervalMs]);
-
-  async function handleKillSwitchToggle(nextActive: boolean, reason: string) {
-    const confirmed = await client.setKillSwitch(nextActive, reason);
-    setSystemStatus((prev) =>
-      prev ? { ...prev, kill_switch: confirmed } : prev,
-    );
-  }
+  const refreshData = useCallback(async (signal: AbortSignal) => {
+    const [balances, history, tasks, rules] = await Promise.allSettled([
+      client.getAccountSummary(signal), client.listOrders(50, signal),
+      client.listSchedules(signal), client.listWorkflows(signal),
+    ]);
+    if (signal.aborted) return;
+    setSchedules(tasks.status === "fulfilled" ? tasks.value : null);
+    setWorkflows(rules.status === "fulfilled" ? rules.value : null);
+    setAccount(balances.status === "fulfilled" ? balances.value : null);
+    setOrders(history.status === "fulfilled" ? history.value : null);
+    const failed = [balances, history].find((response) => response.status === "rejected");
+    setBannerError(failed ? String(failed.reason) : null);
+  }, [client]);
+  const safety = useTradingStatus(client, pollIntervalMs, refreshData);
+  const { refreshAll, refreshing, blocked } = safety;
 
   async function handleSubmitIntent(intent: OrderIntentRequest) {
+    if (blocked) throw new Error(messages.workspace.blocked);
     await client.submitOrderIntent(intent);
     await refreshAll();
   }
@@ -147,252 +95,276 @@ export function DashboardClient({
     }
   }
 
-  const krwBalance = account?.balances.KRW;
-  const usdBalance = account?.balances.USD;
-
+  const error = safety.error ?? bannerError;
+  const mode = safety.status?.trading_mode;
+  const title = mode === "paper" ? (locale === "ko" ? "내 모의투자 계좌" : "My paper account")
+    : mode === "live" ? (locale === "ko" ? "내 실전매매 계좌" : "My live account") : (locale === "ko" ? "내 계좌" : "My account");
   return (
-    <div className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-6">
-      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
-        <div>
-          <div className="flex items-center gap-3">
-            <h1 className="text-xl font-bold tracking-tight text-foreground">
-              SignalLoom
-            </h1>
-            <TradingModeBadge mode={systemStatus?.trading_mode ?? null} />
-          </div>
-          <p className="mt-1 text-xs text-muted-foreground">
-            {messages.header.brokerLabel}:{" "}
-            {systemStatus?.broker?.toUpperCase() ?? "—"} ·{" "}
-            {messages.header.subtitle}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="ghost" size="sm" asChild>
-            <Link href="/design-system">{messages.header.designSystemLink}</Link>
-          </Button>
-          <ThemeControls />
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            data-testid="refresh-now"
-            onClick={() => void refreshAll()}
-          >
-            <RefreshCw className="h-3.5 w-3.5" />
-            <span>
-              {refreshing
-                ? messages.header.refreshing
-                : messages.header.refreshNow}
-            </span>
-          </Button>
-        </div>
-      </header>
-
-      {bannerError ? (
-        <Alert role="alert" tone="warning">
-          {bannerError}
-        </Alert>
-      ) : null}
-
-      <KillSwitchControl
-        state={systemStatus?.kill_switch ?? null}
-        onToggle={handleKillSwitchToggle}
-      />
-
-      <section
-        aria-label={messages.balances.sectionLabel}
-        className="sl-panel-container"
-      >
-        <div className="sl-metrics-grid">
-          <Card>
-            <CardTitle>{messages.balances.krwTitle}</CardTitle>
-            <p
-              data-testid="krw-equity"
-              className="sl-tabular mt-2 text-2xl font-bold text-foreground"
-            >
-              {krwBalance ? formatMoney(krwBalance.total_equity, "KRW") : "—"}
-            </p>
-            <p className="sl-tabular mt-1 text-xs text-muted-foreground">
-              {messages.balances.cashAvailable}:{" "}
-              {krwBalance ? formatMoney(krwBalance.cash_available, "KRW") : "—"}
-            </p>
-          </Card>
-
-          <Card>
-            <CardTitle>{messages.balances.usdTitle}</CardTitle>
-            <p
-              data-testid="usd-equity"
-              className="sl-tabular mt-2 text-2xl font-bold text-foreground"
-            >
-              {usdBalance ? formatMoney(usdBalance.total_equity, "USD") : "—"}
-            </p>
-            <p className="sl-tabular mt-1 text-xs text-muted-foreground">
-              {messages.balances.cashAvailable}:{" "}
-              {usdBalance ? formatMoney(usdBalance.cash_available, "USD") : "—"}
-            </p>
-          </Card>
-        </div>
+    <Workspace page="/" safety={safety}>
+      {error && <Alert role="alert" tone="warning">{error}</Alert>}
+      {safety.status?.kill_switch.active && (
+        <Alert tone="error">{messages.killSwitch.statusActive} · {safety.status.kill_switch.reason}</Alert>
+      )}
+      <section className="sl-hero-card p-6">
+        <VStack gap={5}>
+          <HStack wrap="wrap" align="center" justify="between" gap={3}>
+            <VStack gap={2}>
+              <HStack align="center" gap={2} wrap="wrap">
+                <span className="inline-flex items-center gap-2 rounded-full border border-border-strong bg-canvas/70 px-3 py-1 text-xs font-medium text-muted-foreground">
+                  <span className={`sl-live-dot size-2 rounded-full ${mode === "live" ? "bg-live" : "bg-success"}`} />
+                  {mode === "paper"
+                    ? (locale === "ko" ? "모의투자 안전 연습 중 · 실제 돈이 나가지 않아요" : "Safe paper mode · Zero real money at risk")
+                    : `${messages.header.brokerLabel} · ${safety.status?.broker.toUpperCase() ?? "—"}`}
+                </span>
+              </HStack>
+              <Heading level={1}>{title}</Heading>
+              <Text size="sm" color="secondary">{messages.header.brokerLabel} · {safety.status?.broker.toUpperCase() ?? "—"}</Text>
+            </VStack>
+            <HStack gap={2} wrap="wrap" align="center">
+              <Action href="/studio" variant="primary" icon={<Sparkles size={16} />} endContent={<ArrowRight size={15} />}
+                label={locale === "ko" ? "자동매매 시작하기" : "Start autopilot"} />
+              <Action label={refreshing ? messages.header.refreshing : messages.header.refreshNow}
+                icon={<RefreshCw size={16} className={refreshing ? "animate-spin" : ""} />}
+                data-testid="refresh-now" onClick={() => void refreshAll()} />
+            </HStack>
+          </HStack>
+          <Grid columns={{ minWidth: 315, max: 2 }} gap={4} aria-label={messages.balances.sectionLabel}>
+            <EquityCard currency="KRW" balance={account?.balances.KRW} />
+            <EquityCard currency="USD" balance={account?.balances.USD} />
+          </Grid>
+        </VStack>
       </section>
+      <AutopilotPanel schedules={schedules} workflows={workflows} client={client} safety={safety} refresh={refreshAll} />
+      <Card padding={0}>
+        <details className="group">
+          <summary className="flex items-center gap-3 px-5 py-4 text-sm font-semibold">
+            <span className="sl-icon-pill bg-backtest-surface text-backtest"><CirclePlus size={18} /></span>
+            <VStack gap={0}>
+              <Text weight="semibold">{messages.orderForm.title}</Text>
+              <Text color="secondary" size="sm">{locale === "ko" ? "종목을 고르고 현재가로 바로 사고팔아 보세요" : "Pick a stock and trade with live quote lookup"}</Text>
+            </VStack>
+            <ChevronDown size={16} className="ml-auto text-muted-foreground transition-transform group-open:rotate-180" />
+          </summary>
+          <OrderIntentForm client={client} mode={mode} blocked={blocked} onSubmitIntent={handleSubmitIntent} />
+        </details>
+      </Card>
 
-      <Card aria-label={messages.positions.title}>
-        <CardHeader>
-          <CardTitle>{messages.positions.title}</CardTitle>
-        </CardHeader>
-        {account && account.positions.length > 0 ? (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>{messages.positions.symbol}</TableHead>
-                <TableHead className="text-right">
-                  {messages.positions.qty}
-                </TableHead>
-                <TableHead className="text-right">
-                  {messages.positions.avgCost}
-                </TableHead>
-                <TableHead className="text-right">
-                  {messages.positions.last}
-                </TableHead>
-                <TableHead className="text-right">
-                  {messages.positions.marketValue}
-                </TableHead>
-                <TableHead className="pr-0 text-right">
-                  {messages.positions.unrealizedPnl}
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {account.positions.map((pos) => {
-                const metrics = computePositionMetrics(pos);
-                const key = `${pos.symbol.exchange}:${pos.symbol.ticker}`;
-                return (
-                  <TableRow key={key}>
-                    <TableCell className="font-mono font-semibold text-foreground">
-                      {key}
-                    </TableCell>
-                    <TableCell className="sl-tabular text-right font-mono">
-                      {pos.quantity}
-                    </TableCell>
-                    <TableCell className="sl-tabular text-right font-mono">
-                      {formatMoney(pos.avg_cost, pos.currency)}
-                    </TableCell>
-                    <TableCell className="sl-tabular text-right font-mono">
-                      {formatMoney(pos.last_price, pos.currency)}
-                    </TableCell>
-                    <TableCell className="sl-tabular text-right font-mono">
-                      {metrics.marketValue}
-                    </TableCell>
-                    <TableCell
-                      className={`sl-tabular pr-0 text-right font-mono font-semibold ${
-                        metrics.isPositive
-                          ? "text-profit"
-                          : metrics.isNegative
-                            ? "text-loss"
-                            : "text-muted-foreground"
-                      }`}
-                    >
-                      {metrics.unrealizedPnl}
-                    </TableCell>
+      <Grid columns={{ minWidth: 340, max: (account?.positions.length || orders?.length) ? 1 : 2 }} gap={4}>
+        <Card padding={5}>
+          <section aria-label={messages.positions.title}>
+            <CardHeader>
+              <HStack align="center" gap={2}>
+                <span className="sl-icon-pill bg-surface-elevated text-accent"><Briefcase size={17} /></span>
+                <CardTitle>{messages.positions.title}</CardTitle>
+              </HStack>
+            </CardHeader>
+            {account && account.positions.length > 0 ? (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{messages.positions.symbol}</TableHead>
+                    <TableHead className="text-right">
+                      {messages.positions.qty}
+                    </TableHead>
+                    <TableHead className="text-right">
+                      {messages.positions.avgCost}
+                    </TableHead>
+                    <TableHead className="text-right">
+                      {messages.positions.last}
+                    </TableHead>
+                    <TableHead className="text-right">
+                      {messages.positions.marketValue}
+                    </TableHead>
+                    <TableHead className="pr-0 text-right">
+                      {messages.positions.unrealizedPnl}
+                    </TableHead>
                   </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
-        ) : (
-          <p className="text-sm text-muted-foreground">
-            {messages.positions.empty}
-          </p>
-        )}
-      </Card>
+                </TableHeader>
+                <TableBody>
+                  {account.positions.map((pos) => {
+                    const metrics = computePositionMetrics(pos);
+                    const key = `${pos.symbol.exchange}:${pos.symbol.ticker}`;
+                    return (
+                      <TableRow key={key}>
+                        <TableCell className="font-mono font-semibold text-foreground">
+                          {key}
+                        </TableCell>
+                        <TableCell className="sl-tabular text-right font-mono">
+                          {pos.quantity}
+                        </TableCell>
+                        <TableCell className="sl-tabular text-right font-mono">
+                          {formatMoney(pos.avg_cost, pos.currency)}
+                        </TableCell>
+                        <TableCell className="sl-tabular text-right font-mono">
+                          {formatMoney(pos.last_price, pos.currency)}
+                        </TableCell>
+                        <TableCell className="sl-tabular text-right font-mono">
+                          {metrics.marketValue}
+                        </TableCell>
+                        <TableCell
+                          className={`sl-tabular pr-0 text-right font-mono font-semibold ${
+                            metrics.isPositive
+                              ? "text-profit"
+                              : metrics.isNegative
+                                ? "text-loss"
+                                : "text-muted-foreground"
+                          }`}
+                        >
+                          {metrics.unrealizedPnl}
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            ) : (
+              <div className="rounded-lg border border-dashed border-border-strong bg-canvas/50 p-5 text-center">
+                <VStack gap={2} align="center">
+                  <Text weight="medium">{account ? messages.positions.empty : messages.workspace.unavailable}</Text>
+                  <Text size="sm" color="secondary">
+                    {locale === "ko" ? "위 추천 전략을 따라하거나 간편 주문으로 1주 연습해 보세요." : "Follow a starter strategy above or place a 1-share practice order."}
+                  </Text>
+                </VStack>
+              </div>
+            )}
+          </section>
+        </Card>
 
-      <OrderIntentForm onSubmitIntent={handleSubmitIntent} />
+        <Card padding={5}>
+          <section aria-label={messages.orderLog.title}>
+            <CardHeader>
+              <HStack align="center" gap={2}>
+                <span className="sl-icon-pill bg-surface-elevated text-accent"><ReceiptText size={17} /></span>
+                <CardTitle>{messages.orderLog.title}</CardTitle>
+              </HStack>
+            </CardHeader>
+            {orders && orders.length > 0 ? (
+              <Table className="text-xs sm:text-sm">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{messages.orderLog.symbol}</TableHead>
+                    <TableHead>{messages.orderLog.sideType}</TableHead>
+                    <TableHead className="text-right">
+                      {messages.orderLog.qty}
+                    </TableHead>
+                    <TableHead className="text-right">
+                      {messages.orderLog.limit}
+                    </TableHead>
+                    <TableHead>{messages.orderLog.status}</TableHead>
+                    <TableHead>{messages.orderLog.brokerIdReason}</TableHead>
+                    <TableHead className="pr-0 text-right">
+                      {messages.orderLog.action}
+                    </TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {orders.map((ord) => (
+                    <TableRow key={ord.idempotency_key}>
+                      <TableCell className="font-mono font-semibold text-foreground">
+                        {ord.symbol.exchange}:{ord.symbol.ticker}
+                      </TableCell>
+                      <TableCell>
+                        <span
+                          className={
+                            ord.side === "buy"
+                              ? "font-semibold text-profit"
+                              : "font-semibold text-loss"
+                          }
+                        >
+                          {messages.orderSide[ord.side]}
+                        </span>{" "}
+                        <span className="text-muted-foreground">
+                          {messages.orderKind[ord.order_kind]}
+                        </span>
+                      </TableCell>
+                      <TableCell className="sl-tabular text-right font-mono">
+                        {ord.quantity}
+                      </TableCell>
+                      <TableCell className="sl-tabular text-right font-mono">
+                        {ord.limit_price ?? messages.orderLog.marketShort}
+                      </TableCell>
+                      <TableCell>
+                        <Badge tone={ord.status === "rejected" ? "danger" : "neutral"}>
+                          {messages.orderStatus[ord.status]}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="font-mono text-xs text-muted-foreground">
+                        {ord.broker_order_id ?? ord.rejection_reason ?? "—"}
+                      </TableCell>
+                      <TableCell className="pr-0 text-right">
+                        {ord.status === "submitted" && ord.broker_order_id ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={cancellingKey === ord.idempotency_key}
+                            onClick={() =>
+                              void handleCancelOrder(ord.idempotency_key)
+                            }
+                          >
+                            {cancellingKey === ord.idempotency_key
+                              ? messages.orderLog.cancelling
+                              : messages.orderLog.cancel}
+                          </Button>
+                        ) : (
+                          <span className="text-muted-foreground">—</span>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            ) : (
+              <div className="rounded-lg border border-dashed border-border-strong bg-canvas/50 p-5 text-center">
+                <VStack gap={2} align="center">
+                  <Text weight="medium">{orders ? messages.orderLog.empty : messages.workspace.unavailable}</Text>
+                  <Text size="sm" color="secondary">
+                    {locale === "ko" ? "모든 주문은 리스크 검사 후 이곳에 투명하게 기록돼요." : "Every order passes risk checks and is recorded transparently here."}
+                  </Text>
+                </VStack>
+              </div>
+            )}
+          </section>
+        </Card>
+      </Grid>
+    </Workspace>
+  );
+}
 
-      <Card aria-label={messages.orderLog.title}>
-        <CardHeader>
-          <CardTitle>{messages.orderLog.title}</CardTitle>
-        </CardHeader>
-        {orders.length > 0 ? (
-          <Table className="text-xs sm:text-sm">
-            <TableHeader>
-              <TableRow>
-                <TableHead>{messages.orderLog.symbol}</TableHead>
-                <TableHead>{messages.orderLog.sideType}</TableHead>
-                <TableHead className="text-right">
-                  {messages.orderLog.qty}
-                </TableHead>
-                <TableHead className="text-right">
-                  {messages.orderLog.limit}
-                </TableHead>
-                <TableHead>{messages.orderLog.status}</TableHead>
-                <TableHead>{messages.orderLog.brokerIdReason}</TableHead>
-                <TableHead className="pr-0 text-right">
-                  {messages.orderLog.action}
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {orders.map((ord) => (
-                <TableRow key={ord.idempotency_key}>
-                  <TableCell className="font-mono font-semibold text-foreground">
-                    {ord.symbol.exchange}:{ord.symbol.ticker}
-                  </TableCell>
-                  <TableCell>
-                    <span
-                      className={
-                        ord.side === "buy"
-                          ? "font-semibold text-profit"
-                          : "font-semibold text-loss"
-                      }
-                    >
-                      {messages.orderSide[ord.side]}
-                    </span>{" "}
-                    <span className="text-muted-foreground">
-                      {messages.orderKind[ord.order_kind]}
-                    </span>
-                  </TableCell>
-                  <TableCell className="sl-tabular text-right font-mono">
-                    {ord.quantity}
-                  </TableCell>
-                  <TableCell className="sl-tabular text-right font-mono">
-                    {ord.limit_price ?? messages.orderLog.marketShort}
-                  </TableCell>
-                  <TableCell>
-                    <Badge tone={ord.status === "rejected" ? "danger" : "neutral"}>
-                      {messages.orderStatus[ord.status]}
-                    </Badge>
-                  </TableCell>
-                  <TableCell className="font-mono text-xs text-muted-foreground">
-                    {ord.broker_order_id ?? ord.rejection_reason ?? "—"}
-                  </TableCell>
-                  <TableCell className="pr-0 text-right">
-                    {ord.status === "submitted" && ord.broker_order_id ? (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={cancellingKey === ord.idempotency_key}
-                        onClick={() =>
-                          void handleCancelOrder(ord.idempotency_key)
-                        }
-                      >
-                        {cancellingKey === ord.idempotency_key
-                          ? messages.orderLog.cancelling
-                          : messages.orderLog.cancel}
-                      </Button>
-                    ) : (
-                      <span className="text-muted-foreground">—</span>
-                    )}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        ) : (
-          <p className="text-sm text-muted-foreground">
-            {messages.orderLog.empty}
-          </p>
-        )}
-      </Card>
+function EquityCard({ currency, balance }: { currency: "KRW" | "USD"; balance?: Balance }) {
+  const { messages: { balances, workspace }, locale } = useI18n();
+  const domestic = currency === "KRW";
+  const sign = decimalSign(balance?.daily_pnl ?? "0");
+  return (
+    <div className="sl-wallet-tile p-5">
+      <div className="sl-tabular space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <HStack align="center" gap={2}>
+            <span className={`sl-icon-pill ${domestic ? "bg-backtest-surface text-backtest" : "bg-success-surface text-success-text"}`}>
+              {domestic ? <Wallet size={18} /> : <CircleDollarSign size={18} />}
+            </span>
+            <h2 className="text-sm font-semibold">{domestic ? balances.krwTitle : balances.usdTitle}</h2>
+          </HStack>
+          <span className="rounded-full bg-surface-elevated px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
+            {currency}
+          </span>
+        </div>
+        <p data-testid={domestic ? "krw-equity" : "usd-equity"}
+          className="text-3xl font-bold tracking-tight sm:text-4xl">
+          {balance ? formatMoney(balance.total_equity, currency) : "—"}
+        </p>
+        <dl className="grid grid-cols-[auto_1fr] gap-2 border-t border-border pt-3 text-sm">
+          <dt className="text-muted-foreground">{workspace.daily}</dt>
+          <dd className={`text-right font-semibold ${sign > 0 ? "text-profit" : sign < 0 ? "text-loss" : ""}`}>
+            {sign > 0 ? "+" : ""}{balance ? formatMoney(balance.daily_pnl, currency) : "—"}
+          </dd>
+          <dt className="text-muted-foreground">{balances.cashAvailable}</dt>
+          <dd className="text-right font-medium">{balance ? formatMoney(balance.cash_available, currency) : "—"}</dd>
+        </dl>
+        {balance && <p className="text-xs text-muted-foreground">
+          {workspace.asOf} · <time dateTime={balance.as_of_utc}>{new Date(balance.as_of_utc).toLocaleString(locale)}</time>
+        </p>}
+      </div>
     </div>
   );
 }

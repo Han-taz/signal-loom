@@ -9,8 +9,7 @@
  *   [data-market-palette="global"] (global convention: up=green, down=red)
  */
 
-:root,
-[data-theme="dark"] {
+:root {
   color-scheme: dark;
 
   /* Surfaces & Ink */
@@ -88,7 +87,7 @@
   --sl-loss-border: rgb(251 113 133 / 0.45);
 }
 
-[data-theme="light"] {
+:root[data-theme="light"] {
   color-scheme: light;
 
   /* Surfaces & Ink */
@@ -149,7 +148,7 @@
   --sl-loss-border: #93c5fd;
 }
 
-[data-theme="light"][data-market-palette="global"] {
+:root[data-theme="light"][data-market-palette="global"] {
   --sl-profit: #059669;
   --sl-profit-surface: #ecfdf5;
   --sl-profit-border: #6ee7b7;
@@ -157,4 +156,18 @@
   --sl-loss: #e11d48;
   --sl-loss-surface: #fff1f2;
   --sl-loss-border: #fda4af;
+}
+
+[data-astryx-theme="neutral"] {
+  --sl-canvas: var(--color-background-body);
+  --sl-surface: var(--color-background-surface);
+  --sl-surface-elevated: var(--color-overlay-hover);
+  --sl-surface-muted: var(--color-neutral);
+  --sl-foreground: var(--color-text-primary);
+  --sl-muted-foreground: var(--color-text-secondary);
+  --sl-border: var(--color-border);
+  --sl-border-strong: color-mix(in srgb, var(--color-text-primary) 23%, transparent);
+  --sl-ring: var(--color-info);
+  --sl-accent: var(--color-info);
+  --sl-accent-foreground: var(--color-on-info);
 }

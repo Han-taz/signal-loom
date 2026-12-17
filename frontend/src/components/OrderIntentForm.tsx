@@ -1,49 +1,115 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { Button } from "@astryxdesign/core/Button";
+import { Grid } from "@astryxdesign/core/Grid";
+import { HStack } from "@astryxdesign/core/HStack";
+import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
+import { Text } from "@astryxdesign/core/Text";
+import { TextInput } from "@astryxdesign/core/TextInput";
+import { VStack } from "@astryxdesign/core/VStack";
+import { Minus, Plus, RefreshCw } from "lucide-react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 
-import {
-  Alert,
-  Button,
-  Card,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-  Input,
-  Label,
-  Select,
-} from "@/components/ui";
+import { StockPicker } from "@/components/StockPicker";
+import { Alert, Label, Select } from "@/components/ui";
 import { useI18n } from "@/design-system/i18n";
-import { ApiRequestError } from "@/lib/api";
+import { ApiRequestError, type SignalLoomApiClient } from "@/lib/api";
+import { decimalSign, productMoney } from "@/lib/format";
+import { STOCKS, stockName } from "@/lib/plain-strategy";
 import {
+  DecimalStringSchema,
   OrderIntentRequestSchema,
   type Exchange,
   type OrderIntentRequest,
   type OrderSide,
+  type TradingMode,
 } from "@/lib/schemas";
 
 interface OrderIntentFormProps {
+  client?: SignalLoomApiClient;
+  blocked: boolean;
+  mode: TradingMode | undefined;
   onSubmitIntent: (intent: OrderIntentRequest) => Promise<void>;
 }
 
-export function OrderIntentForm({ onSubmitIntent }: OrderIntentFormProps) {
-  const { messages } = useI18n();
+export function OrderIntentForm({ client, blocked, mode, onSubmitIntent }: OrderIntentFormProps) {
+  const { messages, locale } = useI18n();
+  const ko = locale === "ko";
   const t = messages.orderForm;
 
   const [exchange, setExchange] = useState<Exchange>("NASDAQ");
   const [ticker, setTicker] = useState("AAPL");
+  const [custom, setCustom] = useState(false);
   const [side, setSide] = useState<OrderSide>("buy");
   const [orderKind, setOrderKind] = useState<"limit" | "market">("limit");
   const [quantity, setQuantity] = useState("1");
-  const [limitPrice, setLimitPrice] = useState("200.00");
-  const [referencePrice, setReferencePrice] = useState("200.00");
-  const [rationale, setRationale] = useState("manual dashboard test intent");
+  const [limitPrice, setLimitPrice] = useState("");
+  const [referencePrice, setReferencePrice] = useState("");
+  const [rationale, setRationale] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [quoting, setQuoting] = useState(false);
+  const [quoteAsOf, setQuoteAsOf] = useState<string | null>(null);
+  const quoteAbort = useRef<AbortController | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  useEffect(() => () => quoteAbort.current?.abort(), []);
+  const name = stockName({ exchange, ticker: ticker.trim().toUpperCase() }, locale) || "—";
+  const whole = /^\d+$/.test(quantity) ? BigInt(quantity) : null;
+  const currency = exchange === "KRX" ? "KRW" : "USD";
+  const price = orderKind === "limit" ? limitPrice.trim() : referencePrice.trim();
+  const total = [price, quantity.trim()].every((value) => DecimalStringSchema.safeParse(value).success && decimalSign(value) > 0)
+    ? productMoney(price, quantity.trim(), currency) : null;
+  const disabled = blocked || !mode || submitting;
+
+  function selectSymbol(nextExchange: Exchange, nextTicker: string) {
+    quoteAbort.current?.abort();
+    setQuoting(false);
+    setQuoteAsOf(null);
+    setExchange(nextExchange);
+    setTicker(nextTicker);
+    setLimitPrice("");
+    setReferencePrice("");
+    setOrderKind("limit");
+    setSuccessMsg(null);
+    setError(null);
+  }
+
+  async function handleLoadQuote() {
+    const cleanTicker = ticker.trim().toUpperCase();
+    if (!client || !cleanTicker || quoting || submitting) return;
+    quoteAbort.current?.abort();
+    const controller = new AbortController();
+    quoteAbort.current = controller;
+    setQuoting(true);
+    setError(null);
+    setQuoteAsOf(null);
+    try {
+      const quote = await client.getQuote(exchange, cleanTicker, controller.signal);
+      if (controller.signal.aborted) return;
+      if (
+        quote.symbol.exchange !== exchange ||
+        quote.symbol.ticker !== cleanTicker ||
+        quote.currency !== currency ||
+        decimalSign(quote.last_price) <= 0
+      ) {
+        setError(ko ? "현재가를 불러오지 못했어요. 직접 가격을 입력해 주세요." : "Could not load live quote. Enter a price manually.");
+        return;
+      }
+      if (orderKind === "limit") setLimitPrice(quote.last_price);
+      else setReferencePrice(quote.last_price);
+      setQuoteAsOf(quote.as_of_utc);
+    } catch {
+      if (!controller.signal.aborted) {
+        setError(ko ? "현재가를 불러오지 못했어요. 직접 가격을 입력해 주세요." : "Could not load live quote. Enter a price manually.");
+      }
+    } finally {
+      if (!controller.signal.aborted) setQuoting(false);
+    }
+  }
 
   async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (disabled || (orderKind === "market" && exchange !== "KRX")) return;
     setError(null);
     setSuccessMsg(null);
 
@@ -65,7 +131,7 @@ export function OrderIntentForm({ onSubmitIntent }: OrderIntentFormProps) {
 
     const parsed = OrderIntentRequestSchema.safeParse(candidate);
     if (!parsed.success) {
-      setError(parsed.error.issues[0]?.message ?? t.invalidFields);
+      setError(t.invalidFields);
       return;
     }
 
@@ -92,119 +158,102 @@ export function OrderIntentForm({ onSubmitIntent }: OrderIntentFormProps) {
   }
 
   return (
-    <Card aria-label={t.regionLabel}>
-      <CardHeader>
-        <CardTitle>{t.title}</CardTitle>
-        <CardDescription>{t.description}</CardDescription>
-      </CardHeader>
+    <section className="px-5 pb-5" aria-label={t.regionLabel}>
+      <Text color="secondary" size="sm">{blocked ? messages.workspace.blocked : t.description}</Text>
 
-      <form
-        onSubmit={handleSubmit}
-        className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4"
-      >
-        <div className="space-y-1">
-          <Label htmlFor="order-exchange">{t.exchange}</Label>
-          <Select
-            id="order-exchange"
-            value={exchange}
-            onChange={(e) => setExchange(e.target.value as Exchange)}
-          >
-            <option value="KRX">{t.exchangeKrx}</option>
-            <option value="NASDAQ">{t.exchangeNasdaq}</option>
-            <option value="NYSE">{t.exchangeNyse}</option>
-            <option value="AMEX">{t.exchangeAmex}</option>
-          </Select>
-        </div>
+      <form onSubmit={handleSubmit} className="mt-4">
+        <VStack gap={4}>
+          <StockPicker manual value={custom ? "other" : ticker} onChange={(next) => {
+            const stock = STOCKS.find((item) => item.ticker === next);
+            setCustom(!stock);
+            selectSymbol(stock?.exchange ?? exchange, stock?.ticker ?? "");
+          }} />
+          {custom && <Grid columns={{ minWidth: 180, max: 2 }} gap={3}>
+            <VStack gap={1}>
+              <Label htmlFor="order-exchange">{t.exchange}</Label>
+              <Select
+                id="order-exchange"
+                value={exchange}
+                onChange={(event) => selectSymbol(event.target.value as Exchange, "")}
+              >
+                <option value="KRX">{t.exchangeKrx}</option>
+                <option value="NASDAQ">{t.exchangeNasdaq}</option>
+                <option value="NYSE">{t.exchangeNyse}</option>
+                <option value="AMEX">{t.exchangeAmex}</option>
+              </Select>
+            </VStack>
 
-        <div className="space-y-1">
-          <Label htmlFor="order-ticker">{t.ticker}</Label>
-          <Input
-            id="order-ticker"
-            type="text"
-            value={ticker}
-            onChange={(e) => setTicker(e.target.value)}
-            placeholder={t.tickerPlaceholder}
-          />
-        </div>
+            <TextInput id="order-ticker" label={t.ticker} value={ticker} onChange={(value) => selectSymbol(exchange, value)} placeholder={t.tickerPlaceholder} />
+          </Grid>}
+          <HStack wrap="wrap" align="center" gap={4}>
+            <SegmentedControl label={t.side} value={side} onChange={(value) => setSide(value === "sell" ? "sell" : "buy")}>
+              <SegmentedControlItem value="buy" label={ko ? "사기" : "Buy"} />
+              <SegmentedControlItem value="sell" label={ko ? "팔기" : "Sell"} />
+            </SegmentedControl>
+            <HStack gap={2} wrap="wrap" align="center">
+              <Button type="button" isIconOnly icon={<Minus size={16} />} label={ko ? "한 주 빼기" : "Remove one share"}
+                isDisabled={whole === null || whole <= 1n} onClick={() => { if (whole && whole > 1n) setQuantity(String(whole - 1n)); }} />
+              {(["1", "5", "10"]).map((amount) => <Button type="button" key={amount} variant={quantity === amount ? "primary" : "secondary"}
+                label={ko ? `${amount}주` : amount === "1" ? "1 share" : `${amount} shares`} onClick={() => setQuantity(amount)} />)}
+              <Button type="button" isIconOnly icon={<Plus size={16} />} label={ko ? "한 주 더하기" : "Add one share"}
+                isDisabled={whole === null} onClick={() => { if (whole !== null) setQuantity(String(whole + 1n)); }} />
+            </HStack>
+          </HStack>
+          <Grid columns={{ minWidth: 190, max: 4 }} gap={3}>
+            <VStack gap={1}>
+              <Label htmlFor="order-kind">{t.orderType}</Label>
+              <Select
+                id="order-kind"
+                value={orderKind}
+                onChange={(e) => setOrderKind(e.target.value as "limit" | "market")}
+              >
+                <option value="limit">{t.orderTypeLimit}</option>
+                {exchange === "KRX" && <option value="market">{t.orderTypeMarket}</option>}
+              </Select>
+            </VStack>
 
-        <div className="space-y-1">
-          <Label htmlFor="order-side">{t.side}</Label>
-          <Select
-            id="order-side"
-            value={side}
-            onChange={(e) => setSide(e.target.value as OrderSide)}
-          >
-            <option value="buy">{t.sideBuy}</option>
-            <option value="sell">{t.sideSell}</option>
-          </Select>
-        </div>
-
-        <div className="space-y-1">
-          <Label htmlFor="order-kind">{t.orderType}</Label>
-          <Select
-            id="order-kind"
-            value={orderKind}
-            onChange={(e) => setOrderKind(e.target.value as "limit" | "market")}
-          >
-            <option value="limit">{t.orderTypeLimit}</option>
-            <option value="market">{t.orderTypeMarket}</option>
-          </Select>
-        </div>
-
-        <div className="space-y-1">
-          <Label htmlFor="order-qty">{t.quantity}</Label>
-          <Input
-            id="order-qty"
-            type="text"
-            value={quantity}
-            onChange={(e) => setQuantity(e.target.value)}
-            className="sl-tabular font-mono"
-          />
-        </div>
-
-        {orderKind === "limit" ? (
-          <div className="space-y-1">
-            <Label htmlFor="order-limit-price">{t.limitPrice}</Label>
-            <Input
-              id="order-limit-price"
-              type="text"
-              value={limitPrice}
-              onChange={(e) => setLimitPrice(e.target.value)}
-              className="sl-tabular font-mono"
-            />
-          </div>
-        ) : (
-          <div className="space-y-1">
-            <Label htmlFor="order-ref-price">{t.referencePrice}</Label>
-            <Input
-              id="order-ref-price"
-              type="text"
-              value={referencePrice}
-              onChange={(e) => setReferencePrice(e.target.value)}
-              className="sl-tabular font-mono"
-            />
-          </div>
-        )}
-
-        <div className="space-y-1 sm:col-span-2">
-          <Label htmlFor="order-rationale">{t.rationale}</Label>
-          <Input
-            id="order-rationale"
-            type="text"
-            value={rationale}
-            onChange={(e) => setRationale(e.target.value)}
-          />
-        </div>
-
-        <div className="flex items-end sm:col-span-2 lg:col-span-4">
-          <Button
-            type="submit"
-            disabled={submitting}
-            data-testid="submit-order-intent"
-          >
-            {submitting ? t.submitting : t.submit}
-          </Button>
-        </div>
+            <TextInput id="order-qty" inputMode="decimal" label={t.quantity} value={quantity} onChange={setQuantity} />
+            <VStack gap={2}>
+              {orderKind === "limit" ? (
+                <TextInput id="order-limit-price" inputMode="decimal" label={t.limitPrice} value={limitPrice} onChange={(val) => { setQuoteAsOf(null); setLimitPrice(val); }} />
+              ) : (
+                <TextInput id="order-ref-price" inputMode="decimal" label={t.referencePrice} value={referencePrice} onChange={(val) => { setQuoteAsOf(null); setReferencePrice(val); }} />
+              )}
+              {client && (
+                <HStack align="center" gap={2} wrap="wrap">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    data-testid="load-quote-btn"
+                    isDisabled={quoting || submitting || !ticker.trim()}
+                    icon={<RefreshCw size={14} className={quoting ? "animate-spin" : ""} />}
+                    label={quoting ? (ko ? "조회 중…" : "Loading…") : (ko ? "현재가 불러오기" : "Load live price")}
+                    onClick={() => void handleLoadQuote()}
+                  />
+                  {quoteAsOf && <Text size="sm" color="secondary">{ko ? "현재가 반영됨" : "Live price applied"}</Text>}
+                </HStack>
+              )}
+            </VStack>
+            <TextInput id="order-rationale" label={t.rationale} value={rationale} onChange={setRationale} placeholder={t.defaultRationale} />
+          </Grid>
+          <HStack wrap="wrap" align="center" gap={3} justify="between">
+            <Text weight="semibold" data-testid="order-preview" aria-live="polite" className="sl-tabular">
+              {ko ? `${name} ${quantity || "—"}주 · ${messages.tradingMode[mode ?? "connecting"]} ${messages.orderSide[side]}`
+                : `${name} · ${quantity || "—"} shares · ${messages.tradingMode[mode ?? "connecting"]} ${messages.orderSide[side]}`} · {total
+                  ? (ko ? `예상 ${total.replace(" KRW", "원")} (비용 제외)` : `Est. ${total} before costs`) : currency}
+            </Text>
+            <fieldset disabled={disabled}>
+              <Button
+                type="submit"
+                isDisabled={disabled}
+                label={submitting ? t.submitting : t.submit}
+                variant="primary"
+                data-testid="submit-order-intent"
+              />
+            </fieldset>
+          </HStack>
+        </VStack>
       </form>
 
       {error ? (
@@ -218,6 +267,6 @@ export function OrderIntentForm({ onSubmitIntent }: OrderIntentFormProps) {
           {successMsg}
         </Alert>
       ) : null}
-    </Card>
+    </section>
   );
 }

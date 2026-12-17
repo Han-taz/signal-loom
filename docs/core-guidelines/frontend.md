@@ -80,7 +80,7 @@ Show explicit `pending` / `submitting` states while awaiting backend confirmatio
 Review: flag optimistic client-state mutations on order submission, order cancellation, trading-mode switching, or Kill Switch toggling.
 
 <a id="f3"></a>
-## F.3: Build feature UI from Design System tokens and shadcn/Radix primitives, never raw palette utilities or hex literals
+## F.3: Build feature UI from Design System tokens and Astryx/Radix primitives, never raw palette utilities or hex literals
 
 ### Reason
 

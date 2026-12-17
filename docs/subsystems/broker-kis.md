@@ -6,7 +6,7 @@ Reference contract for `backend/app/brokers/kis/`, implementing `BrokerAdapter` 
 
 | Mode | Base URL | Credentials env prefix | Default Rate Limit |
 |---|---|---|---|
-| `TradingMode.PAPER` | `https://openapivts.koreainvestment.com:29443` | `KIS_PAPER_*` | 1.0 TPS (rolling paper window safety margin) |
+| `TradingMode.PAPER` | `https://openapivts.koreainvestment.com:29443` | `KIS_PAPER_*` | 0.8 TPS (rolling paper window safety margin) |
 | `TradingMode.LIVE` | `https://openapi.koreainvestment.com:9443` | `KIS_LIVE_*` | 18.0 TPS (KIS hard cap: 20 TPS) |
 
 `TradingMode.LIVE` requires both `TRADING_MODE=live` and `LIVE_TRADING_ENABLED=true`.
@@ -35,8 +35,9 @@ Paper and Live use distinct `tr_id` values (for example, US buy/sell orders use 
 
 ## Error handling contract
 
-KIS frequently returns structured `rt_cd`/`msg_cd`/`msg1` JSON error payloads inside **HTTP 500** responses (including `EGW00201` and `EGW00123`). `KISAdapter` parses `KisEnvelope` before classifying HTTP 5xx as a generic transport outage:
+KIS frequently returns structured `rt_cd`/`msg_cd`/`msg1` JSON error payloads inside **HTTP 500** responses (including `EGW00201`, `EGW00215`, and `EGW00123`). `KISAdapter` parses `KisEnvelope` before classifying HTTP 5xx as a generic transport outage:
 
 - `EGW00123` (expired token): force-refresh token once under lock, then retry idempotent read calls.
-- `EGW00201` (rate limit exceeded): bounded exponential backoff retry for read calls; never blindly retry order submission without first querying open orders ([broker defensive patterns](../defensive-patterns/broker-and-execution.md)).
+- `EGW00201` / `EGW00215` (rate limit / per-second transaction cap exceeded) and transient `httpx.HTTPError` keep-alive drops: bounded exponential backoff retry for idempotent read calls only; never blindly retry order submission or cancellation without first querying open orders ([broker defensive patterns](../defensive-patterns/broker-and-execution.md)).
+- `get_account_snapshot()` coalesces concurrent reads behind a short-TTL lock (default 5s) to prevent Paper TPS bursts across dashboard polls, workflow sizing, and risk checks, and invalidates immediately before and after every `submit_order()` or `cancel_order()`.
 - Any non-zero KIS `rt_cd` translates into a typed domain exception (`BrokerRejectedError`, `BrokerAuthError`, `BrokerRateLimitError`, `BrokerUnavailableError`).

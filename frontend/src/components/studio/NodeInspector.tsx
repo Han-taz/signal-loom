@@ -1,0 +1,155 @@
+"use client";
+
+import { Button } from "@astryxdesign/core/Button";
+import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
+import { TextInput } from "@astryxdesign/core/TextInput";
+import { Plus, Trash2, X } from "lucide-react";
+import { useState } from "react";
+
+import { Input, Select } from "@/components/ui";
+import { useI18n } from "@/design-system/i18n";
+import { ExchangeSchema } from "@/lib/schemas";
+import type { StrategyFlowNode } from "@/lib/workflow-graph";
+
+interface NodeInspectorProps {
+  node: StrategyFlowNode | null;
+  inputs?: string[];
+  onUpdateConfig: (nodeId: string, nextConfig: Record<string, unknown>) => void;
+  onDeleteNode: (nodeId: string) => void;
+}
+
+type Options = Record<string, string>;
+
+function fieldsOf(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value && !Array.isArray(value) ? Object.fromEntries(Object.entries(value)) : {};
+}
+
+export function NodeInspector({ node, inputs = [], onUpdateConfig, onDeleteNode }: NodeInspectorProps) {
+  const { messages: { studio, workspace, orderForm, orderKind } } = useI18n();
+  const [duplicate, setDuplicate] = useState(false);
+  if (!node) return <p className="text-sm text-muted-foreground">{studio.inspectorEmpty}</p>;
+  const { id, data: { config, nodeType, category } } = node;
+
+  function update(changes: Record<string, unknown>) {
+    const next = { ...config, ...changes };
+    for (const key of Object.keys(changes)) if (changes[key] === undefined) delete next[key];
+    onUpdateConfig(id, next);
+  }
+
+  function field(key: string, label: string, fallback = "", integer = false) {
+    if (!integer) {
+      return <TextInput label={label} value={String(config[key] ?? fallback)}
+        onChange={(value) => update({ [key]: value })} />;
+    }
+    return (
+      <label className="grid min-w-0 gap-1.5">{label}
+        <Input type="number" value={String(config[key] ?? fallback)}
+          onChange={({ target }) => update({ [key]: target.value ? target.valueAsNumber : "" })} />
+      </label>
+    );
+  }
+
+  function choice(key: string, label: string, options: Options, fallback = "",
+    change = (value: string) => update({ [key]: value || undefined })) {
+    const value = String(config[key] ?? fallback);
+    return (
+      <label className="grid min-w-0 gap-1.5">{label}
+        <Select value={value} onChange={(event) => change(event.target.value)}>
+          {!Object.hasOwn(options, value) && <option value={value}>{value || "—"}</option>}
+          {Object.entries(options).map(([code, title]) => <option key={code} value={code}>{title}</option>)}
+        </Select>
+      </label>
+    );
+  }
+
+  const upstream = Object.fromEntries(inputs.map((input) => [input, input]));
+  const source = (key: string) => choice(key, workspace.source, { "": workspace.infer, ...upstream });
+  const directions = { bullish: workspace.bull, bearish: workspace.bear, neutral: workspace.neutral };
+  const kind = choice("order_kind", orderForm.orderType, orderKind, "market");
+  const symbol = fieldsOf(config.symbol);
+  const weights = Object.entries(fieldsOf(config.target_weights));
+  const fixed = config.sizing_mode === "fixed_qty";
+
+  function setWeights(rows: [string, unknown][]) {
+    const repeated = new Set(rows.map(([key]) => key)).size !== rows.length;
+    setDuplicate(repeated);
+    if (!repeated) update({ target_weights: Object.fromEntries(rows) });
+  }
+
+  return (
+    <div className="min-w-0 space-y-4">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold">{studio.categories[category]} · {id}</h3>
+        <Button size="sm" variant="ghost" label={studio.deleteNode} icon={<Trash2 size={15} />}
+          onClick={() => onDeleteNode(id)} />
+      </div>
+      <div className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
+        {nodeType === "ohlcv_data" && <>
+          <label className="grid gap-1.5">{orderForm.exchange}
+            <Select value={String(symbol.exchange ?? "")} onChange={({ target }) => update({ symbol: { ...symbol, exchange: target.value } })}>
+              {!symbol.exchange && <option value="">—</option>}
+              {ExchangeSchema.options.map((market) => <option key={market}>{market}</option>)}
+            </Select>
+          </label>
+          <TextInput label={orderForm.ticker} value={String(symbol.ticker ?? "")}
+            onChange={(value) => update({ symbol: { ...symbol, ticker: value.toUpperCase() } })} />
+          {field("lookback", workspace.lookback, "60", true)}
+        </>}
+        {nodeType === "indicator" && <>
+          {source("source_node_id")}
+          {choice("indicator", workspace.indicator, { sma: `${workspace.sma} (SMA)`, ema: `${workspace.ema} (EMA)`, rsi: "RSI", momentum_pct: workspace.momentum })}
+          {field("period", workspace.period, "", true)}
+        </>}
+        {nodeType === "condition_filter" && <>
+          {choice("left_node_id", workspace.left, upstream)}
+          {field("left_field", workspace.leftField, "value")}
+          {choice("operator", workspace.comparison, { gt: ">", gte: "≥", lt: "<", lte: "≤", crosses_above: workspace.above, crosses_below: workspace.below })}
+          {choice("right_node_id", workspace.right, { "": workspace.threshold, ...upstream }, "", (value) =>
+            update({ right_node_id: value || undefined, threshold: value ? undefined : "0" }))}
+          {config.right_node_id ? field("right_field", workspace.rightField, "value") : field("threshold", workspace.threshold)}
+          {field("rationale", studio.reason)}
+          {choice("emit_direction", workspace.then, directions, "bullish")}
+          {choice("else_direction", workspace.otherwise, directions, "neutral")}
+        </>}
+        {nodeType === "position_sizer" && <>
+          {source("signal_node_id")}
+          {choice("sizing_mode", workspace.size, { fixed_qty: workspace.fixed, percent_of_equity: workspace.fraction }, "percent_of_equity", (value) =>
+            update({ sizing_mode: value, fixed_quantity: value === "fixed_qty" ? "1" : undefined,
+              equity_fraction: value === "fixed_qty" ? undefined : "0.50" }))}
+          {fixed ? field("fixed_quantity", workspace.fixed) : field("equity_fraction", workspace.fraction)}
+          <CheckboxInput label={workspace.exit} value={config.exit_on_bearish !== false}
+            onChange={(checked) => update({ exit_on_bearish: checked })} />
+        </>}
+        {nodeType === "order_intent" && <>
+          {source("source_node_id")}{kind}
+          {config.order_kind === "limit" && field("limit_offset_bps", workspace.offset, "0")}
+        </>}
+        {nodeType === "rebalance_allocator" && <>
+          {weights.map(([name, weight], index) => (
+            <div key={index} className="col-span-full flex items-end gap-2">
+              <label className="grid min-w-0 flex-1 gap-1.5">{workspace.symbol}
+                <Input value={name} onChange={({ target }) => setWeights(weights.map((row, position) =>
+                  position === index ? [target.value.toUpperCase(), weight] : row))} />
+              </label>
+              <label className="grid min-w-0 flex-1 gap-1.5">{workspace.weight}
+                <Input value={String(weight)} onChange={({ target }) => setWeights(weights.map((row, position) =>
+                  position === index ? [name, target.value] : row))} />
+              </label>
+              <Button isIconOnly variant="ghost" label={`${workspace.remove} ${name}`} icon={<X size={16} />}
+                onClick={() => setWeights(weights.filter((_, position) => index !== position))} />
+            </div>
+          ))}
+          {duplicate && <p role="alert" className="col-span-full text-danger-text">{workspace.duplicate}</p>}
+          <div className="col-span-full">
+            <Button size="sm" icon={<Plus size={14} />} label={workspace.addWeight} onClick={() => setWeights([...weights, ["", "0"]])} />
+          </div>
+          {field("drift_threshold", workspace.drift, "0.02")}{kind}
+        </>}
+      </div>
+      <details className="text-xs text-muted-foreground">
+        <summary>{workspace.json}</summary>
+        <pre className="mt-2 overflow-auto rounded-md bg-canvas p-3">{JSON.stringify(config, null, 2)}</pre>
+      </details>
+    </div>
+  );
+}

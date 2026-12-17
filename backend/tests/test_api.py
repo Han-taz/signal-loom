@@ -281,7 +281,56 @@ async def test_api_workflow_crud_validation_and_backtest_run(tmp_path: Path) -> 
                 assert bt_json["metrics"]["total_fills"] == 2
                 assert bt_json["metrics"]["winning_trades"] == 1
 
-                # 5. Delete workflow
+                # 5. Schedule CRUD + run-now + workflow runs audit
+                missing_wf_sched = await client.post(
+                    "/api/v1/schedules",
+                    json={
+                        "schedule_id": "sched-missing",
+                        "workflow_id": "does-not-exist",
+                        "name": "Missing",
+                    },
+                )
+                assert missing_wf_sched.status_code == 404
+
+                sched_resp = await client.post(
+                    "/api/v1/schedules",
+                    json={
+                        "schedule_id": "sched-api-1",
+                        "workflow_id": "wf-api-test",
+                        "name": "API Dry Run Schedule",
+                        "enabled": False,
+                        "interval_seconds": 300,
+                        "market_hours_only": True,
+                        "execution_policy": "DRY_RUN",
+                    },
+                )
+                assert sched_resp.status_code == 201
+                assert sched_resp.json()["execution_policy"] == "DRY_RUN"
+
+                toggle_resp = await client.post(
+                    "/api/v1/schedules/sched-api-1/toggle",
+                    json={"enabled": True},
+                )
+                assert toggle_resp.status_code == 200
+                assert toggle_resp.json()["enabled"] is True
+
+                run_now_resp = await client.post(
+                    "/api/v1/schedules/sched-api-1/run-now",
+                    json={"force_market_hours": True},
+                )
+                assert run_now_resp.status_code == 200
+                assert run_now_resp.json()["status"] == "dry_run"
+                assert run_now_resp.json()["intents_emitted"] == 1
+                assert run_now_resp.json()["orders_submitted"] == 0
+
+                runs_resp = await client.get("/api/v1/workflows/runs?workflow_id=wf-api-test")
+                assert runs_resp.status_code == 200
+                assert len(runs_resp.json()) >= 2
+
+                del_sched = await client.delete("/api/v1/schedules/sched-api-1")
+                assert del_sched.status_code == 204
+
+                # 6. Delete workflow
                 del_resp = await client.delete("/api/v1/workflows/wf-api-test")
                 assert del_resp.status_code == 204
                 missing = await client.get("/api/v1/workflows/wf-api-test")

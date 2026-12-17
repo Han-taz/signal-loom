@@ -90,4 +90,28 @@ describe("Same-origin API proxy (/api/v1/[...path])", () => {
       detail: null,
     });
   });
+
+  it("forwards DELETE requests and preserves HTTP 204 No Content without body", async () => {
+    let seenMethod = "";
+    let seenUrl = "";
+    const fakeFetch: typeof fetch = async (input, init) => {
+      seenUrl = String(input);
+      seenMethod = init?.method ?? "";
+      return new Response(null, { status: 204 });
+    };
+
+    const req = new Request(
+      "https://macmini.example:8444/api/v1/workflows/wf-1",
+      { method: "DELETE" },
+    );
+    const res = await forwardApiRequest(req, ["workflows", "wf-1"], {
+      backendBaseUrl: "http://backend:8000",
+      fetchImpl: fakeFetch,
+    });
+
+    expect(seenMethod).toBe("DELETE");
+    expect(seenUrl).toBe("http://backend:8000/api/v1/workflows/wf-1");
+    expect(res.status).toBe(204);
+    expect(await res.text()).toBe("");
+  });
 });

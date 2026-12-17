@@ -1,5 +1,6 @@
 "use client";
 
+import { Button as Action } from "@astryxdesign/core/Button";
 import { ShieldAlert, ShieldCheck } from "lucide-react";
 import { useState } from "react";
 
@@ -12,8 +13,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
   Button,
-  Card,
-  CardTitle,
   Input,
   Label,
 } from "@/components/ui";
@@ -21,6 +20,7 @@ import { useI18n } from "@/design-system/i18n";
 import type { KillSwitchState } from "@/lib/schemas";
 
 interface KillSwitchControlProps {
+  unverified: boolean;
   state: KillSwitchState | null;
   onToggle: (nextActive: boolean, reason: string) => Promise<void>;
 }
@@ -30,7 +30,7 @@ interface KillSwitchControlProps {
  * F.2: Never optimistically flips `active`; requires Radix AlertDialog confirmation
  * and waits for backend confirmation before updating displayed state.
  */
-export function KillSwitchControl({ state, onToggle }: KillSwitchControlProps) {
+export function KillSwitchControl({ state, unverified, onToggle }: KillSwitchControlProps) {
   const { messages } = useI18n();
   const t = messages.killSwitch;
 
@@ -40,7 +40,9 @@ export function KillSwitchControl({ state, onToggle }: KillSwitchControlProps) {
   const [error, setError] = useState<string | null>(null);
 
   const isActive = state?.active ?? true;
-  const targetActive = !isActive;
+  const [targetActive, setTargetActive] = useState(true);
+  const summary = !state ? t.statusUnknown : isActive ? t.statusActive : t.statusDisarmed;
+  const short = unverified ? messages.workspace.unknown : isActive ? messages.workspace.halted : messages.workspace.normal;
 
   async function handleConfirm() {
     setPending(true);
@@ -60,49 +62,21 @@ export function KillSwitchControl({ state, onToggle }: KillSwitchControlProps) {
   }
 
   return (
-    <Card aria-label={t.regionLabel} tone={isActive ? "danger" : "success"}>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="space-y-1">
-          <CardTitle>{t.title}</CardTitle>
-          <p
-            data-testid="kill-switch-status"
-            className={`flex items-center gap-2 text-base font-bold ${
-              isActive ? "text-danger-text" : "text-success-text"
-            }`}
-          >
-            {isActive ? (
-              <ShieldAlert className="h-4 w-4 shrink-0" />
-            ) : (
-              <ShieldCheck className="h-4 w-4 shrink-0" />
-            )}
-            <span>
-              {state === null
-                ? t.statusUnknown
-                : isActive
-                  ? t.statusActive
-                  : t.statusDisarmed}
-            </span>
-          </p>
-          {state?.reason ? (
-            <p className="text-xs text-muted-foreground">
-              {t.reasonPrefix}: {state.reason}
-            </p>
-          ) : null}
-        </div>
-
-        <Button
-          type="button"
-          variant={isActive ? "secondary" : "danger"}
-          disabled={state === null || pending}
-          data-testid="kill-switch-trigger"
-          onClick={() => {
-            setError(null);
-            setOpen(true);
-          }}
-        >
-          {isActive ? t.resumeAction : t.activateAction}
-        </Button>
+    <div className="flex items-center gap-3" aria-label={t.regionLabel}>
+      <div data-testid="kill-switch-status" title={`${summary} ${state?.reason ?? ""}`}
+        className={`flex items-center gap-1.5 text-xs font-semibold ${unverified ? "text-warning-text" : isActive ? "text-danger-text" : "text-success-text"}`}>
+        {isActive || unverified ? <ShieldAlert size={17} /> : <ShieldCheck size={17} />}
+        <span>{short}</span>
+        <span className="sr-only">{summary}</span>
       </div>
+      <Action size="sm" variant={isActive ? "secondary" : "destructive"}
+        label={isActive && state ? t.resumeAction : t.activateAction}
+        isDisabled={!state || pending} data-testid="kill-switch-trigger"
+        onClick={() => {
+          setError(null);
+          setTargetActive(!isActive);
+          setOpen(true);
+        }} />
 
       <AlertDialog
         open={open}
@@ -161,7 +135,7 @@ export function KillSwitchControl({ state, onToggle }: KillSwitchControlProps) {
             <Button
               type="button"
               variant={targetActive ? "danger" : "success"}
-              disabled={pending}
+              disabled={pending || !state || state.active === targetActive}
               data-testid="kill-switch-confirm"
               onClick={() => void handleConfirm()}
             >
@@ -174,6 +148,6 @@ export function KillSwitchControl({ state, onToggle }: KillSwitchControlProps) {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </Card>
+    </div>
   );
 }
