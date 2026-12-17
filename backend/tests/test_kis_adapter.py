@@ -20,6 +20,7 @@ from app.db.store import StateStore
 from app.domain.errors import (
     BrokerRateLimitError,
     BrokerRejectedError,
+    BrokerUnavailableError,
     LiveTradingDisabledError,
 )
 from app.domain.models import (
@@ -285,6 +286,57 @@ async def test_rate_limit_retries_reads_but_never_retries_order_submit(
                     )
                 )
             # Non-idempotent order submit must NEVER blindly retry
+            assert order_route.call_count == 1
+        finally:
+            await adapter.close()
+    finally:
+        await store.close()
+
+
+@respx.mock
+async def test_transport_error_retries_reads_but_never_retries_order_submit(
+    tmp_path: Path,
+) -> None:
+    store = StateStore(tmp_path / "kis.db")
+    await store.open()
+    try:
+        respx.post(f"{KIS_PAPER_BASE_URL}/oauth2/tokenP").mock(
+            return_value=httpx.Response(200, json={"access_token": "tok", "expires_in": 86400})
+        )
+        read_route = respx.get(
+            f"{KIS_PAPER_BASE_URL}/uapi/overseas-price/v1/quotations/price"
+        ).mock(
+            side_effect=[
+                httpx.RemoteProtocolError("Server disconnected without sending a response."),
+                httpx.Response(200, json={"rt_cd": "0", "output": {"last": "326.57", "tvol": "10"}}),
+            ]
+        )
+        order_route = respx.post(
+            f"{KIS_PAPER_BASE_URL}/uapi/domestic-stock/v1/trading/order-cash"
+        ).mock(
+            side_effect=httpx.RemoteProtocolError("Server disconnected without sending a response.")
+        )
+
+        adapter = KISAdapter(
+            mode=TradingMode.PAPER,
+            credentials=PAPER_CREDS,
+            store=store,
+            rate_limit_tps=100.0,
+            backoff_base_seconds=0.001,
+        )
+        try:
+            q = await adapter.get_quote(Symbol(exchange=Exchange.NASDAQ, ticker="AAPL"))
+            assert q.last_price == Decimal("326.57")
+            assert read_route.call_count == 2
+
+            with pytest.raises(BrokerUnavailableError):
+                await adapter.submit_order(
+                    _approved_order(
+                        Symbol(exchange=Exchange.KRX, ticker="005930"),
+                        limit_price=Decimal("70000"),
+                    )
+                )
+            # Non-idempotent order submit must NEVER retry ambiguous transport drops
             assert order_route.call_count == 1
         finally:
             await adapter.close()
