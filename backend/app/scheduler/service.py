@@ -53,6 +53,7 @@ class StrategyScheduler:
         execution: ExecutionEngine,
         notifier: Notifier | None = None,
         runner: WorkflowRunner | None = None,
+        market_data: LiveBrokerMarketDataProvider | None = None,
         tick_seconds: float = 5.0,
     ) -> None:
         self._store = store
@@ -60,6 +61,7 @@ class StrategyScheduler:
         self._execution = execution
         self._notifier: Notifier = notifier or CompositeNotifier()
         self._runner = runner or WorkflowRunner(node_timeout_seconds=Decimal("20"))
+        self._market_data = market_data or LiveBrokerMarketDataProvider(broker, store)
         self._tick_seconds = max(0.05, tick_seconds)
         self._stop_event: asyncio.Event | None = None
         self._task: asyncio.Task[None] | None = None
@@ -208,14 +210,13 @@ class StrategyScheduler:
                 await self._persist_outcome(sched.schedule_id, summary)
                 return summary
 
-        # 3. Execute WorkflowGraph DAG with live quote + SQLite bar cache
-        market = LiveBrokerMarketDataProvider(self._broker, self._store)
+        # 3. Execute WorkflowGraph DAG with historical daily cache + live quote overlay
         wf_result = await self._runner.run(
             graph,
             run_id=run_id,
             mode=self._broker.mode,
             as_of_utc=now,
-            market=market,
+            market=self._market_data,
             portfolio=self._broker,
         )
 

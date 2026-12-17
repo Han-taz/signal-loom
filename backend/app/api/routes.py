@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Request, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -25,6 +26,7 @@ from app.domain.models import (
 from app.engine.execution import ExecutionEngine
 from app.notifications.base import AlertEvent, AlertSeverity, Notifier
 from app.scheduler import (
+    LiveBrokerMarketDataProvider,
     ScheduleCreateRequest,
     ScheduleRunNowRequest,
     ScheduleToggleRequest,
@@ -52,6 +54,18 @@ class AppContainer:
     execution: ExecutionEngine
     notifier: Notifier
     scheduler: StrategyScheduler
+    market_data: LiveBrokerMarketDataProvider
+
+
+class MarketBarsResponse(BaseModel):
+    """Historical daily OHLCV bars served from broker or SQLite cache."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    symbol: Symbol
+    bars: list[OHLCVBar]
+    source: Literal["broker", "cache"]
+    as_of_utc: datetime
 
 
 class KillSwitchToggleRequest(BaseModel):
@@ -135,6 +149,28 @@ async def get_quote(
 ) -> Quote:
     symbol = Symbol(exchange=exchange, ticker=ticker)
     return await container.broker.get_quote(symbol)
+
+
+@router.get("/market/bars/{exchange}/{ticker}", response_model=MarketBarsResponse)
+async def get_market_bars(
+    exchange: Exchange,
+    ticker: str,
+    limit: int = 120,
+    refresh: bool = False,
+    container: AppContainer = Depends(get_container),  # noqa: B008
+) -> MarketBarsResponse:
+    symbol = Symbol(exchange=exchange, ticker=ticker)
+    bounded = max(1, min(limit, 365))
+    now = datetime.now(UTC)
+    bars, source = await container.market_data.get_daily_bars(
+        symbol, as_of_utc=now, limit=bounded, refresh=refresh
+    )
+    return MarketBarsResponse(
+        symbol=symbol,
+        bars=list(bars),
+        source=source,
+        as_of_utc=now,
+    )
 
 
 @router.get("/orders", response_model=list[OrderRecord])

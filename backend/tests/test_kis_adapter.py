@@ -549,3 +549,149 @@ async def test_account_snapshot_caches_within_ttl_and_invalidates_after_order(
             await adapter.close()
     finally:
         await store.close()
+
+
+@respx.mock
+async def test_get_daily_bars_kr_paginates_normalizes_and_orders_ascending(
+    tmp_path: Path,
+) -> None:
+    store = StateStore(tmp_path / "kis-daily-kr.db")
+    await store.open()
+    try:
+        respx.post(f"{KIS_PAPER_BASE_URL}/oauth2/tokenP").mock(
+            return_value=httpx.Response(200, json={"access_token": "tok", "expires_in": 86400})
+        )
+        route = respx.get(
+            f"{KIS_PAPER_BASE_URL}/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice"
+        ).mock(
+            side_effect=[
+                httpx.Response(
+                    200,
+                    json={
+                        "rt_cd": "0",
+                        "output2": [
+                            {
+                                "stck_bsop_date": "20261216",
+                                "stck_oprc": "176000",
+                                "stck_hgpr": "178000",
+                                "stck_lwpr": "175000",
+                                "stck_clpr": "177500",
+                                "acml_vol": "12000000",
+                            },
+                            {
+                                "stck_bsop_date": "20261215",
+                                "stck_oprc": "174000",
+                                "stck_hgpr": "176500",
+                                "stck_lwpr": "173500",
+                                "stck_clpr": "176000",
+                                "acml_vol": "10000000",
+                            },
+                            {},  # KIS placeholder empty dict must be ignored
+                        ],
+                    },
+                ),
+                httpx.Response(
+                    200,
+                    json={
+                        "rt_cd": "0",
+                        "output2": [
+                            {
+                                "stck_bsop_date": "20261214",
+                                "stck_oprc": "172000",
+                                "stck_hgpr": "174500",
+                                "stck_lwpr": "171000",
+                                "stck_clpr": "174000",
+                                "acml_vol": "9000000",
+                            }
+                        ],
+                    },
+                ),
+            ]
+        )
+
+        adapter = KISAdapter(
+            mode=TradingMode.PAPER,
+            credentials=PAPER_CREDS,
+            store=store,
+            rate_limit_tps=100.0,
+        )
+        try:
+            bars = await adapter.get_daily_bars(
+                Symbol(exchange=Exchange.KRX, ticker="005930"),
+                limit=3,
+                end_date_utc=datetime(2026, 12, 16, 12, 0, tzinfo=UTC),
+            )
+            assert route.call_count == 2
+            assert route.calls[0].request.headers["tr_id"] == "FHKST03010100"
+            assert [b.close for b in bars] == [
+                Decimal("174000"),
+                Decimal("176000"),
+                Decimal("177500"),
+            ]
+            # 15:30 KST == 06:30 UTC
+            assert bars[-1].timestamp_utc == datetime(2026, 12, 16, 6, 30, tzinfo=UTC)
+            assert bars[0].volume == 9000000
+        finally:
+            await adapter.close()
+    finally:
+        await store.close()
+
+
+@respx.mock
+async def test_get_daily_bars_us_dst_aware_utc_close(tmp_path: Path) -> None:
+    store = StateStore(tmp_path / "kis-daily-us.db")
+    await store.open()
+    try:
+        respx.post(f"{KIS_PAPER_BASE_URL}/oauth2/tokenP").mock(
+            return_value=httpx.Response(200, json={"access_token": "tok", "expires_in": 86400})
+        )
+        route = respx.get(
+            f"{KIS_PAPER_BASE_URL}/uapi/overseas-price/v1/quotations/dailyprice"
+        ).mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "rt_cd": "0",
+                    "output2": [
+                        {
+                            "xymd": "20261215",  # Winter EST -> 16:00 ET == 21:00 UTC
+                            "open": "325.00",
+                            "high": "328.50",
+                            "low": "324.10",
+                            "clos": "326.57",
+                            "tvol": "41000000",
+                        },
+                        {
+                            "xymd": "20260715",  # Summer EDT -> 16:00 ET == 20:00 UTC
+                            "open": "290.00",
+                            "high": "295.00",
+                            "low": "289.00",
+                            "clos": "294.25",
+                            "tvol": "35000000",
+                        },
+                    ],
+                },
+            )
+        )
+
+        adapter = KISAdapter(
+            mode=TradingMode.PAPER,
+            credentials=PAPER_CREDS,
+            store=store,
+            rate_limit_tps=100.0,
+        )
+        try:
+            bars = await adapter.get_daily_bars(
+                Symbol(exchange=Exchange.NASDAQ, ticker="AAPL"),
+                limit=2,
+                end_date_utc=datetime(2026, 12, 16, 0, 0, tzinfo=UTC),
+            )
+            assert route.call_count == 1
+            assert route.calls[0].request.headers["tr_id"] == "HHDFS76240000"
+            assert bars[0].timestamp_utc == datetime(2026, 7, 15, 20, 0, tzinfo=UTC)
+            assert bars[1].timestamp_utc == datetime(2026, 12, 15, 21, 0, tzinfo=UTC)
+            assert bars[1].close == Decimal("326.57")
+        finally:
+            await adapter.close()
+    finally:
+        await store.close()

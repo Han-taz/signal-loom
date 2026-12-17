@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass
-from datetime import UTC, datetime
-from decimal import Decimal
+from datetime import UTC, date, datetime, timedelta
+from datetime import time as dt_time
+from decimal import Decimal, InvalidOperation
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -16,10 +18,12 @@ from app.brokers.kis.auth import KISTokenManager
 from app.brokers.kis.rate_limit import AsyncTokenBucket
 from app.brokers.kis.schemas import (
     KisDomesticBalanceResponse,
+    KisDomesticDailyChartResponse,
     KisDomesticQuoteResponse,
     KisEnvelope,
     KisOrderResponse,
     KisOverseasBalanceResponse,
+    KisOverseasDailyChartResponse,
     KisOverseasQuoteResponse,
 )
 from app.brokers.kis.symbols import (
@@ -52,6 +56,7 @@ from app.domain.models import (
     Symbol,
     TradingMode,
 )
+from app.workflow.models import OHLCVBar
 
 KIS_PAPER_BASE_URL = "https://openapivts.koreainvestment.com:29443"
 KIS_LIVE_BASE_URL = "https://openapi.koreainvestment.com:9443"
@@ -59,6 +64,82 @@ KIS_LIVE_BASE_URL = "https://openapi.koreainvestment.com:9443"
 KIS_ERR_TOKEN_EXPIRED = "EGW00123"
 KIS_ERR_RATE_LIMIT = "EGW00201"
 KIS_ERR_RATE_LIMIT_CODES = frozenset({"EGW00201", "EGW00215"})
+
+_KR_TZ = ZoneInfo("Asia/Seoul")
+_US_TZ = ZoneInfo("America/New_York")
+_KR_CLOSE_TIME = dt_time(15, 30)
+_US_CLOSE_TIME = dt_time(16, 0)
+_MAX_DAILY_BAR_PAGES = 5
+
+
+def _parse_yyyymmdd(raw: str) -> date | None:
+    cleaned = raw.strip()
+    if len(cleaned) != 8 or not cleaned.isdigit():
+        return None
+    try:
+        return date(int(cleaned[0:4]), int(cleaned[4:6]), int(cleaned[6:8]))
+    except ValueError:
+        return None
+
+
+def _parse_positive_decimal(raw: str) -> Decimal | None:
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    try:
+        value = Decimal(cleaned)
+    except InvalidOperation:
+        return None
+    return value if value > 0 else None
+
+
+def _parse_nonneg_int(raw: str) -> int:
+    cleaned = raw.strip()
+    if not cleaned:
+        return 0
+    try:
+        return max(0, int(Decimal(cleaned)))
+    except (InvalidOperation, ValueError):
+        return 0
+
+
+def _exchange_close_utc(exchange: Exchange, trading_day: date) -> datetime:
+    if exchange.is_domestic_kr:
+        return datetime.combine(trading_day, _KR_CLOSE_TIME, tzinfo=_KR_TZ).astimezone(UTC)
+    return datetime.combine(trading_day, _US_CLOSE_TIME, tzinfo=_US_TZ).astimezone(UTC)
+
+
+def _build_bar(
+    symbol: Symbol,
+    trading_day: date,
+    open_raw: str,
+    high_raw: str,
+    low_raw: str,
+    close_raw: str,
+    vol_raw: str,
+    *,
+    max_timestamp_utc: datetime | None = None,
+) -> OHLCVBar | None:
+    close_p = _parse_positive_decimal(close_raw)
+    if close_p is None:
+        return None
+    open_p = _parse_positive_decimal(open_raw) or close_p
+    high_p = _parse_positive_decimal(high_raw) or max(open_p, close_p)
+    low_p = _parse_positive_decimal(low_raw) or min(open_p, close_p)
+    high_p = max(high_p, open_p, close_p)
+    low_p = min(low_p, open_p, close_p)
+    bar_ts = _exchange_close_utc(symbol.exchange, trading_day)
+    if max_timestamp_utc is not None and bar_ts > max_timestamp_utc:
+        bar_ts = max_timestamp_utc
+    return OHLCVBar(
+        symbol=symbol,
+        timestamp_utc=bar_ts,
+        open=open_p,
+        high=high_p,
+        low=low_p,
+        close=close_p,
+        volume=_parse_nonneg_int(vol_raw),
+    )
 
 
 @dataclass(frozen=True)
@@ -174,6 +255,105 @@ class KISAdapter:
             volume=parsed_us.output.tvol,
             as_of_utc=now,
         )
+
+    async def get_daily_bars(
+        self,
+        symbol: Symbol,
+        *,
+        limit: int = 120,
+        end_date_utc: datetime | None = None,
+    ) -> tuple[OHLCVBar, ...]:
+        """Fetch adjusted daily OHLCV bars from KIS (up to 365 trading days, oldest first)."""
+        bounded_limit = max(1, min(limit, 365))
+        anchor_utc = (end_date_utc or datetime.now(UTC)).astimezone(UTC)
+        local_tz = _KR_TZ if symbol.exchange.is_domestic_kr else _US_TZ
+        cursor_end = anchor_utc.astimezone(local_tz).date()
+        bars_by_date: dict[date, OHLCVBar] = {}
+
+        for page in range(_MAX_DAILY_BAR_PAGES):
+            if len(bars_by_date) >= bounded_limit:
+                break
+
+            page_dates: list[date] = []
+            if symbol.exchange.is_domestic_kr:
+                window_start = cursor_end - timedelta(days=150)
+                raw = await self._request(
+                    "GET",
+                    "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice",
+                    tr_id="FHKST03010100",
+                    params={
+                        "FID_COND_MRKT_DIV_CODE": to_kis_quote_exchange(symbol.exchange),
+                        "FID_INPUT_ISCD": symbol.ticker,
+                        "FID_INPUT_DATE_1": window_start.strftime("%Y%m%d"),
+                        "FID_INPUT_DATE_2": cursor_end.strftime("%Y%m%d"),
+                        "FID_PERIOD_DIV_CODE": "D",
+                        "FID_ORG_ADJ_PRC": "0",
+                    },
+                    idempotent=True,
+                )
+                parsed_kr = KisDomesticDailyChartResponse.model_validate(raw)
+                for kr_item in parsed_kr.output2:
+                    trading_day = _parse_yyyymmdd(kr_item.stck_bsop_date)
+                    if trading_day is None or trading_day > cursor_end:
+                        continue
+                    bar = _build_bar(
+                        symbol,
+                        trading_day,
+                        kr_item.stck_oprc,
+                        kr_item.stck_hgpr,
+                        kr_item.stck_lwpr,
+                        kr_item.stck_clpr,
+                        kr_item.acml_vol,
+                        max_timestamp_utc=anchor_utc,
+                    )
+                    if bar is not None:
+                        bars_by_date[trading_day] = bar
+                        page_dates.append(trading_day)
+            else:
+                bymd = "" if (page == 0 and end_date_utc is None) else cursor_end.strftime("%Y%m%d")
+                raw = await self._request(
+                    "GET",
+                    "/uapi/overseas-price/v1/quotations/dailyprice",
+                    tr_id="HHDFS76240000",
+                    params={
+                        "AUTH": "",
+                        "EXCD": to_kis_quote_exchange(symbol.exchange),
+                        "SYMB": symbol.ticker,
+                        "GUBN": "0",
+                        "BYMD": bymd,
+                        "MODP": "1",
+                    },
+                    idempotent=True,
+                )
+                parsed_us = KisOverseasDailyChartResponse.model_validate(raw)
+                for us_item in parsed_us.output2:
+                    trading_day = _parse_yyyymmdd(us_item.xymd)
+                    if trading_day is None or trading_day > cursor_end:
+                        continue
+                    bar = _build_bar(
+                        symbol,
+                        trading_day,
+                        us_item.open,
+                        us_item.high,
+                        us_item.low,
+                        us_item.clos,
+                        us_item.tvol,
+                        max_timestamp_utc=anchor_utc,
+                    )
+                    if bar is not None:
+                        bars_by_date[trading_day] = bar
+                        page_dates.append(trading_day)
+
+            if not page_dates:
+                break
+            oldest_in_page = min(page_dates)
+            next_end = oldest_in_page - timedelta(days=1)
+            if next_end >= cursor_end:
+                break
+            cursor_end = next_end
+
+        ordered_dates = sorted(bars_by_date)[-bounded_limit:]
+        return tuple(bars_by_date[d] for d in ordered_dates)
 
     async def get_account_snapshot(self) -> AccountSnapshot:
         async with self._account_lock:

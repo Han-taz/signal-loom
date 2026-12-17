@@ -20,9 +20,10 @@ interface StoryProps {
   currency: Currency;
   timing: BacktestFillTiming;
   bars: OHLCVBar[];
+  isRealData?: boolean;
 }
 
-export function BacktestStory({ result, rules, cash, currency, timing, bars }: StoryProps) {
+export function BacktestStory({ result, rules, cash, currency, timing, bars, isRealData = false }: StoryProps) {
   const { locale } = useI18n();
   const ko = locale === "ko";
   const { metrics, fills, equity_curve: points, rejected_orders: rejected } = result;
@@ -44,7 +45,9 @@ export function BacktestStory({ result, rules, cash, currency, timing, bars }: S
           <HStack gap={3} align="center" justify="between" wrap="wrap">
             <VStack gap={1}>
               <Text size="sm" color="secondary">
-                {ko ? "샘플 기간 시뮬레이션 결과" : "Sample period simulation outcome"}
+                {isRealData
+                  ? (ko ? "실제 KIS 일봉 시뮬레이션 결과" : "Real KIS daily simulation outcome")
+                  : (ko ? "샘플 기간 시뮬레이션 결과" : "Sample period simulation outcome")}
               </Text>
               <Heading level={2}>{money(formatMoney(cash, currency))} → {money(formatMoney(final, currency))}</Heading>
             </VStack>
