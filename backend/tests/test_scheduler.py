@@ -330,3 +330,50 @@ async def test_scheduler_structured_lifecycle_start_tick_and_clean_stop(tmp_path
     finally:
         await scheduler.stop()
         await store.close()
+
+
+@pytest.mark.asyncio
+async def test_scheduler_persists_rejection_reason_in_last_error(tmp_path: Path) -> None:
+    store = StateStore(tmp_path / "sched-reject.db")
+    await store.open()
+    broker = _FakePaperBroker()
+    tight_risk = RiskConfig(
+        max_order_notional_krw=Decimal("10000"),
+        max_order_notional_usd=Decimal("100"),
+        max_symbol_weight=Decimal("0.01"),
+        max_daily_loss_pct=Decimal("0.05"),
+        max_drawdown_pct=Decimal("0.15"),
+        enforce_market_hours=False,
+    )
+    execution = ExecutionEngine(broker=broker, risk_manager=RiskManager(tight_risk), store=store)
+    scheduler = StrategyScheduler(store=store, broker=broker, execution=execution)
+
+    try:
+        wf = _buy_workflow(Symbol(exchange=Exchange.KRX, ticker="005930"))
+        await store.save_workflow(
+            workflow_id=wf.id,
+            name=wf.name,
+            schema_version=wf.schema_version,
+            graph_json=wf.model_dump_json(),
+        )
+        await store.upsert_schedule(
+            schedule_id="s-reject",
+            workflow_id=wf.id,
+            name="Reject Surface Test",
+            enabled=True,
+            interval_seconds=60,
+            market_hours_only=False,
+            execution_policy=ExecutionPolicy.AUTO.value,
+        )
+        summary = await scheduler.execute_schedule(
+            "s-reject",
+            now_utc=datetime(2026, 12, 15, 2, 0, tzinfo=UTC),
+        )
+        assert summary.orders_submitted == 0
+        assert summary.orders_rejected == 1
+        row = await store.get_schedule("s-reject")
+        assert row is not None
+        assert row["last_error"] is not None
+        assert "order_notional_exceeds_limit" in str(row["last_error"])
+    finally:
+        await store.close()

@@ -9,11 +9,36 @@ import { VStack } from "@astryxdesign/core/VStack";
 import { ArrowRight, ChartSpline, Mountain, Plus, TrendingUp } from "lucide-react";
 
 import { AutopilotActions, type PaperSafety } from "@/components/AutopilotActions";
+import { Alert } from "@/components/ui";
 import { MiniSparkline, sampleSeriesForTicker } from "@/components/ui/sparkline";
 import { useI18n } from "@/design-system/i18n";
 import type { SignalLoomApiClient } from "@/lib/api";
 import { STOCKS, translateStrategy } from "@/lib/plain-strategy";
 import type { StrategySchedule, WorkflowGraph } from "@/lib/workflow-schemas";
+
+function explainScheduleError(raw: string, ko: boolean): string {
+  if (raw.includes("order_notional_exceeds_limit")) {
+    return ko
+      ? "1회 최대 주문 금액 한도(기본 100만원)를 초과해 리스크 엔진이 주문을 차단했어요. 비중을 낮추거나 한도 설정을 조정해 주세요."
+      : "Blocked by the per-order notional risk cap (default 1,000,000 KRW). Lower the share or raise the risk cap.";
+  }
+  if (raw.includes("symbol_weight_exceeds_limit")) {
+    return ko
+      ? "한 종목 최대 비중 한도(기본 20%)를 초과해 리스크 엔진이 주문을 차단했어요. 비중을 20% 이하로 낮추거나 한도를 조정해 주세요."
+      : "Blocked by the single-symbol weight risk cap (default 20%). Lower the allocation or raise the risk cap.";
+  }
+  if (raw.includes("EGW00215") || raw.includes("EGW00201")) {
+    return ko
+      ? "증권사 초당 호출 한도를 잠시 초과해 주문이 거절됐어요. 잠시 후 다시 시도해 주세요."
+      : "Broker rate limit was briefly exceeded. Please try again shortly.";
+  }
+  if (raw.includes("node_timeout")) {
+    return ko
+      ? "증권사 시세·잔고 조회가 지연되어 이번 실행이 중단됐어요. 다음 주기에 자동으로 다시 확인해요."
+      : "Broker lookup timed out during this run. It will retry on the next cycle.";
+  }
+  return raw;
+}
 
 const GALLERY_META = {
   "005930": {
@@ -163,6 +188,11 @@ export function AutopilotPanel({ schedules, workflows, client, safety, refresh }
                     <Text size="sm">{translated ? translated.summary : workspace.unavailable}</Text>
                     <Text size="sm" color="secondary">{policy} · {schedule.market_hours_only ? (ko ? "정규장만" : "Market hours") : (ko ? "장외 포함" : "All hours")}
                       {schedule.last_status && ` · ${autopilot.runStates[schedule.last_status] ?? schedule.last_status}`}</Text>
+                    {schedule.last_error && (
+                      <Alert tone="warning" className="text-xs">
+                        {explainScheduleError(schedule.last_error, ko)}
+                      </Alert>
+                    )}
                   </VStack>
                   <AutopilotActions home schedule={schedule} client={client} safety={safety} refresh={refresh} />
                 </div>

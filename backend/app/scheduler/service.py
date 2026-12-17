@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import logging
 from datetime import UTC, datetime
+from decimal import Decimal
 
 from app.brokers.base import BrokerAdapter
 from app.db.store import StateStore
@@ -58,7 +59,7 @@ class StrategyScheduler:
         self._broker = broker
         self._execution = execution
         self._notifier: Notifier = notifier or CompositeNotifier()
-        self._runner = runner or WorkflowRunner()
+        self._runner = runner or WorkflowRunner(node_timeout_seconds=Decimal("20"))
         self._tick_seconds = max(0.05, tick_seconds)
         self._stop_event: asyncio.Event | None = None
         self._task: asyncio.Task[None] | None = None
@@ -325,9 +326,12 @@ class StrategyScheduler:
             status=summary.status,
             summary_json=summary.model_dump_json(),
         )
+        error_note = summary.halted_reason
+        if error_note is None and summary.orders_submitted == 0 and summary.orders_rejected > 0:
+            error_note = "; ".join(summary.messages) if summary.messages else "order_rejected"
         await self._store.record_schedule_run(
             schedule_id,
             run_at_utc=summary.as_of_utc,
             status=summary.status,
-            error=summary.halted_reason,
+            error=error_note,
         )

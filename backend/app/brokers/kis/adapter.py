@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -57,6 +58,7 @@ KIS_LIVE_BASE_URL = "https://openapi.koreainvestment.com:9443"
 
 KIS_ERR_TOKEN_EXPIRED = "EGW00123"
 KIS_ERR_RATE_LIMIT = "EGW00201"
+KIS_ERR_RATE_LIMIT_CODES = frozenset({"EGW00201", "EGW00215"})
 
 
 @dataclass(frozen=True)
@@ -83,6 +85,7 @@ class KISAdapter:
         http_client: httpx.AsyncClient | None = None,
         rate_limit_tps: float | None = None,
         backoff_base_seconds: float = 0.6,
+        account_cache_ttl_seconds: float = 5.0,
     ) -> None:
         if mode not in {TradingMode.PAPER, TradingMode.LIVE}:
             raise ValueError(f"KISAdapter requires PAPER or LIVE mode, got {mode!r}")
@@ -106,10 +109,13 @@ class KISAdapter:
             store=store,
             client=self._client,
         )
-        # KIS paper servers enforce a strict rolling window (~1 TPS safe steady rate)
-        default_tps = 1.0 if mode == TradingMode.PAPER else 18.0
+        # KIS paper servers enforce a strict rolling window (~0.8 TPS safe steady rate)
+        default_tps = 0.8 if mode == TradingMode.PAPER else 18.0
         self._limiter = AsyncTokenBucket(tps=rate_limit_tps or default_tps)
         self._backoff_base = backoff_base_seconds
+        self._account_cache_ttl = max(0.0, account_cache_ttl_seconds)
+        self._account_cache: tuple[float, AccountSnapshot] | None = None
+        self._account_lock = asyncio.Lock()
 
     @property
     def name(self) -> str:
@@ -170,6 +176,17 @@ class KISAdapter:
         )
 
     async def get_account_snapshot(self) -> AccountSnapshot:
+        async with self._account_lock:
+            if self._account_cache_ttl > 0 and self._account_cache is not None:
+                cached_at, snapshot = self._account_cache
+                if time.monotonic() - cached_at < self._account_cache_ttl:
+                    return snapshot
+            snapshot = await self._fetch_account_snapshot()
+            if self._account_cache_ttl > 0:
+                self._account_cache = (time.monotonic(), snapshot)
+            return snapshot
+
+    async def _fetch_account_snapshot(self) -> AccountSnapshot:
         now = datetime.now(UTC)
         kr_raw = await self._request(
             "GET",
@@ -262,6 +279,7 @@ class KISAdapter:
         return AccountSnapshot(balances=balances, positions=tuple(positions))
 
     async def submit_order(self, order: ApprovedOrder) -> BrokerOrderAck:
+        self._account_cache = None
         intent = order.intent
         tr_id = get_order_tr_id(self._mode, intent.symbol.exchange, intent.side)
 
@@ -312,6 +330,7 @@ class KISAdapter:
         parsed = KisOrderResponse.model_validate(raw)
         if parsed.output is None:
             raise BrokerRejectedError("KIS order response missing ODNO.")
+        self._account_cache = None
         return BrokerOrderAck(
             broker_order_id=parsed.output.ODNO,
             status=OrderStatus.SUBMITTED,
@@ -320,6 +339,7 @@ class KISAdapter:
         )
 
     async def cancel_order(self, symbol: Symbol, broker_order_id: str) -> BrokerOrderAck:
+        self._account_cache = None
         tr_id = get_cancel_tr_id(self._mode, symbol.exchange)
         if symbol.exchange.is_domestic_kr:
             raw = await self._request(
@@ -358,6 +378,7 @@ class KISAdapter:
             )
 
         parsed = KisOrderResponse.model_validate(raw)
+        self._account_cache = None
         return BrokerOrderAck(
             broker_order_id=parsed.output.ODNO if parsed.output else broker_order_id,
             status=OrderStatus.CANCELLED,
@@ -421,7 +442,7 @@ class KISAdapter:
                     await self._tokens.get_token(force_refresh=True)
                     continue
 
-                if env.msg_cd == KIS_ERR_RATE_LIMIT:
+                if env.msg_cd in KIS_ERR_RATE_LIMIT_CODES:
                     if idempotent and attempt + 1 < max_attempts:
                         await asyncio.sleep(self._backoff_base * (2**attempt))
                         continue
