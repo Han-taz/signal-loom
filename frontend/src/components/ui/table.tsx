@@ -13,7 +13,7 @@ export {
 
 export function Table({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <div className="sl-tabular min-w-0 overflow-x-auto rounded-lg bg-surface">
+    <div className="sl-tabular min-w-0 rounded-lg bg-surface">
       <AstryxTable hasHover density="balanced" className={className}>{children}</AstryxTable>
     </div>
   );
