@@ -25,7 +25,8 @@ function fieldsOf(value: unknown): Record<string, unknown> {
 }
 
 export function NodeInspector({ node, inputs = [], onUpdateConfig, onDeleteNode }: NodeInspectorProps) {
-  const { messages: { studio, workspace, orderForm, orderKind } } = useI18n();
+  const { locale, messages: { studio, workspace, orderForm, orderKind } } = useI18n();
+  const ko = locale === "ko";
   const [duplicate, setDuplicate] = useState(false);
   if (!node) return <p className="text-sm text-muted-foreground">{studio.inspectorEmpty}</p>;
   const { id, data: { config, nodeType, category } } = node;
@@ -110,6 +111,23 @@ export function NodeInspector({ node, inputs = [], onUpdateConfig, onDeleteNode 
           {field("rationale", studio.reason)}
           {choice("emit_direction", workspace.then, directions, "bullish")}
           {choice("else_direction", workspace.otherwise, directions, "neutral")}
+        </>}
+        {nodeType === "ai_signal" && <>
+          {source("source_node_id")}
+          {field("min_confidence", ko ? "최소 확신도 (0~1)" : "Min confidence (0~1)", "0.60")}
+          {field("model", ko ? "LLM 모델 (비우면 기본값)" : "LLM model (optional)")}
+          {choice("backtest_behavior", ko ? "백테스트 동작" : "Backtest behavior", {
+            pass_through: ko ? "상위 신호 통과 (결정론)" : "Pass through upstream",
+            neutral: ko ? "중립 유지 (거래 안 함)" : "Always neutral",
+          }, "pass_through")}
+          <div className="col-span-full">
+            {field("prompt", ko ? "AI 판단 프롬프트" : "AI research prompt")}
+          </div>
+          <CheckboxInput
+            label={ko ? "상위 기술적 신호가 상승일 때만 AI 호출" : "Call AI only when upstream signal is bullish"}
+            value={Boolean(config.require_upstream_bullish)}
+            onChange={(checked) => update({ require_upstream_bullish: checked })}
+          />
         </>}
         {nodeType === "position_sizer" && <>
           {source("signal_node_id")}

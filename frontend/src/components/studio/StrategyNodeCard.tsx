@@ -49,6 +49,11 @@ export function summarizeConfig(config: Record<string, unknown>, messages: Messa
     const operators: Record<string, string> = { gt: ">", gte: "≥", lt: "<", lte: "≤", crosses_above: workspace.above, crosses_below: workspace.below };
     return `${String(config.left_node_id ?? "")} ${operators[config.operator] ?? config.operator} ${rhs}`;
   }
+  if (typeof config.prompt === "string") {
+    const conf = String(config.min_confidence ?? "0.60");
+    const model = typeof config.model === "string" && config.model.trim() ? ` · ${config.model.trim()}` : "";
+    return `AI ≥ ${conf}${model}`;
+  }
   if (typeof config.sizing_mode === "string") {
     return config.sizing_mode === "fixed_qty"
       ? `${workspace.fixed} · ${String(config.fixed_quantity ?? "")}`

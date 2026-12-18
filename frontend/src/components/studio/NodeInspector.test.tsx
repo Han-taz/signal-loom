@@ -10,6 +10,7 @@ it.each([
   ["ohlcv_data", "조회 기간 (봉)", "lookback", "42", 42],
   ["indicator", "지표 기간 (봉)", "period", "9", 9],
   ["condition_filter", "비교 조건", "operator", "lte", "lte"],
+  ["ai_signal", "최소 확신도 (0~1)", "min_confidence", "0.75", "0.75"],
   ["position_sizer", "자산 비중 (0~1)", "equity_fraction", "0.1250", "0.1250"],
   ["order_intent", "주문유형", "order_kind", "limit", "limit"],
   ["rebalance_allocator", "허용 편차 (0~0.5)", "drift_threshold", "0.0130", "0.0130"],

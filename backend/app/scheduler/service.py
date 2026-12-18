@@ -19,6 +19,7 @@ from app.engine.risk import compute_idempotency_key
 from app.notifications.base import AlertEvent, AlertSeverity, CompositeNotifier, Notifier
 from app.scheduler.market_data import LiveBrokerMarketDataProvider
 from app.scheduler.models import ScheduleRunStatus, StrategyRunSummary, StrategySchedule
+from app.workflow.llm import LLMClient
 from app.workflow.models import ExecutionPolicy, WorkflowGraph
 from app.workflow.runner import WorkflowRunner
 
@@ -56,6 +57,7 @@ class StrategyScheduler:
         notifier: Notifier | None = None,
         runner: WorkflowRunner | None = None,
         market_data: LiveBrokerMarketDataProvider | None = None,
+        llm: LLMClient | None = None,
         tick_seconds: float = 5.0,
         reconcile_interval_seconds: float = 30.0,
     ) -> None:
@@ -65,6 +67,7 @@ class StrategyScheduler:
         self._notifier: Notifier = notifier or CompositeNotifier()
         self._runner = runner or WorkflowRunner(node_timeout_seconds=Decimal("20"))
         self._market_data = market_data or LiveBrokerMarketDataProvider(broker, store)
+        self._llm = llm
         self._tick_seconds = max(0.05, tick_seconds)
         self._reconcile_interval = max(1.0, reconcile_interval_seconds)
         self._last_reconcile_mono = 0.0
@@ -232,6 +235,7 @@ class StrategyScheduler:
             as_of_utc=now,
             market=self._market_data,
             portfolio=self._broker,
+            llm=self._llm,
         )
 
         if wf_result.halted_reason is not None:
