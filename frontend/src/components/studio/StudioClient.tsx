@@ -44,6 +44,7 @@ import {
   createDefaultConfigForNodeType,
   flowToWorkflowGraph,
   NODE_CATEGORY_BY_TYPE,
+  resolveGraphSymbols,
   STRATEGY_PRESETS,
   workflowGraphToFlow,
   type StrategyFlowEdge,
@@ -55,6 +56,7 @@ import type {
   BacktestResult,
   ExecutionPolicy,
   NodeTypeDescriptor,
+  OHLCVBar,
   ScheduleCreateRequest,
   StrategyRunSummary,
   StrategySchedule,
@@ -124,14 +126,21 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // Backtest state
+  const [barSource, setBarSource] = useState<"sample" | "kis">("sample");
   const [initialCashKrw, setInitialCashKrw] = useState("10000000");
   const [initialCashUsd, setInitialCashUsd] = useState("10000");
   const [fillTiming, setFillTiming] = useState<BacktestFillTiming>("next_open");
   const [killSwitchSim, setKillSwitchSim] = useState(false);
   const [runningBacktest, setRunningBacktest] = useState(false);
   const [backtestError, setBacktestError] = useState<string | null>(null);
-  const [run, setRun] = useState<{ key: string; result: BacktestResult } | null>(null);
+  const [run, setRun] = useState<{
+    key: string;
+    result: BacktestResult;
+    bars: OHLCVBar[];
+    source: "sample" | "broker" | "cache";
+  } | null>(null);
   const samples = useMemo(() => resolveSamples(nodes), [nodes]);
+  const graphSymbols = useMemo(() => resolveGraphSymbols(nodes), [nodes]);
   const meta = { id: workflowId, name: workflowName, description: workflowDesc, execution_policy: executionPolicy };
   const config = {
     initial_cash_krw: initialCashKrw.trim(), initial_cash_usd: initialCashUsd.trim(),
@@ -143,10 +152,13 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
     edges: edges.map(({ id, source, sourceHandle, target, targetHandle }) =>
       ({ id, source, sourceHandle, target, targetHandle })),
   });
-  const runKey = graphKey + JSON.stringify(config);
+  const runKey = graphKey + JSON.stringify({ ...config, barSource });
   const stale = run !== null && run.key !== runKey;
   const result = stale ? null : run?.result ?? null;
-  const currency = samples?.currency ?? "KRW";
+  const resultBars = stale ? null : run?.bars ?? null;
+  const resultSource = stale ? null : run?.source ?? null;
+  const canBacktest = barSource === "kis" ? !!graphSymbols : !!samples;
+  const currency = (barSource === "kis" ? graphSymbols?.currency : samples?.currency) ?? graphSymbols?.currency ?? "KRW";
   const cashInput = currency === "KRW" ? config.initial_cash_krw : config.initial_cash_usd;
   const cash = DecimalStringSchema.safeParse(cashInput).success && decimalSign(cashInput) > 0 ? cashInput : null;
   let graph: WorkflowGraph | null = null;
@@ -382,13 +394,37 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
   }
 
   async function handleRunBacktest() {
-    if (!samples || runningBacktest) return;
+    if (!canBacktest || runningBacktest) return;
     setRunningBacktest(true);
     setBacktestError(null);
     try {
       const workflow = flowToWorkflowGraph(meta, nodes, edges);
-      const response = await client.runBacktest({ workflow, bars: samples.bars, config });
-      setRun({ key: runKey, result: response });
+      let barsToRun: OHLCVBar[];
+      let resolvedSource: "sample" | "broker" | "cache" = "sample";
+
+      if (barSource === "kis") {
+        if (!graphSymbols) return;
+        const responses = await Promise.all(
+          graphSymbols.symbols.map((sym) =>
+            client.getMarketBars(sym.exchange, sym.ticker, 120),
+          ),
+        );
+        barsToRun = responses.flatMap((res) => res.bars);
+        if (!barsToRun.length) {
+          throw new Error(
+            ko
+              ? "KIS에서 과거 일봉 데이터를 불러오지 못했어요."
+              : "No historical daily bars returned from KIS.",
+          );
+        }
+        resolvedSource = responses.some((res) => res.source === "broker") ? "broker" : "cache";
+      } else {
+        if (!samples) return;
+        barsToRun = samples.bars;
+      }
+
+      const response = await client.runBacktest({ workflow, bars: barsToRun, config });
+      setRun({ key: runKey, result: response, bars: barsToRun, source: resolvedSource });
     } catch (err) {
       if (err instanceof ApiRequestError) {
         const detail = Array.isArray(err.detail)
@@ -472,21 +508,69 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
             <Card padding={5}>
               <VStack gap={3}>
                 <Heading level={3}>{ko ? `${example}으로 과거에 돌렸다면?` : `What if I started with ${example}?`}</Heading>
-                <Text color="secondary" size="sm">{!samples ? copy.noSample : ko
-                  ? "연습용 가격으로 계산해요. 실제 시세나 미래 수익이 아니에요." : "Uses sample prices, not actual quotes or a forecast."}</Text>
+                <div data-testid="backtest-source">
+                  <SegmentedControl
+                    label={ko ? "백테스트 가격 데이터" : "Backtest price data"}
+                    value={barSource}
+                    onChange={(nextSource) => {
+                      setBacktestError(null);
+                      setBarSource(nextSource === "kis" ? "kis" : "sample");
+                    }}
+                  >
+                    <SegmentedControlItem value="sample" label={ko ? "샘플 시세" : "Sample prices"} />
+                    <SegmentedControlItem value="kis" label={ko ? "실제 KIS 일봉 (120일)" : "Real KIS daily (120d)"} />
+                  </SegmentedControl>
+                </div>
+                <Text color="secondary" size="sm">
+                  {barSource === "kis"
+                    ? (ko
+                        ? "한국투자증권 실제 최근 120거래일 일봉(수정주가)으로 계산해요. 과거 결과가 미래 수익을 보장하지는 않아요."
+                        : "Runs on real KIS adjusted daily bars (last 120 trading days). Past results do not guarantee future returns.")
+                    : (!samples
+                        ? copy.noSample
+                        : ko
+                          ? "연습용 가격으로 계산해요. 실제 시세나 미래 수익이 아니에요."
+                          : "Uses sample prices, not actual quotes or a forecast.")}
+                </Text>
                 {killSwitchSim && <Text>{ko ? "주문 차단을 가정한 연습이에요." : "The simulation blocks orders."}</Text>}
-                <fieldset disabled={!graph || !samples || !cash || runningBacktest}>
+                <fieldset disabled={!graph || !canBacktest || !cash || runningBacktest}>
                   <Button width="100%" variant="primary" size="lg" icon={<History size={18} />} data-testid="run-backtest-btn"
-                    label={runningBacktest ? (ko ? "계산 중…" : "Calculating…") : (ko ? "과거 결과 보기" : "Try on sample prices")}
-                    isDisabled={!graph || !samples || !cash || runningBacktest} onClick={() => void handleRunBacktest()} />
+                    label={runningBacktest
+                      ? (ko ? "계산 중…" : "Calculating…")
+                      : barSource === "kis"
+                        ? (ko ? "실제 KIS 차트로 결과 보기" : "Run on real KIS bars")
+                        : (ko ? "과거 결과 보기" : "Try on sample prices")}
+                    isDisabled={!graph || !canBacktest || !cash || runningBacktest} onClick={() => void handleRunBacktest()} />
                 </fieldset>
-                {backtestError && <Alert tone="error" role="alert">{ko ? "계산하지 못했어요. 전문가 모드에서 설정과 연결을 확인해 주세요." : "Test failed. Check settings and connectivity in Expert mode."}</Alert>}
-                {stale && <Text color="secondary">{ko ? "규칙이 바뀌었어요. 다시 계산해 주세요." : "The rules changed. Please rerun the test."}</Text>}
+                {backtestError && <Alert tone="error" role="alert">{ko ? `계산하지 못했어요 (${backtestError})` : `Test failed (${backtestError})`}</Alert>}
+                {stale && <Text color="secondary">{ko ? "규칙이나 데이터 기준이 바뀌었어요. 다시 계산해 주세요." : "Rules or data source changed. Please rerun the test."}</Text>}
               </VStack>
             </Card>
           </VStack>
         </Grid>
-        {result && cash && samples && <BacktestStory result={result} cash={cash} currency={currency} rules={rules} timing={fillTiming} bars={samples.bars} />}
+        {result && cash && resultBars && (
+          <VStack gap={2}>
+            {resultSource && resultSource !== "sample" && resultBars.length > 0 && (
+              <HStack gap={2} align="center" wrap="wrap" data-testid="backtest-real-badge">
+                <Badge
+                  variant="info"
+                  label={ko
+                    ? `실제 KIS 일봉 · ${result.bar_count}거래일 (${resultBars[0]!.timestamp_utc.slice(0, 10)} ~ ${resultBars.at(-1)!.timestamp_utc.slice(0, 10)})`
+                    : `Real KIS daily · ${result.bar_count} bars (${resultBars[0]!.timestamp_utc.slice(0, 10)} ~ ${resultBars.at(-1)!.timestamp_utc.slice(0, 10)})`}
+                />
+              </HStack>
+            )}
+            <BacktestStory
+              result={result}
+              cash={cash}
+              currency={currency}
+              rules={rules}
+              timing={fillTiming}
+              bars={resultBars}
+              isRealData={resultSource !== null && resultSource !== "sample"}
+            />
+          </VStack>
+        )}
         <Card padding={5}>
           <VStack gap={3}>
             <Heading level={3}>{confirmed ? (ko ? "모의투자 일정을 등록했어요" : "Paper schedule registered") : (ko ? "이 규칙으로 연습할까요?" : "Practice with these rules?")}</Heading>
@@ -579,10 +663,31 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
               <SegmentedControlItem icon={<ListOrdered size={16} />} value="guided" label={copy.builder} />
               <SegmentedControlItem icon={<Workflow size={16} />} value="canvas" label={copy.canvas} />
             </SegmentedControl>
-            <div data-testid="sample-source" className="max-w-full">
-              <Badge variant={samples ? "info" : "warning"} label={samples
-                ? `${copy.sample} · ${samples.symbols.join(" + ")} · ${samples.currency}` : copy.noSample} />
-            </div>
+            <HStack wrap="wrap" gap={2} align="center">
+              <div data-testid="backtest-source">
+                <SegmentedControl
+                  label={ko ? "백테스트 가격 데이터" : "Backtest price data"}
+                  value={barSource}
+                  onChange={(nextSource) => {
+                    setBacktestError(null);
+                    setBarSource(nextSource === "kis" ? "kis" : "sample");
+                  }}
+                >
+                  <SegmentedControlItem value="sample" label={ko ? "샘플 시세" : "Sample"} />
+                  <SegmentedControlItem value="kis" label={ko ? "실제 KIS 일봉 (120일)" : "Real KIS (120d)"} />
+                </SegmentedControl>
+              </div>
+              <div data-testid="sample-source" className="max-w-full">
+                {barSource === "kis" ? (
+                  <Badge variant={graphSymbols ? "info" : "warning"} label={graphSymbols
+                    ? `${ko ? "실제 KIS 일봉" : "Real KIS daily"} · ${graphSymbols.keys.join(" + ")} · ${graphSymbols.currency}`
+                    : copy.noSample} />
+                ) : (
+                  <Badge variant={samples ? "info" : "warning"} label={samples
+                    ? `${copy.sample} · ${samples.symbols.join(" + ")} · ${samples.currency}` : copy.noSample} />
+                )}
+              </div>
+            </HStack>
             <details className="max-w-full text-sm">
               <summary className="py-2 font-semibold">{copy.add}</summary>
               <div className="flex max-w-lg flex-wrap gap-1.5 py-2">
@@ -643,7 +748,7 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
       </div>
       {stale && panel !== "schedules" && <Alert data-testid="stale-result" tone="warning">{copy.stale}</Alert>}
       <div role="tabpanel" id="panel-results" aria-labelledby="tab-results" hidden={panel !== "results"}>
-        <BacktestPanel currency={samples?.currency ?? "KRW"} available={!!samples}
+        <BacktestPanel currency={currency} available={canBacktest}
           initialCashKrw={initialCashKrw} initialCashUsd={initialCashUsd} fillTiming={fillTiming}
           killSwitchSim={killSwitchSim} running={runningBacktest} error={backtestError} result={result}
           onChangeInitialCashKrw={setInitialCashKrw} onChangeInitialCashUsd={setInitialCashUsd}

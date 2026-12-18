@@ -29,7 +29,8 @@ from app.engine.execution import ExecutionEngine
 from app.engine.risk import RiskManager
 from app.notifications.base import Notifier
 from app.notifications.factory import build_notifier
-from app.scheduler import StrategyScheduler
+from app.scheduler import LiveBrokerMarketDataProvider, StrategyScheduler
+from app.workflow.llm import LLMClient, OpenAICompatibleLLMClient
 
 
 def _build_default_broker(settings: Settings, store: StateStore) -> BrokerAdapter:
@@ -62,6 +63,7 @@ def create_app(
     store: StateStore | None = None,
     broker: BrokerAdapter | None = None,
     notifier: Notifier | None = None,
+    llm: LLMClient | None = None,
     start_scheduler: bool = True,
 ) -> FastAPI:
     """Create the SignalLoom FastAPI application with explicit lifespan management (B.3)."""
@@ -86,11 +88,24 @@ def create_app(
             store=active_store,
             notifier=active_notifier,
         )
+        owns_llm = llm is None and bool(cfg.llm_api_base_url.strip())
+        active_llm: LLMClient | None = llm
+        if active_llm is None and cfg.llm_api_base_url.strip():
+            active_llm = OpenAICompatibleLLMClient(
+                base_url=cfg.llm_api_base_url,
+                api_key=cfg.llm_api_key.get_secret_value(),
+                default_model=cfg.llm_model,
+                timeout_seconds=cfg.llm_timeout_seconds,
+            )
+
+        market_data = LiveBrokerMarketDataProvider(active_broker, active_store)
         scheduler = StrategyScheduler(
             store=active_store,
             broker=active_broker,
             execution=execution,
             notifier=active_notifier,
+            market_data=market_data,
+            llm=active_llm,
         )
         app.state.container = AppContainer(
             mode=cfg.trading_mode,
@@ -99,6 +114,7 @@ def create_app(
             execution=execution,
             notifier=active_notifier,
             scheduler=scheduler,
+            market_data=market_data,
         )
         if start_scheduler:
             await scheduler.start()
@@ -106,6 +122,8 @@ def create_app(
             yield
         finally:
             await scheduler.stop()
+            if owns_llm and active_llm is not None:
+                await active_llm.close()
             if owns_broker:
                 await active_broker.close()
             if owns_notifier:

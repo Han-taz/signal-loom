@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Request, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -14,17 +15,21 @@ from app.db.store import StateStore
 from app.domain.errors import WorkflowValidationError
 from app.domain.models import (
     AccountSnapshot,
+    ApprovalStatus,
     Exchange,
     KillSwitchState,
     OrderIntent,
     OrderRecord,
+    PendingApproval,
     Quote,
+    ReconciliationSummary,
     Symbol,
     TradingMode,
 )
 from app.engine.execution import ExecutionEngine
 from app.notifications.base import AlertEvent, AlertSeverity, Notifier
 from app.scheduler import (
+    LiveBrokerMarketDataProvider,
     ScheduleCreateRequest,
     ScheduleRunNowRequest,
     ScheduleToggleRequest,
@@ -52,6 +57,18 @@ class AppContainer:
     execution: ExecutionEngine
     notifier: Notifier
     scheduler: StrategyScheduler
+    market_data: LiveBrokerMarketDataProvider
+
+
+class MarketBarsResponse(BaseModel):
+    """Historical daily OHLCV bars served from broker or SQLite cache."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    symbol: Symbol
+    bars: list[OHLCVBar]
+    source: Literal["broker", "cache"]
+    as_of_utc: datetime
 
 
 class KillSwitchToggleRequest(BaseModel):
@@ -59,6 +76,19 @@ class KillSwitchToggleRequest(BaseModel):
 
     active: bool
     reason: str = Field(default="", max_length=256)
+
+
+class ApprovalDecisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(default="", max_length=256)
+
+
+class ApprovalExecuteResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    approval: PendingApproval
+    order: OrderRecord
 
 
 class SystemStatusResponse(BaseModel):
@@ -137,6 +167,28 @@ async def get_quote(
     return await container.broker.get_quote(symbol)
 
 
+@router.get("/market/bars/{exchange}/{ticker}", response_model=MarketBarsResponse)
+async def get_market_bars(
+    exchange: Exchange,
+    ticker: str,
+    limit: int = 120,
+    refresh: bool = False,
+    container: AppContainer = Depends(get_container),  # noqa: B008
+) -> MarketBarsResponse:
+    symbol = Symbol(exchange=exchange, ticker=ticker)
+    bounded = max(1, min(limit, 365))
+    now = datetime.now(UTC)
+    bars, source = await container.market_data.get_daily_bars(
+        symbol, as_of_utc=now, limit=bounded, refresh=refresh
+    )
+    return MarketBarsResponse(
+        symbol=symbol,
+        bars=list(bars),
+        source=source,
+        as_of_utc=now,
+    )
+
+
 @router.get("/orders", response_model=list[OrderRecord])
 async def list_orders(
     limit: int = 50,
@@ -164,6 +216,48 @@ async def cancel_order(
     container: AppContainer = Depends(get_container),  # noqa: B008
 ) -> OrderRecord:
     return await container.execution.request_cancel(idempotency_key)
+
+
+@router.post("/orders/reconcile", response_model=ReconciliationSummary)
+async def reconcile_orders(
+    container: AppContainer = Depends(get_container),  # noqa: B008
+) -> ReconciliationSummary:
+    return await container.execution.reconcile_open_orders()
+
+
+@router.get("/approvals", response_model=list[PendingApproval])
+async def list_approvals(
+    approval_status: ApprovalStatus | None = None,
+    limit: int = 50,
+    container: AppContainer = Depends(get_container),  # noqa: B008
+) -> list[PendingApproval]:
+    now = datetime.now(UTC)
+    await container.store.expire_stale_approvals(now)
+    bounded = max(1, min(limit, 200))
+    return await container.store.list_pending_approvals(status=approval_status, limit=bounded)
+
+
+@router.post("/approvals/{approval_id}/approve", response_model=ApprovalExecuteResponse)
+async def approve_pending_order(
+    approval_id: str,
+    body: ApprovalDecisionRequest | None = None,
+    container: AppContainer = Depends(get_container),  # noqa: B008
+) -> ApprovalExecuteResponse:
+    req = body or ApprovalDecisionRequest()
+    approval, order = await container.execution.approve_pending_order(
+        approval_id, reason=req.reason
+    )
+    return ApprovalExecuteResponse(approval=approval, order=order)
+
+
+@router.post("/approvals/{approval_id}/reject", response_model=PendingApproval)
+async def reject_pending_order(
+    approval_id: str,
+    body: ApprovalDecisionRequest | None = None,
+    container: AppContainer = Depends(get_container),  # noqa: B008
+) -> PendingApproval:
+    req = body or ApprovalDecisionRequest()
+    return await container.execution.reject_pending_order(approval_id, reason=req.reason)
 
 
 @router.get("/workflows/node-types", response_model=list[NodeTypeDescriptor])

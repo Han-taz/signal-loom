@@ -27,6 +27,7 @@ from app.workflow import (
     NodeContext,
     NodeOutput,
     OHLCVBar,
+    SignalDirection,
     WorkflowEdgeSpec,
     WorkflowGraph,
     WorkflowNodeSpec,
@@ -34,6 +35,7 @@ from app.workflow import (
     describe_registered_nodes,
     validate_graph_nodes,
 )
+from app.workflow.llm import LLMDecision
 from app.workflow.models import MAX_WORKFLOW_NODES
 from app.workflow.nodes import (
     compute_ema_series,
@@ -433,7 +435,239 @@ def test_describe_registered_nodes_exposes_all_builtin_schemas() -> None:
         "ohlcv_data",
         "indicator",
         "condition_filter",
+        "ai_signal",
         "position_sizer",
         "order_intent",
         "rebalance_allocator",
     }.issubset(names)
+
+
+class _FakeLLMClient:
+    def __init__(
+        self,
+        *,
+        direction: SignalDirection = SignalDirection.BULLISH,
+        confidence: Decimal = Decimal("0.85"),
+        rationale: str = "Strong earnings momentum",
+        fail: bool = False,
+    ) -> None:
+        self.direction = direction
+        self.confidence = confidence
+        self.rationale = rationale
+        self.fail = fail
+        self.calls = 0
+
+    async def evaluate_signal(
+        self,
+        *,
+        symbol: Symbol,
+        prompt: str,
+        market_summary: dict[str, str],
+        model: str | None = None,
+    ) -> LLMDecision:
+        _ = (symbol, prompt, market_summary, model)
+        self.calls += 1
+        if self.fail:
+            raise RuntimeError("gateway timeout")
+        return LLMDecision(
+            direction=self.direction,
+            confidence=self.confidence,
+            rationale=self.rationale,
+        )
+
+    async def close(self) -> None:
+        return None
+
+
+@pytest.mark.asyncio
+async def test_ai_signal_node_deterministic_in_backtest_and_fail_closed_in_paper() -> None:
+    sym = Symbol(exchange=Exchange.KRX, ticker="005930")
+    ts = datetime(2026, 12, 18, 2, 0, tzinfo=UTC)
+    bars = _make_bars(sym, ["100", "105", "110", "120"], ts)
+    market = HistoricalMarketDataProvider({sym: bars})
+    portfolio = _StaticPortfolio(_sample_snapshot(krw_cash=Decimal("10000")))
+
+    graph = WorkflowGraph(
+        id="wf-ai-hybrid",
+        name="AI Hybrid Test",
+        nodes=(
+            WorkflowNodeSpec(
+                id="data",
+                type="ohlcv_data",
+                config={"symbol": {"exchange": "KRX", "ticker": "005930"}, "lookback": 4},
+            ),
+            WorkflowNodeSpec(
+                id="sma",
+                type="indicator",
+                config={"source_node_id": "data", "indicator": "sma", "period": 2},
+            ),
+            WorkflowNodeSpec(
+                id="cond",
+                type="condition_filter",
+                config={
+                    "left_node_id": "sma",
+                    "operator": "gt",
+                    "threshold": "105",
+                    "emit_direction": "bullish",
+                    "else_direction": "bearish",
+                },
+            ),
+            WorkflowNodeSpec(
+                id="ai",
+                type="ai_signal",
+                config={
+                    "source_node_id": "cond",
+                    "prompt": "Confirm trend quality",
+                    "min_confidence": "0.70",
+                    "require_upstream_bullish": True,
+                    "backtest_behavior": "pass_through",
+                },
+            ),
+            WorkflowNodeSpec(
+                id="sizer",
+                type="position_sizer",
+                config={
+                    "signal_node_id": "ai",
+                    "sizing_mode": "fixed_qty",
+                    "fixed_quantity": "2",
+                },
+            ),
+            WorkflowNodeSpec(
+                id="intent",
+                type="order_intent",
+                config={"source_node_id": "sizer", "order_kind": "market"},
+            ),
+        ),
+        edges=(
+            WorkflowEdgeSpec(id="e1", source="data", target="sma"),
+            WorkflowEdgeSpec(id="e2", source="sma", target="cond"),
+            WorkflowEdgeSpec(id="e3", source="cond", target="ai"),
+            WorkflowEdgeSpec(id="e4", source="ai", target="sizer"),
+            WorkflowEdgeSpec(id="e5", source="sizer", target="intent"),
+        ),
+    )
+
+    runner = WorkflowRunner()
+    fake_llm = _FakeLLMClient(direction=SignalDirection.BULLISH, confidence=Decimal("0.85"))
+
+    # 1. BACKTEST mode: deterministic pass-through with ZERO LLM network calls
+    bt_res = await runner.run(
+        graph,
+        run_id="bt-ai-1",
+        mode=TradingMode.BACKTEST,
+        as_of_utc=bars[-1].timestamp_utc,
+        market=market,
+        portfolio=portfolio,
+        llm=fake_llm,
+    )
+    assert fake_llm.calls == 0
+    assert len(bt_res.intents) == 1
+    assert bt_res.intents[0].quantity == Decimal("2")
+
+    # 2. PAPER mode with high-confidence LLM confirmation -> emits BUY intent
+    paper_res = await runner.run(
+        graph,
+        run_id="paper-ai-1",
+        mode=TradingMode.PAPER,
+        as_of_utc=bars[-1].timestamp_utc,
+        market=market,
+        portfolio=portfolio,
+        llm=fake_llm,
+    )
+    assert fake_llm.calls == 1
+    assert len(paper_res.intents) == 1
+    assert "[AI 0.85]" in paper_res.intents[0].rationale
+
+    # 3. PAPER mode with low-confidence LLM (< 0.70) -> fail-closed neutral, 0 intents
+    low_conf = _FakeLLMClient(direction=SignalDirection.BULLISH, confidence=Decimal("0.45"))
+    low_res = await runner.run(
+        graph,
+        run_id="paper-ai-low",
+        mode=TradingMode.PAPER,
+        as_of_utc=bars[-1].timestamp_utc,
+        market=market,
+        portfolio=portfolio,
+        llm=low_conf,
+    )
+    assert low_conf.calls == 1
+    assert low_res.intents == ()
+
+    # 4. PAPER mode with LLM error or unconfigured LLM -> fail-closed neutral, 0 intents
+    err_llm = _FakeLLMClient(fail=True)
+    err_res = await runner.run(
+        graph,
+        run_id="paper-ai-err",
+        mode=TradingMode.PAPER,
+        as_of_utc=bars[-1].timestamp_utc,
+        market=market,
+        portfolio=portfolio,
+        llm=err_llm,
+    )
+    assert err_res.halted_reason is None
+    assert err_res.intents == ()
+
+    unconf_res = await runner.run(
+        graph,
+        run_id="paper-ai-none",
+        mode=TradingMode.PAPER,
+        as_of_utc=bars[-1].timestamp_utc,
+        market=market,
+        portfolio=portfolio,
+        llm=None,
+    )
+    assert unconf_res.intents == ()
+
+
+@pytest.mark.asyncio
+async def test_openai_compatible_llm_client_parses_fenced_json_and_rejects_malformed() -> None:
+    import httpx
+    import respx
+
+    from app.workflow.llm import OpenAICompatibleLLMClient
+
+    sym = Symbol(exchange=Exchange.NASDAQ, ticker="AAPL")
+    with respx.mock:
+        route = respx.post("https://litellm.example.test/v1/chat/completions").mock(
+            side_effect=[
+                httpx.Response(
+                    200,
+                    json={
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": '```json\n{"direction":"bullish","confidence":"0.78","rationale":"breakout"}\n```'
+                                }
+                            }
+                        ]
+                    },
+                ),
+                httpx.Response(
+                    200,
+                    json={"choices": [{"message": {"content": "not valid json"}}]},
+                ),
+            ]
+        )
+        client = OpenAICompatibleLLMClient(
+            base_url="https://litellm.example.test",
+            api_key="sk-test",
+            default_model="gpt-4o-mini",
+        )
+        try:
+            decision = await client.evaluate_signal(
+                symbol=sym,
+                prompt="Check trend",
+                market_summary={"latest_close": "325.00"},
+            )
+            assert route.call_count == 1
+            assert decision.direction == SignalDirection.BULLISH
+            assert decision.confidence == Decimal("0.78")
+            assert decision.rationale == "breakout"
+
+            with pytest.raises(ValueError):
+                await client.evaluate_signal(
+                    symbol=sym,
+                    prompt="Check trend",
+                    market_summary={"latest_close": "325.00"},
+                )
+        finally:
+            await client.close()

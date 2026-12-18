@@ -5,18 +5,21 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from datetime import UTC, datetime
+import time
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from app.brokers.base import BrokerAdapter
 from app.db.store import StateStore
 from app.domain.errors import BrokerError, KillSwitchActiveError, RiskRejectedError
-from app.domain.models import Symbol
+from app.domain.models import ApprovalStatus, PendingApproval, Symbol
 from app.engine.execution import ExecutionEngine
 from app.engine.market_hours import is_regular_market_open
+from app.engine.risk import compute_idempotency_key
 from app.notifications.base import AlertEvent, AlertSeverity, CompositeNotifier, Notifier
 from app.scheduler.market_data import LiveBrokerMarketDataProvider
 from app.scheduler.models import ScheduleRunStatus, StrategyRunSummary, StrategySchedule
+from app.workflow.llm import LLMClient
 from app.workflow.models import ExecutionPolicy, WorkflowGraph
 from app.workflow.runner import WorkflowRunner
 
@@ -53,14 +56,21 @@ class StrategyScheduler:
         execution: ExecutionEngine,
         notifier: Notifier | None = None,
         runner: WorkflowRunner | None = None,
+        market_data: LiveBrokerMarketDataProvider | None = None,
+        llm: LLMClient | None = None,
         tick_seconds: float = 5.0,
+        reconcile_interval_seconds: float = 30.0,
     ) -> None:
         self._store = store
         self._broker = broker
         self._execution = execution
         self._notifier: Notifier = notifier or CompositeNotifier()
         self._runner = runner or WorkflowRunner(node_timeout_seconds=Decimal("20"))
+        self._market_data = market_data or LiveBrokerMarketDataProvider(broker, store)
+        self._llm = llm
         self._tick_seconds = max(0.05, tick_seconds)
+        self._reconcile_interval = max(1.0, reconcile_interval_seconds)
+        self._last_reconcile_mono = 0.0
         self._stop_event: asyncio.Event | None = None
         self._task: asyncio.Task[None] | None = None
         self._locks: dict[str, asyncio.Lock] = {}
@@ -95,6 +105,15 @@ class StrategyScheduler:
                 raise
             except Exception:
                 logger.exception("Unhandled error in StrategyScheduler tick loop")
+            now_mono = time.monotonic()
+            if now_mono - self._last_reconcile_mono >= self._reconcile_interval:
+                self._last_reconcile_mono = now_mono
+                try:
+                    await self._execution.reconcile_open_orders()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception("Unhandled error during background fill reconciliation")
             try:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=self._tick_seconds)
             except TimeoutError:
@@ -208,15 +227,15 @@ class StrategyScheduler:
                 await self._persist_outcome(sched.schedule_id, summary)
                 return summary
 
-        # 3. Execute WorkflowGraph DAG with live quote + SQLite bar cache
-        market = LiveBrokerMarketDataProvider(self._broker, self._store)
+        # 3. Execute WorkflowGraph DAG with historical daily cache + live quote overlay
         wf_result = await self._runner.run(
             graph,
             run_id=run_id,
             mode=self._broker.mode,
             as_of_utc=now,
-            market=market,
+            market=self._market_data,
             portfolio=self._broker,
+            llm=self._llm,
         )
 
         if wf_result.halted_reason is not None:
@@ -272,8 +291,23 @@ class StrategyScheduler:
                     )
                 )
         elif sched.execution_policy == ExecutionPolicy.APPROVAL_REQUIRED:
+            await self._store.expire_stale_approvals(now)
             status_val = "awaiting_approval" if intents else "completed"
+            queued_ids: list[str] = []
             for intent in intents:
+                approval_id = compute_idempotency_key(intent)[:24]
+                proposal = PendingApproval(
+                    approval_id=approval_id,
+                    schedule_id=sched.schedule_id,
+                    schedule_name=sched.name,
+                    workflow_id=graph.id,
+                    intent=intent,
+                    status=ApprovalStatus.PENDING,
+                    created_at_utc=now,
+                    expires_at_utc=now + timedelta(minutes=30),
+                )
+                await self._store.insert_pending_approval(proposal)
+                queued_ids.append(approval_id)
                 msgs.append(
                     f"[APPROVAL_REQUIRED] {intent.side.value.upper()} {intent.symbol.canonical} qty={intent.quantity}"
                 )
@@ -284,7 +318,11 @@ class StrategyScheduler:
                         severity=AlertSeverity.WARNING,
                         title=f"Approval needed: {sched.name} ({len(intents)} intent(s))",
                         message="; ".join(msgs),
-                        details={"schedule_id": sched.schedule_id, "workflow_id": graph.id},
+                        details={
+                            "schedule_id": sched.schedule_id,
+                            "workflow_id": graph.id,
+                            "approval_ids": ",".join(queued_ids),
+                        },
                         occurred_at_utc=now,
                     )
                 )

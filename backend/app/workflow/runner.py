@@ -10,6 +10,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from app.domain.models import OrderIntent, TradingMode
+from app.workflow.llm import LLMClient
 from app.workflow.models import (
     NodeOutput,
     NodeRunRecord,
@@ -48,6 +49,7 @@ class WorkflowRunner:
         as_of_utc: datetime,
         market: MarketDataProvider,
         portfolio: PortfolioView,
+        llm: LLMClient | None = None,
     ) -> WorkflowRunResult:
         node_instances = validate_graph_nodes(graph)
         order = graph.topological_order()
@@ -88,6 +90,7 @@ class WorkflowRunner:
                 market=market,
                 portfolio=portfolio,
                 timeout_seconds=self._node_timeout_seconds,
+                llm=llm,
             )
 
             t0 = time.monotonic()

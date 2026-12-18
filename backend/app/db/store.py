@@ -10,10 +10,13 @@ from typing import Literal, cast
 import aiosqlite
 
 from app.domain.models import (
+    ApprovalStatus,
     KillSwitchState,
+    OrderIntent,
     OrderRecord,
     OrderSide,
     OrderStatus,
+    PendingApproval,
     Symbol,
     TradingMode,
 )
@@ -37,6 +40,8 @@ CREATE TABLE IF NOT EXISTS orders (
     limit_price TEXT,
     status TEXT NOT NULL,
     broker_order_id TEXT,
+    filled_qty TEXT NOT NULL DEFAULT '0',
+    avg_fill_price TEXT,
     rejection_reason TEXT,
     rationale TEXT NOT NULL,
     created_at_utc TEXT NOT NULL,
@@ -107,6 +112,38 @@ CREATE TABLE IF NOT EXISTS market_bars (
 );
 
 CREATE INDEX IF NOT EXISTS idx_market_bars_sym_ts ON market_bars (symbol, timestamp_utc DESC);
+
+CREATE TABLE IF NOT EXISTS daily_bars (
+    symbol TEXT NOT NULL,
+    trading_date TEXT NOT NULL,
+    timestamp_utc TEXT NOT NULL,
+    open TEXT NOT NULL,
+    high TEXT NOT NULL,
+    low TEXT NOT NULL,
+    close TEXT NOT NULL,
+    volume INTEGER NOT NULL,
+    fetched_at_utc TEXT NOT NULL,
+    PRIMARY KEY (symbol, trading_date)
+);
+
+CREATE INDEX IF NOT EXISTS idx_daily_bars_sym_ts ON daily_bars (symbol, timestamp_utc DESC);
+
+CREATE TABLE IF NOT EXISTS pending_approvals (
+    approval_id TEXT PRIMARY KEY,
+    schedule_id TEXT NOT NULL,
+    schedule_name TEXT NOT NULL,
+    workflow_id TEXT NOT NULL,
+    intent_json TEXT NOT NULL,
+    status TEXT NOT NULL,
+    decision_reason TEXT NOT NULL DEFAULT '',
+    order_idempotency_key TEXT,
+    created_at_utc TEXT NOT NULL,
+    expires_at_utc TEXT NOT NULL,
+    decided_at_utc TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_pending_approvals_status_created
+    ON pending_approvals (status, created_at_utc DESC);
 """
 
 
@@ -125,6 +162,13 @@ class StateStore:
         await conn.execute("PRAGMA journal_mode=WAL;")
         await conn.execute("PRAGMA synchronous=FULL;")
         await conn.executescript(SCHEMA_SQL)
+        # Idempotent additive schema migrations for pre-existing SQLite databases
+        async with conn.execute("PRAGMA table_info(orders)") as cur:
+            order_cols = {str(r["name"]) for r in await cur.fetchall()}
+        if "filled_qty" not in order_cols:
+            await conn.execute("ALTER TABLE orders ADD COLUMN filled_qty TEXT NOT NULL DEFAULT '0'")
+        if "avg_fill_price" not in order_cols:
+            await conn.execute("ALTER TABLE orders ADD COLUMN avg_fill_price TEXT")
         now_iso = datetime.now(UTC).isoformat()
         await conn.execute(
             """
@@ -194,6 +238,26 @@ class StateStore:
             rows = await cur.fetchall()
         return [_row_to_order(r) for r in rows]
 
+    async def list_reconcilable_orders(self, limit: int = 100) -> list[OrderRecord]:
+        """Return orders in non-terminal statuses eligible for broker fill reconciliation."""
+        conn = self._require_conn()
+        async with conn.execute(
+            """
+            SELECT * FROM orders
+            WHERE status IN (?, ?, ?)
+            ORDER BY created_at_utc DESC
+            LIMIT ?
+            """,
+            (
+                OrderStatus.SUBMITTED.value,
+                OrderStatus.PARTIALLY_FILLED.value,
+                OrderStatus.UNKNOWN_SUBMIT.value,
+                limit,
+            ),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [_row_to_order(r) for r in rows]
+
     async def insert_order(self, record: OrderRecord) -> bool:
         """Insert a new OrderRecord. Returns False if idempotency_key already exists."""
         conn = self._require_conn()
@@ -201,9 +265,9 @@ class StateStore:
             """
             INSERT OR IGNORE INTO orders (
                 idempotency_key, strategy_id, run_id, symbol, side, quantity,
-                order_kind, limit_price, status, broker_order_id, rejection_reason,
-                rationale, created_at_utc, updated_at_utc
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                order_kind, limit_price, status, broker_order_id, filled_qty,
+                avg_fill_price, rejection_reason, rationale, created_at_utc, updated_at_utc
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 record.idempotency_key,
@@ -216,6 +280,8 @@ class StateStore:
                 str(record.limit_price) if record.limit_price is not None else None,
                 record.status.value,
                 record.broker_order_id,
+                str(record.filled_qty),
+                str(record.avg_fill_price) if record.avg_fill_price is not None else None,
                 record.rejection_reason,
                 record.rationale,
                 record.created_at_utc.isoformat(),
@@ -231,6 +297,8 @@ class StateStore:
         *,
         status: OrderStatus,
         broker_order_id: str | None = None,
+        filled_qty: Decimal | None = None,
+        avg_fill_price: Decimal | None = None,
         rejection_reason: str | None = None,
     ) -> OrderRecord:
         conn = self._require_conn()
@@ -240,6 +308,8 @@ class StateStore:
             UPDATE orders
             SET status = ?,
                 broker_order_id = COALESCE(?, broker_order_id),
+                filled_qty = COALESCE(?, filled_qty),
+                avg_fill_price = COALESCE(?, avg_fill_price),
                 rejection_reason = COALESCE(?, rejection_reason),
                 updated_at_utc = ?
             WHERE idempotency_key = ?
@@ -247,6 +317,8 @@ class StateStore:
             (
                 status.value,
                 broker_order_id,
+                str(filled_qty) if filled_qty is not None else None,
+                str(avg_fill_price) if avg_fill_price is not None else None,
                 rejection_reason,
                 now.isoformat(),
                 idempotency_key,
@@ -620,6 +692,216 @@ class StateStore:
             for r in ordered
         ]
 
+    async def upsert_daily_bars(
+        self,
+        bars: list[tuple[Symbol, str, datetime, Decimal, Decimal, Decimal, Decimal, int]],
+        *,
+        fetched_at_utc: datetime | None = None,
+    ) -> None:
+        if not bars:
+            return
+        conn = self._require_conn()
+        fetched_iso = (fetched_at_utc or datetime.now(UTC)).astimezone(UTC).isoformat()
+        await conn.executemany(
+            """
+            INSERT INTO daily_bars (
+                symbol, trading_date, timestamp_utc, open, high, low, close, volume, fetched_at_utc
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(symbol, trading_date) DO UPDATE SET
+                timestamp_utc = excluded.timestamp_utc,
+                open = excluded.open,
+                high = excluded.high,
+                low = excluded.low,
+                close = excluded.close,
+                volume = excluded.volume,
+                fetched_at_utc = excluded.fetched_at_utc
+            """,
+            [
+                (
+                    sym.canonical,
+                    trading_date,
+                    ts.astimezone(UTC).isoformat(),
+                    str(open_p),
+                    str(high_p),
+                    str(low_p),
+                    str(close_p),
+                    vol,
+                    fetched_iso,
+                )
+                for sym, trading_date, ts, open_p, high_p, low_p, close_p, vol in bars
+            ],
+        )
+        await conn.commit()
+
+    async def list_daily_bars(
+        self,
+        symbol: Symbol,
+        *,
+        as_of_utc: datetime,
+        limit: int,
+    ) -> list[dict[str, str | int]]:
+        conn = self._require_conn()
+        cutoff = as_of_utc.astimezone(UTC).isoformat()
+        async with conn.execute(
+            """
+            SELECT symbol, trading_date, timestamp_utc, open, high, low, close, volume
+            FROM daily_bars
+            WHERE symbol = ? AND timestamp_utc <= ?
+            ORDER BY trading_date DESC
+            LIMIT ?
+            """,
+            (symbol.canonical, cutoff, limit),
+        ) as cur:
+            rows = await cur.fetchall()
+        ordered = list(rows)[::-1]
+        return [
+            {
+                "symbol": str(r["symbol"]),
+                "trading_date": str(r["trading_date"]),
+                "timestamp_utc": str(r["timestamp_utc"]),
+                "open": str(r["open"]),
+                "high": str(r["high"]),
+                "low": str(r["low"]),
+                "close": str(r["close"]),
+                "volume": int(r["volume"]),
+            }
+            for r in ordered
+        ]
+
+    async def get_daily_bars_fetched_at(self, symbol: Symbol) -> datetime | None:
+        conn = self._require_conn()
+        async with conn.execute(
+            "SELECT MAX(fetched_at_utc) AS latest FROM daily_bars WHERE symbol = ?",
+            (symbol.canonical,),
+        ) as cur:
+            row = await cur.fetchone()
+        if row is None or row["latest"] is None:
+            return None
+        return datetime.fromisoformat(str(row["latest"]))
+
+    async def insert_pending_approval(self, approval: PendingApproval) -> bool:
+        """Persist a new pending approval proposal. Returns False on duplicate approval_id."""
+        conn = self._require_conn()
+        cur = await conn.execute(
+            """
+            INSERT OR IGNORE INTO pending_approvals (
+                approval_id, schedule_id, schedule_name, workflow_id, intent_json,
+                status, decision_reason, order_idempotency_key,
+                created_at_utc, expires_at_utc, decided_at_utc
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                approval.approval_id,
+                approval.schedule_id,
+                approval.schedule_name,
+                approval.workflow_id,
+                approval.intent.model_dump_json(),
+                approval.status.value,
+                approval.decision_reason,
+                approval.order_idempotency_key,
+                approval.created_at_utc.astimezone(UTC).isoformat(),
+                approval.expires_at_utc.astimezone(UTC).isoformat(),
+                (
+                    approval.decided_at_utc.astimezone(UTC).isoformat()
+                    if approval.decided_at_utc is not None
+                    else None
+                ),
+            ),
+        )
+        await conn.commit()
+        return cur.rowcount == 1
+
+    async def get_pending_approval(self, approval_id: str) -> PendingApproval | None:
+        conn = self._require_conn()
+        async with conn.execute(
+            "SELECT * FROM pending_approvals WHERE approval_id = ?",
+            (approval_id,),
+        ) as cur:
+            row = await cur.fetchone()
+        return _row_to_pending_approval(row) if row is not None else None
+
+    async def list_pending_approvals(
+        self,
+        *,
+        status: ApprovalStatus | None = None,
+        limit: int = 50,
+    ) -> list[PendingApproval]:
+        conn = self._require_conn()
+        if status is not None:
+            query = """
+                SELECT * FROM pending_approvals
+                WHERE status = ?
+                ORDER BY created_at_utc DESC
+                LIMIT ?
+            """
+            params: tuple[object, ...] = (status.value, limit)
+        else:
+            query = """
+                SELECT * FROM pending_approvals
+                ORDER BY created_at_utc DESC
+                LIMIT ?
+            """
+            params = (limit,)
+        async with conn.execute(query, params) as cur:
+            rows = await cur.fetchall()
+        return [_row_to_pending_approval(r) for r in rows]
+
+    async def decide_pending_approval(
+        self,
+        approval_id: str,
+        *,
+        status: ApprovalStatus,
+        decision_reason: str = "",
+        order_idempotency_key: str | None = None,
+        decided_at_utc: datetime | None = None,
+    ) -> PendingApproval | None:
+        """Atomically transition a PENDING approval to a terminal decision; returns None if already decided."""
+        conn = self._require_conn()
+        decided_iso = (decided_at_utc or datetime.now(UTC)).astimezone(UTC).isoformat()
+        cur = await conn.execute(
+            """
+            UPDATE pending_approvals
+            SET status = ?,
+                decision_reason = ?,
+                order_idempotency_key = COALESCE(?, order_idempotency_key),
+                decided_at_utc = ?
+            WHERE approval_id = ? AND status = ?
+            """,
+            (
+                status.value,
+                decision_reason,
+                order_idempotency_key,
+                decided_iso,
+                approval_id,
+                ApprovalStatus.PENDING.value,
+            ),
+        )
+        await conn.commit()
+        if cur.rowcount == 0:
+            return None
+        return await self.get_pending_approval(approval_id)
+
+    async def expire_stale_approvals(self, now_utc: datetime) -> int:
+        conn = self._require_conn()
+        now_iso = now_utc.astimezone(UTC).isoformat()
+        cur = await conn.execute(
+            """
+            UPDATE pending_approvals
+            SET status = ?,
+                decision_reason = 'expired',
+                decided_at_utc = ?
+            WHERE status = ? AND expires_at_utc <= ?
+            """,
+            (
+                ApprovalStatus.EXPIRED.value,
+                now_iso,
+                ApprovalStatus.PENDING.value,
+                now_iso,
+            ),
+        )
+        await conn.commit()
+        return cur.rowcount
+
 
 def _row_to_schedule_dict(row: aiosqlite.Row) -> dict[str, object]:
     return {
@@ -643,6 +925,8 @@ def _row_to_schedule_dict(row: aiosqlite.Row) -> dict[str, object]:
 def _row_to_order(row: aiosqlite.Row) -> OrderRecord:
     order_kind = cast(Literal["market", "limit"], str(row["order_kind"]))
     raw_limit = row["limit_price"]
+    raw_filled = row["filled_qty"]
+    raw_avg = row["avg_fill_price"]
     return OrderRecord(
         idempotency_key=str(row["idempotency_key"]),
         strategy_id=str(row["strategy_id"]),
@@ -656,10 +940,32 @@ def _row_to_order(row: aiosqlite.Row) -> OrderRecord:
         broker_order_id=(
             str(row["broker_order_id"]) if row["broker_order_id"] is not None else None
         ),
+        filled_qty=Decimal(str(raw_filled)) if raw_filled is not None else Decimal("0"),
+        avg_fill_price=Decimal(str(raw_avg)) if raw_avg is not None else None,
         rejection_reason=(
             str(row["rejection_reason"]) if row["rejection_reason"] is not None else None
         ),
         rationale=str(row["rationale"]),
         created_at_utc=datetime.fromisoformat(str(row["created_at_utc"])),
         updated_at_utc=datetime.fromisoformat(str(row["updated_at_utc"])),
+    )
+
+
+def _row_to_pending_approval(row: aiosqlite.Row) -> PendingApproval:
+    raw_decided = row["decided_at_utc"]
+    raw_idem = row["order_idempotency_key"]
+    return PendingApproval(
+        approval_id=str(row["approval_id"]),
+        schedule_id=str(row["schedule_id"]),
+        schedule_name=str(row["schedule_name"]),
+        workflow_id=str(row["workflow_id"]),
+        intent=OrderIntent.model_validate_json(str(row["intent_json"])),
+        status=ApprovalStatus(str(row["status"])),
+        decision_reason=str(row["decision_reason"]),
+        order_idempotency_key=str(raw_idem) if raw_idem is not None else None,
+        created_at_utc=datetime.fromisoformat(str(row["created_at_utc"])),
+        expires_at_utc=datetime.fromisoformat(str(row["expires_at_utc"])),
+        decided_at_utc=(
+            datetime.fromisoformat(str(raw_decided)) if raw_decided is not None else None
+        ),
     )

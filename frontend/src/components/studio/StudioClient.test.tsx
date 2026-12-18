@@ -469,4 +469,121 @@ describe("StudioClient visual workflow editor & backtest runner", () => {
       await screen.findByText(/실행 완료 \[dry_run\] — intents:1, submitted:0, rejected:0/),
     ).toBeInTheDocument();
   });
+
+  it("loads real KIS daily bars via API and enables backtesting custom tickers without built-in samples", async () => {
+    const user = userEvent.setup();
+    const fetchedBarUrls: string[] = [];
+    const submittedBars: OHLCVBar[][] = [];
+    const realBars: OHLCVBar[] = [
+      {
+        symbol: { exchange: "NASDAQ", ticker: "TSLA" },
+        timestamp_utc: "2026-12-10T21:00:00Z",
+        open: "350.00",
+        high: "360.00",
+        low: "345.00",
+        close: "355.00",
+        volume: 50000000,
+      },
+      {
+        symbol: { exchange: "NASDAQ", ticker: "TSLA" },
+        timestamp_utc: "2026-12-11T21:00:00Z",
+        open: "356.00",
+        high: "370.00",
+        low: "354.00",
+        close: "368.00",
+        volume: 55000000,
+      },
+    ];
+
+    renderStudio(
+      new SignalLoomApiClient("http://test", async (input, init) => {
+        const url = String(input);
+        if (url.endsWith("/system/status")) {
+          return jsonResponse({
+            trading_mode: "paper",
+            broker: "kis",
+            kill_switch: { active: false, reason: "", updated_at_utc: "2026-12-14T01:00:00Z" },
+          });
+        }
+        if (url.includes("/api/v1/market/bars/NASDAQ/TSLA")) {
+          fetchedBarUrls.push(url);
+          return jsonResponse({
+            symbol: { exchange: "NASDAQ", ticker: "TSLA" },
+            bars: realBars,
+            source: "broker",
+            as_of_utc: "2026-12-17T03:00:00Z",
+          });
+        }
+        if (url.endsWith("/backtests/run") && init?.method === "POST") {
+          const payload = JSON.parse(String(init.body)) as { bars: OHLCVBar[] };
+          submittedBars.push(payload.bars);
+          return jsonResponse({
+            run_id: "bt-real-tsla",
+            workflow_id: "us-aapl-momentum",
+            bar_count: payload.bars.length,
+            equity_curve: [
+              {
+                timestamp_utc: "2026-12-10T21:00:00Z",
+                equity_krw: "10000000",
+                equity_usd: "10000.00",
+                cash_krw: "10000000",
+                cash_usd: "10000.00",
+                drawdown_krw_pct: "0",
+                drawdown_usd_pct: "0",
+              },
+              {
+                timestamp_utc: "2026-12-11T21:00:00Z",
+                equity_krw: "10000000",
+                equity_usd: "10350.00",
+                cash_krw: "10000000",
+                cash_usd: "10350.00",
+                drawdown_krw_pct: "0",
+                drawdown_usd_pct: "0",
+              },
+            ],
+            fills: [],
+            rejected_orders: [],
+            metrics: {
+              total_return_krw_pct: "0",
+              total_return_usd_pct: "3.5000",
+              max_drawdown_krw_pct: "0",
+              max_drawdown_usd_pct: "0",
+              total_fills: 0,
+              closed_trades: 0,
+              winning_trades: 0,
+              losing_trades: 0,
+              win_rate_pct: "0",
+              total_commission_krw: "0",
+              total_commission_usd: "0",
+              total_tax_krw: "0",
+              total_tax_usd: "0",
+              final_equity_krw: "10000000",
+              final_equity_usd: "10350.00",
+            },
+          });
+        }
+        return jsonResponse([]);
+      }),
+    );
+
+    await user.click(screen.getByRole("radio", { name: /애플/ }));
+    await user.click(screen.getByTestId("expert-mode"));
+    const tickerInput = screen.getByLabelText("종목코드");
+    await user.clear(tickerInput);
+    await user.type(tickerInput, "TSLA");
+
+    // Sample mode disables backtest for TSLA (no built-in sample)
+    expect(screen.getByTestId("run-backtest-btn")).toBeDisabled();
+
+    // Switching to real KIS daily bars enables backtest for TSLA!
+    await user.click(screen.getByRole("radio", { name: "실제 KIS 일봉 (120일)" }));
+    expect(screen.getByTestId("run-backtest-btn")).toBeEnabled();
+    expect(screen.getByTestId("sample-source")).toHaveTextContent(/실제 KIS 일봉.*NASDAQ:TSLA.*USD/);
+
+    await user.click(screen.getByTestId("run-backtest-btn"));
+    expect(await screen.findByTestId("bt-total-return")).toHaveTextContent("+3.5000%");
+    expect(fetchedBarUrls).toHaveLength(1);
+    expect(fetchedBarUrls[0]).toContain("limit=120");
+    expect(submittedBars).toEqual([realBars]);
+  });
 });

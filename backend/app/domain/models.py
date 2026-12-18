@@ -58,6 +58,13 @@ class OrderStatus(StrEnum):
     UNKNOWN_SUBMIT = "unknown_submit"
 
 
+class ApprovalStatus(StrEnum):
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    EXPIRED = "expired"
+
+
 def _require_tz_aware(value: datetime) -> datetime:
     if value.tzinfo is None or value.utcoffset() is None:
         raise ValueError("Timestamp must be timezone-aware (UTC recommended).")
@@ -295,6 +302,48 @@ class BrokerOrderAck(BaseModel):
         return _require_tz_aware(v)
 
 
+class BrokerOrderFill(BaseModel):
+    """Normalized broker execution snapshot for one broker order ID."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    broker_order_id: str = Field(min_length=1, max_length=64)
+    symbol: Symbol
+    side: OrderSide
+    order_qty: Decimal = Field(ge=Decimal("0"))
+    filled_qty: Decimal = Field(ge=Decimal("0"))
+    remaining_qty: Decimal = Field(ge=Decimal("0"))
+    avg_fill_price: Decimal | None = Field(default=None, ge=Decimal("0"))
+    status: OrderStatus
+    rejection_reason: str | None = None
+    as_of_utc: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @field_validator("as_of_utc")
+    @classmethod
+    def _check_tz(cls, v: datetime) -> datetime:
+        return _require_tz_aware(v)
+
+
+class ReconciliationSummary(BaseModel):
+    """Result summary for one ExecutionEngine.reconcile_open_orders pass."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    checked: int = Field(ge=0)
+    updated: int = Field(ge=0)
+    filled: int = Field(ge=0)
+    partially_filled: int = Field(ge=0)
+    cancelled: int = Field(ge=0)
+    rejected: int = Field(ge=0)
+    unchanged: int = Field(ge=0)
+    as_of_utc: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @field_validator("as_of_utc")
+    @classmethod
+    def _check_tz(cls, v: datetime) -> datetime:
+        return _require_tz_aware(v)
+
+
 class OrderRecord(BaseModel):
     """Persisted order lifecycle record."""
 
@@ -310,6 +359,8 @@ class OrderRecord(BaseModel):
     limit_price: Decimal | None = None
     status: OrderStatus
     broker_order_id: str | None = None
+    filled_qty: Decimal = Decimal("0")
+    avg_fill_price: Decimal | None = None
     rejection_reason: str | None = None
     rationale: str = ""
     created_at_utc: datetime
@@ -324,3 +375,31 @@ class KillSwitchState(BaseModel):
     active: bool
     reason: str = ""
     updated_at_utc: datetime
+
+
+class PendingApproval(BaseModel):
+    """Persisted human-in-the-loop order approval proposal (APPROVAL_REQUIRED)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    approval_id: str = Field(min_length=8, max_length=64)
+    schedule_id: str = Field(min_length=1, max_length=64)
+    schedule_name: str = Field(min_length=1, max_length=128)
+    workflow_id: str = Field(min_length=1, max_length=64)
+    intent: OrderIntent
+    status: ApprovalStatus = ApprovalStatus.PENDING
+    decision_reason: str = ""
+    order_idempotency_key: str | None = None
+    created_at_utc: datetime
+    expires_at_utc: datetime
+    decided_at_utc: datetime | None = None
+
+    @field_validator("created_at_utc", "expires_at_utc")
+    @classmethod
+    def _check_required_tz(cls, v: datetime) -> datetime:
+        return _require_tz_aware(v)
+
+    @field_validator("decided_at_utc")
+    @classmethod
+    def _check_optional_tz(cls, v: datetime | None) -> datetime | None:
+        return _require_tz_aware(v) if v is not None else None

@@ -497,4 +497,188 @@ describe("DashboardClient behavioral & safety guarantees (F.2, F.3, D.1)", () =>
     });
     expect(screen.getByTestId("order-preview")).toHaveTextContent("$212.50");
   });
+
+  it("reconciles open orders via POST /api/v1/orders/reconcile, displays avg fill price, and removes Cancel button", async () => {
+    const user = userEvent.setup();
+    let reconciled = false;
+    let reconcileCalls = 0;
+
+    const fakeFetch: FetchLike = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/system/status")) {
+        return jsonResponse({
+          trading_mode: "paper",
+          broker: "kis",
+          kill_switch: { active: false, reason: "", updated_at_utc: "2026-12-17T01:00:00Z" },
+        });
+      }
+      if (url.endsWith("/api/v1/account/summary")) return jsonResponse(defaultAccountPayload());
+      if (url.endsWith("/api/v1/orders/reconcile") && init?.method === "POST") {
+        reconcileCalls += 1;
+        reconciled = true;
+        return jsonResponse({
+          checked: 1,
+          updated: 1,
+          filled: 1,
+          partially_filled: 0,
+          cancelled: 0,
+          rejected: 0,
+          unchanged: 0,
+          as_of_utc: "2026-12-17T01:05:00Z",
+        });
+      }
+      if (url.includes("/api/v1/orders?")) {
+        return jsonResponse([
+          {
+            idempotency_key: "reconcile-test-key-0001",
+            strategy_id: "samsung-auto",
+            run_id: "run-1",
+            symbol: { exchange: "KRX", ticker: "005930" },
+            side: "buy",
+            quantity: "5",
+            order_kind: "market",
+            limit_price: null,
+            status: reconciled ? "filled" : "submitted",
+            broker_order_id: "0000022193",
+            filled_qty: reconciled ? "5" : "0",
+            avg_fill_price: reconciled ? "176720" : null,
+            rejection_reason: null,
+            rationale: "auto",
+            created_at_utc: "2026-12-17T01:00:00Z",
+            updated_at_utc: "2026-12-17T01:05:00Z",
+          },
+        ]);
+      }
+      return jsonResponse([]);
+    };
+
+    renderDashboard(new SignalLoomApiClient("http://test", fakeFetch));
+    expect(await screen.findByRole("button", { name: "취소" })).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("reconcile-orders-btn"));
+    await waitFor(() => expect(reconcileCalls).toBe(1));
+    expect(await screen.findByText("176,720 KRW")).toBeInTheDocument();
+    expect(screen.getByText("5/5")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "취소" })).not.toBeInTheDocument();
+  });
+
+  it("renders pending APPROVAL_REQUIRED proposals and executes one-click approve and decline", async () => {
+    const user = userEvent.setup();
+    let pendingItems = [
+      {
+        approval_id: "appr-live-0001",
+        schedule_id: "sched-samsung-appr",
+        schedule_name: "삼성전자 · 내 승인 후 주문",
+        workflow_id: "wf-samsung",
+        intent: {
+          strategy_id: "wf-samsung",
+          run_id: "run-1",
+          symbol: { exchange: "KRX", ticker: "005930" },
+          side: "buy",
+          quantity: "1",
+          spec: { kind: "market" },
+          reference_price: "177000",
+          rationale: "SMA 돌파",
+          created_at_utc: "2026-12-18T00:10:00Z",
+        },
+        status: "pending",
+        decision_reason: "",
+        order_idempotency_key: null,
+        created_at_utc: "2026-12-18T00:10:00Z",
+        expires_at_utc: "2026-12-18T00:40:00Z",
+        decided_at_utc: null,
+      },
+      {
+        approval_id: "appr-live-0002",
+        schedule_id: "sched-aapl-appr",
+        schedule_name: "애플 · 내 승인 후 주문",
+        workflow_id: "wf-aapl",
+        intent: {
+          strategy_id: "wf-aapl",
+          run_id: "run-2",
+          symbol: { exchange: "NASDAQ", ticker: "AAPL" },
+          side: "sell",
+          quantity: "2",
+          spec: { kind: "limit", limit_price: "325.00" },
+          reference_price: "325.00",
+          rationale: "목표가 도달",
+          created_at_utc: "2026-12-18T00:11:00Z",
+        },
+        status: "pending",
+        decision_reason: "",
+        order_idempotency_key: null,
+        created_at_utc: "2026-12-18T00:11:00Z",
+        expires_at_utc: "2026-12-18T00:41:00Z",
+        decided_at_utc: null,
+      },
+    ];
+    const decisions: string[] = [];
+
+    const fakeFetch: FetchLike = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/system/status")) {
+        return jsonResponse({
+          trading_mode: "paper",
+          broker: "kis",
+          kill_switch: { active: false, reason: "", updated_at_utc: "2026-12-18T00:10:00Z" },
+        });
+      }
+      if (url.endsWith("/api/v1/account/summary")) return jsonResponse(defaultAccountPayload());
+      if (url.includes("/api/v1/approvals?approval_status=pending")) {
+        return jsonResponse(pendingItems);
+      }
+      if (url.endsWith("/api/v1/approvals/appr-live-0001/approve") && init?.method === "POST") {
+        decisions.push("approve:appr-live-0001");
+        const target = pendingItems[0]!;
+        pendingItems = pendingItems.filter((x) => x.approval_id !== "appr-live-0001");
+        return jsonResponse({
+          approval: { ...target, status: "approved", decided_at_utc: "2026-12-18T00:12:00Z" },
+          order: {
+            idempotency_key: "approved-order-key-0001",
+            strategy_id: "wf-samsung",
+            run_id: "run-1",
+            symbol: { exchange: "KRX", ticker: "005930" },
+            side: "buy",
+            quantity: "1",
+            order_kind: "market",
+            limit_price: null,
+            status: "submitted",
+            broker_order_id: "0000099999",
+            filled_qty: "0",
+            avg_fill_price: null,
+            rejection_reason: null,
+            rationale: "SMA 돌파",
+            created_at_utc: "2026-12-18T00:12:00Z",
+            updated_at_utc: "2026-12-18T00:12:00Z",
+          },
+        });
+      }
+      if (url.endsWith("/api/v1/approvals/appr-live-0002/reject") && init?.method === "POST") {
+        decisions.push("reject:appr-live-0002");
+        const target = pendingItems.find((x) => x.approval_id === "appr-live-0002")!;
+        pendingItems = pendingItems.filter((x) => x.approval_id !== "appr-live-0002");
+        return jsonResponse({
+          ...target,
+          status: "rejected",
+          decision_reason: "dashboard_declined",
+          decided_at_utc: "2026-12-18T00:13:00Z",
+        });
+      }
+      return jsonResponse([]);
+    };
+
+    renderDashboard(new SignalLoomApiClient("http://test", fakeFetch));
+    expect(await screen.findByTestId("pending-approvals-panel")).toBeVisible();
+    expect(screen.getByText("대기 2건")).toBeVisible();
+
+    await user.click(screen.getByTestId("approve-order-appr-live-0001"));
+    await waitFor(() => expect(decisions).toContain("approve:appr-live-0001"));
+    expect(await screen.findByText("대기 1건")).toBeVisible();
+
+    await user.click(screen.getByTestId("reject-order-appr-live-0002"));
+    await waitFor(() => expect(decisions).toContain("reject:appr-live-0002"));
+    await waitFor(() =>
+      expect(screen.queryByTestId("pending-approvals-panel")).not.toBeInTheDocument(),
+    );
+  });
 });

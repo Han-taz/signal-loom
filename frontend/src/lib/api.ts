@@ -3,22 +3,30 @@ import type { z } from "zod";
 import {
   AccountSnapshotSchema,
   ApiErrorBodySchema,
+  ApprovalExecuteResponseSchema,
   KillSwitchStateSchema,
   OrderIntentRequestSchema,
   OrderListSchema,
   OrderRecordSchema,
+  PendingApprovalListSchema,
+  PendingApprovalSchema,
   QuoteSchema,
+  ReconciliationSummarySchema,
   SystemStatusSchema,
   type AccountSnapshot,
+  type ApprovalExecuteResponse,
   type Exchange,
   type KillSwitchState,
   type OrderIntentRequest,
   type OrderRecord,
+  type PendingApproval,
   type Quote,
+  type ReconciliationSummary,
   type SystemStatus,
 } from "@/lib/schemas";
 import {
   BacktestResultSchema,
+  MarketBarsResponseSchema,
   NodeTypeDescriptorListSchema,
   ScheduleCreateRequestSchema,
   StrategyRunSummarySchema,
@@ -28,6 +36,7 @@ import {
   WorkflowGraphSchema,
   type BacktestResult,
   type BacktestRunRequest,
+  type MarketBarsResponse,
   type NodeTypeDescriptor,
   type ScheduleCreateRequest,
   type StrategyRunSummary,
@@ -160,6 +169,25 @@ export class SignalLoomApiClient {
     );
   }
 
+  getMarketBars(
+    exchange: Exchange,
+    ticker: string,
+    limit = 120,
+    refresh = false,
+    signal?: AbortSignal,
+  ): Promise<MarketBarsResponse> {
+    const encodedTicker = encodeURIComponent(ticker.trim().toUpperCase());
+    const qs = new URLSearchParams({
+      limit: String(limit),
+      ...(refresh ? { refresh: "true" } : {}),
+    });
+    return this.request(
+      `/api/v1/market/bars/${exchange}/${encodedTicker}?${qs.toString()}`,
+      MarketBarsResponseSchema,
+      { method: "GET", signal },
+    );
+  }
+
   listOrders(limit = 50, signal?: AbortSignal): Promise<OrderRecord[]> {
     return this.request(`/api/v1/orders?limit=${limit}`, OrderListSchema, {
       method: "GET",
@@ -187,6 +215,54 @@ export class SignalLoomApiClient {
       `/api/v1/orders/${encodeURIComponent(idempotencyKey)}/cancel`,
       OrderRecordSchema,
       { method: "POST", signal },
+    );
+  }
+
+  reconcileOrders(signal?: AbortSignal): Promise<ReconciliationSummary> {
+    return this.request(
+      "/api/v1/orders/reconcile",
+      ReconciliationSummarySchema,
+      { method: "POST", signal },
+    );
+  }
+
+  listPendingApprovals(signal?: AbortSignal): Promise<PendingApproval[]> {
+    return this.request(
+      "/api/v1/approvals?approval_status=pending&limit=50",
+      PendingApprovalListSchema,
+      { method: "GET", signal },
+    );
+  }
+
+  approvePendingOrder(
+    approvalId: string,
+    reason = "",
+    signal?: AbortSignal,
+  ): Promise<ApprovalExecuteResponse> {
+    return this.request(
+      `/api/v1/approvals/${encodeURIComponent(approvalId)}/approve`,
+      ApprovalExecuteResponseSchema,
+      {
+        method: "POST",
+        body: JSON.stringify({ reason }),
+        signal,
+      },
+    );
+  }
+
+  rejectPendingOrder(
+    approvalId: string,
+    reason = "",
+    signal?: AbortSignal,
+  ): Promise<PendingApproval> {
+    return this.request(
+      `/api/v1/approvals/${encodeURIComponent(approvalId)}/reject`,
+      PendingApprovalSchema,
+      {
+        method: "POST",
+        body: JSON.stringify({ reason }),
+        signal,
+      },
     );
   }
 

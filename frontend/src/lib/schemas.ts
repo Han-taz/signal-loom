@@ -95,6 +95,8 @@ export const OrderRecordSchema = z.object({
   limit_price: DecimalStringSchema.nullable(),
   status: OrderStatusSchema,
   broker_order_id: z.string().nullable(),
+  filled_qty: DecimalStringSchema.default("0"),
+  avg_fill_price: DecimalStringSchema.nullable().default(null),
   rejection_reason: z.string().nullable(),
   rationale: z.string(),
   created_at_utc: z.string().datetime({ offset: true }),
@@ -103,6 +105,61 @@ export const OrderRecordSchema = z.object({
 export type OrderRecord = z.infer<typeof OrderRecordSchema>;
 
 export const OrderListSchema = z.array(OrderRecordSchema);
+
+export const ReconciliationSummarySchema = z.object({
+  checked: z.number().int().nonnegative(),
+  updated: z.number().int().nonnegative(),
+  filled: z.number().int().nonnegative(),
+  partially_filled: z.number().int().nonnegative(),
+  cancelled: z.number().int().nonnegative(),
+  rejected: z.number().int().nonnegative(),
+  unchanged: z.number().int().nonnegative(),
+  as_of_utc: z.string().datetime({ offset: true }),
+});
+export type ReconciliationSummary = z.infer<typeof ReconciliationSummarySchema>;
+
+export const ApprovalStatusSchema = z.enum([
+  "pending",
+  "approved",
+  "rejected",
+  "expired",
+]);
+export type ApprovalStatus = z.infer<typeof ApprovalStatusSchema>;
+
+export const PendingApprovalSchema = z.object({
+  approval_id: z.string().min(8),
+  schedule_id: z.string().min(1),
+  schedule_name: z.string().min(1),
+  workflow_id: z.string().min(1),
+  intent: z.object({
+    strategy_id: z.string(),
+    run_id: z.string(),
+    symbol: SymbolSchema,
+    side: OrderSideSchema,
+    quantity: DecimalStringSchema,
+    spec: z.discriminatedUnion("kind", [
+      z.object({ kind: z.literal("market") }),
+      z.object({ kind: z.literal("limit"), limit_price: DecimalStringSchema }),
+    ]),
+    reference_price: DecimalStringSchema,
+    rationale: z.string(),
+    created_at_utc: z.string().datetime({ offset: true }),
+  }),
+  status: ApprovalStatusSchema,
+  decision_reason: z.string(),
+  order_idempotency_key: z.string().nullable(),
+  created_at_utc: z.string().datetime({ offset: true }),
+  expires_at_utc: z.string().datetime({ offset: true }),
+  decided_at_utc: z.string().datetime({ offset: true }).nullable(),
+});
+export type PendingApproval = z.infer<typeof PendingApprovalSchema>;
+export const PendingApprovalListSchema = z.array(PendingApprovalSchema);
+
+export const ApprovalExecuteResponseSchema = z.object({
+  approval: PendingApprovalSchema,
+  order: OrderRecordSchema,
+});
+export type ApprovalExecuteResponse = z.infer<typeof ApprovalExecuteResponseSchema>;
 
 export const OrderSpecSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("market") }),

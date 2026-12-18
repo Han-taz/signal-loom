@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import asyncio
+from datetime import UTC, datetime, timedelta
 
-from app.brokers.base import BrokerAdapter
+from app.brokers.base import BrokerAdapter, OrderFillProvider
 from app.db.store import StateStore
 from app.domain.errors import (
     BrokerRejectedError,
@@ -13,15 +14,28 @@ from app.domain.errors import (
     RiskRejectedError,
 )
 from app.domain.models import (
+    ApprovalStatus,
+    BrokerOrderFill,
     LimitOrderSpec,
     OrderIntent,
     OrderRecord,
     OrderStatus,
+    PendingApproval,
+    ReconciliationSummary,
     RiskRejected,
     Symbol,
 )
 from app.engine.risk import RiskManager, compute_idempotency_key
 from app.notifications.base import AlertEvent, AlertSeverity, CompositeNotifier, Notifier
+
+_TERMINAL_ORDER_STATUSES = frozenset(
+    {OrderStatus.FILLED, OrderStatus.CANCELLED, OrderStatus.REJECTED}
+)
+
+
+def _normalize_odno(broker_order_id: str) -> str:
+    stripped = broker_order_id.strip().lstrip("0")
+    return stripped or "0"
 
 
 class ExecutionEngine:
@@ -38,6 +52,8 @@ class ExecutionEngine:
         self._risk = risk_manager
         self._store = store
         self._notifier: Notifier = notifier or CompositeNotifier()
+        self._reconcile_lock = asyncio.Lock()
+        self._approval_lock = asyncio.Lock()
 
     async def process_intent(
         self,
@@ -206,6 +222,10 @@ class ExecutionEngine:
         record = await self._store.get_order(idempotency_key)
         if record is None:
             raise KeyError(f"Order not found: {idempotency_key!r}")
+        if record.status in _TERMINAL_ORDER_STATUSES:
+            raise BrokerRejectedError(
+                f"Order {idempotency_key!r} is already in terminal state {record.status.value}."
+            )
         if record.broker_order_id is None:
             raise ValueError(f"Order {idempotency_key!r} has no broker_order_id to cancel.")
 
@@ -229,3 +249,210 @@ class ExecutionEngine:
             )
         )
         return cancelled
+
+    async def reconcile_open_orders(
+        self,
+        *,
+        now_utc: datetime | None = None,
+    ) -> ReconciliationSummary:
+        """Sync non-terminal persisted orders against broker execution history."""
+        now = (now_utc or datetime.now(UTC)).astimezone(UTC)
+        async with self._reconcile_lock:
+            open_orders = await self._store.list_reconcilable_orders(limit=100)
+            if not open_orders or not isinstance(self._broker, OrderFillProvider):
+                return ReconciliationSummary(
+                    checked=len(open_orders),
+                    updated=0,
+                    filled=0,
+                    partially_filled=0,
+                    cancelled=0,
+                    rejected=0,
+                    unchanged=len(open_orders),
+                    as_of_utc=now,
+                )
+
+            earliest = min(o.created_at_utc.astimezone(UTC) for o in open_orders)
+            start_utc = max(earliest - timedelta(days=1), now - timedelta(days=89))
+            has_kr = any(o.symbol.exchange.is_domestic_kr for o in open_orders)
+            has_us = any(not o.symbol.exchange.is_domestic_kr for o in open_orders)
+
+            fills_by_key: dict[tuple[bool, str], BrokerOrderFill] = {}
+            if has_kr:
+                for kr_fill in await self._broker.list_order_fills(
+                    start_date_utc=start_utc, end_date_utc=now, overseas=False
+                ):
+                    fills_by_key[(True, _normalize_odno(kr_fill.broker_order_id))] = kr_fill
+            if has_us:
+                for us_fill in await self._broker.list_order_fills(
+                    start_date_utc=start_utc, end_date_utc=now, overseas=True
+                ):
+                    fills_by_key[(False, _normalize_odno(us_fill.broker_order_id))] = us_fill
+
+            updated = 0
+            filled_cnt = 0
+            partial_cnt = 0
+            cancelled_cnt = 0
+            rejected_cnt = 0
+            unchanged = 0
+
+            for order in open_orders:
+                if not order.broker_order_id:
+                    unchanged += 1
+                    continue
+                matched = fills_by_key.get(
+                    (order.symbol.exchange.is_domestic_kr, _normalize_odno(order.broker_order_id))
+                )
+                if matched is None:
+                    unchanged += 1
+                    continue
+
+                next_status = matched.status
+                # Never regress a PARTIALLY_FILLED order back to plain SUBMITTED
+                if (
+                    order.status == OrderStatus.PARTIALLY_FILLED
+                    and next_status == OrderStatus.SUBMITTED
+                ):
+                    next_status = OrderStatus.PARTIALLY_FILLED
+
+                next_filled = max(order.filled_qty, matched.filled_qty)
+                next_avg = matched.avg_fill_price or order.avg_fill_price
+                next_reason = matched.rejection_reason or order.rejection_reason
+
+                changed = (
+                    next_status != order.status
+                    or next_filled != order.filled_qty
+                    or next_avg != order.avg_fill_price
+                    or next_reason != order.rejection_reason
+                )
+                if not changed:
+                    unchanged += 1
+                    continue
+
+                await self._store.update_order_status(
+                    order.idempotency_key,
+                    status=next_status,
+                    filled_qty=next_filled,
+                    avg_fill_price=next_avg,
+                    rejection_reason=next_reason,
+                )
+                updated += 1
+                if next_status == OrderStatus.FILLED:
+                    filled_cnt += 1
+                    if order.status != OrderStatus.FILLED:
+                        price_txt = f" @ {next_avg}" if next_avg is not None else ""
+                        await self._notifier.send(
+                            AlertEvent(
+                                kind="order_filled",
+                                severity=AlertSeverity.INFO,
+                                title=f"Order filled: {order.side.value.upper()} {order.symbol.canonical}",
+                                message=f"Filled {next_filled}/{order.quantity}{price_txt}.",
+                                details={
+                                    "broker_order_id": order.broker_order_id,
+                                    "filled_qty": str(next_filled),
+                                    "avg_fill_price": str(next_avg) if next_avg is not None else "",
+                                },
+                                occurred_at_utc=now,
+                            )
+                        )
+                elif next_status == OrderStatus.PARTIALLY_FILLED:
+                    partial_cnt += 1
+                elif next_status == OrderStatus.CANCELLED:
+                    cancelled_cnt += 1
+                elif next_status == OrderStatus.REJECTED:
+                    rejected_cnt += 1
+
+            return ReconciliationSummary(
+                checked=len(open_orders),
+                updated=updated,
+                filled=filled_cnt,
+                partially_filled=partial_cnt,
+                cancelled=cancelled_cnt,
+                rejected=rejected_cnt,
+                unchanged=unchanged,
+                as_of_utc=now,
+            )
+
+    async def approve_pending_order(
+        self,
+        approval_id: str,
+        *,
+        reason: str = "",
+        now_utc: datetime | None = None,
+    ) -> tuple[PendingApproval, OrderRecord]:
+        """Approve a pending order proposal and execute strictly through process_intent (B.1)."""
+        now = (now_utc or datetime.now(UTC)).astimezone(UTC)
+        async with self._approval_lock:
+            approval = await self._store.get_pending_approval(approval_id)
+            if approval is None:
+                raise KeyError(f"Approval not found: {approval_id!r}")
+            if approval.status != ApprovalStatus.PENDING:
+                raise BrokerRejectedError(
+                    f"Approval {approval_id!r} is already {approval.status.value}."
+                )
+            if approval.expires_at_utc <= now:
+                await self._store.decide_pending_approval(
+                    approval_id,
+                    status=ApprovalStatus.EXPIRED,
+                    decision_reason="expired",
+                    decided_at_utc=now,
+                )
+                raise BrokerRejectedError(f"Approval {approval_id!r} has expired.")
+
+            # Fail closed on active Kill Switch before creating any order audit record
+            ks = await self._store.get_kill_switch()
+            if ks.active:
+                raise KillSwitchActiveError(
+                    f"Approval {approval_id!r} blocked by active Kill Switch ({ks.reason or 'no reason'})."
+                )
+
+            # Re-run full RiskManager, Kill Switch, and idempotency checks at approval time
+            order = await self.process_intent(approval.intent, now_utc=now)
+            decided = await self._store.decide_pending_approval(
+                approval_id,
+                status=ApprovalStatus.APPROVED,
+                decision_reason=reason or "operator_approved",
+                order_idempotency_key=order.idempotency_key,
+                decided_at_utc=now,
+            )
+            if decided is None:
+                latest = await self._store.get_pending_approval(approval_id)
+                assert latest is not None
+                return latest, order
+            return decided, order
+
+    async def reject_pending_order(
+        self,
+        approval_id: str,
+        *,
+        reason: str = "",
+        now_utc: datetime | None = None,
+    ) -> PendingApproval:
+        """Decline a pending order proposal without touching the broker."""
+        now = (now_utc or datetime.now(UTC)).astimezone(UTC)
+        async with self._approval_lock:
+            approval = await self._store.get_pending_approval(approval_id)
+            if approval is None:
+                raise KeyError(f"Approval not found: {approval_id!r}")
+            if approval.status != ApprovalStatus.PENDING:
+                raise BrokerRejectedError(
+                    f"Approval {approval_id!r} is already {approval.status.value}."
+                )
+            decided = await self._store.decide_pending_approval(
+                approval_id,
+                status=ApprovalStatus.REJECTED,
+                decision_reason=reason or "operator_rejected",
+                decided_at_utc=now,
+            )
+            if decided is None:
+                raise BrokerRejectedError(f"Approval {approval_id!r} is no longer pending.")
+            await self._notifier.send(
+                AlertEvent(
+                    kind="approval_rejected",
+                    severity=AlertSeverity.INFO,
+                    title=f"Approval declined: {approval.intent.symbol.canonical}",
+                    message=decided.decision_reason,
+                    details={"approval_id": approval_id, "schedule_id": approval.schedule_id},
+                    occurred_at_utc=now,
+                )
+            )
+            return decided

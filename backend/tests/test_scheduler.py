@@ -29,6 +29,7 @@ from app.notifications.base import AlertEvent
 from app.scheduler import StrategyScheduler
 from app.workflow import (
     ExecutionPolicy,
+    OHLCVBar,
     WorkflowEdgeSpec,
     WorkflowGraph,
     WorkflowNodeSpec,
@@ -375,5 +376,193 @@ async def test_scheduler_persists_rejection_reason_in_last_error(tmp_path: Path)
         assert row is not None
         assert row["last_error"] is not None
         assert "order_notional_exceeds_limit" in str(row["last_error"])
+    finally:
+        await store.close()
+
+
+class _FakeHistoricalBroker(_FakePaperBroker):
+    def __init__(self, quote_price: Decimal = Decimal("178000")) -> None:
+        super().__init__(quote_price=quote_price)
+        self.daily_calls = 0
+
+    async def get_daily_bars(
+        self,
+        symbol: Symbol,
+        *,
+        limit: int = 120,
+        end_date_utc: datetime | None = None,
+    ) -> tuple[OHLCVBar, ...]:
+        self.daily_calls += 1
+        _ = (limit, end_date_utc)
+        return (
+            OHLCVBar(
+                symbol=symbol,
+                timestamp_utc=datetime(2026, 12, 11, 6, 30, tzinfo=UTC),
+                open=Decimal("170000"),
+                high=Decimal("172000"),
+                low=Decimal("169000"),
+                close=Decimal("171000"),
+                volume=1000000,
+            ),
+            OHLCVBar(
+                symbol=symbol,
+                timestamp_utc=datetime(2026, 12, 14, 6, 30, tzinfo=UTC),
+                open=Decimal("171000"),
+                high=Decimal("175000"),
+                low=Decimal("170500"),
+                close=Decimal("174000"),
+                volume=1200000,
+            ),
+        )
+
+
+@pytest.mark.asyncio
+async def test_live_market_data_seeds_daily_cache_and_overlays_live_quote(
+    tmp_path: Path,
+) -> None:
+    from app.scheduler.market_data import LiveBrokerMarketDataProvider
+
+    store = StateStore(tmp_path / "daily-cache.db")
+    await store.open()
+    broker = _FakeHistoricalBroker(quote_price=Decimal("178500"))
+    provider = LiveBrokerMarketDataProvider(broker, store)
+    sym = Symbol(exchange=Exchange.KRX, ticker="005930")
+
+    try:
+        # 1. Cold cache -> fetches from broker and caches in daily_bars
+        bars1, src1 = await provider.get_daily_bars(
+            sym, as_of_utc=datetime(2026, 12, 15, 2, 0, tzinfo=UTC), limit=2
+        )
+        assert src1 == "broker"
+        assert len(bars1) == 2
+        assert broker.daily_calls == 1
+
+        # 2. Warm cache -> returns SQLite cache without hitting broker again
+        bars2, src2 = await provider.get_daily_bars(
+            sym, as_of_utc=datetime(2026, 12, 15, 2, 0, tzinfo=UTC), limit=2
+        )
+        assert src2 == "cache"
+        assert len(bars2) == 2
+        assert broker.daily_calls == 1
+
+        # 3. Live workflow get_bars overlays today's live quote on top of historical daily bars
+        live_bars = await provider.get_bars(
+            sym, as_of_utc=datetime(2026, 12, 15, 2, 0, tzinfo=UTC), limit=3
+        )
+        assert len(live_bars) == 3
+        assert [b.close for b in live_bars] == [
+            Decimal("171000"),
+            Decimal("174000"),
+            Decimal("178500"),
+        ]
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_get_market_bars_api_serves_cached_bars_and_rejects_unsupported_broker(
+    tmp_path: Path,
+) -> None:
+    from httpx import ASGITransport, AsyncClient
+
+    from app.main import create_app
+
+    store1 = StateStore(tmp_path / "api-bars.db")
+    await store1.open()
+    hist_broker = _FakeHistoricalBroker()
+    app1 = create_app(store=store1, broker=hist_broker, start_scheduler=False)
+    try:
+        async with (
+            app1.router.lifespan_context(app1),
+            AsyncClient(transport=ASGITransport(app=app1), base_url="http://test") as client,
+        ):
+            r1 = await client.get("/api/v1/market/bars/KRX/005930?limit=2")
+            assert r1.status_code == 200
+            body1 = r1.json()
+            assert body1["source"] == "broker"
+            assert len(body1["bars"]) == 2
+            assert body1["bars"][-1]["close"] == "174000"
+
+            r2 = await client.get("/api/v1/market/bars/KRX/005930?limit=2")
+            assert r2.status_code == 200
+            assert r2.json()["source"] == "cache"
+            assert hist_broker.daily_calls == 1
+    finally:
+        await store1.close()
+
+    # Broker without HistoricalBarProvider fails closed with 503
+    store2 = StateStore(tmp_path / "api-bars-unsupported.db")
+    await store2.open()
+    app2 = create_app(store=store2, broker=_FakePaperBroker(), start_scheduler=False)
+    try:
+        async with (
+            app2.router.lifespan_context(app2),
+            AsyncClient(transport=ASGITransport(app=app2), base_url="http://test") as client,
+        ):
+            r_err = await client.get("/api/v1/market/bars/KRX/005930?limit=2")
+            assert r_err.status_code == 503
+            assert r_err.json()["code"] == "broker_unavailable"
+    finally:
+        await store2.close()
+
+
+@pytest.mark.asyncio
+async def test_scheduler_approval_required_queues_proposal_and_api_executes_on_approve(
+    tmp_path: Path,
+) -> None:
+    from httpx import ASGITransport, AsyncClient
+
+    from app.main import create_app
+
+    store = StateStore(tmp_path / "approval-e2e.db")
+    await store.open()
+    broker = _FakePaperBroker()
+    app = create_app(store=store, broker=broker, start_scheduler=False)
+    try:
+        async with (
+            app.router.lifespan_context(app),
+            AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
+        ):
+            wf = _buy_workflow(Symbol(exchange=Exchange.KRX, ticker="005930"))
+            r_wf = await client.post("/api/v1/workflows", json=wf.model_dump(mode="json"))
+            assert r_wf.status_code == 201
+            r_sc = await client.post(
+                "/api/v1/schedules",
+                json={
+                    "schedule_id": "sched-appr-1",
+                    "workflow_id": wf.id,
+                    "name": "Samsung Approval Test",
+                    "enabled": False,
+                    "interval_seconds": 300,
+                    "market_hours_only": False,
+                    "execution_policy": "APPROVAL_REQUIRED",
+                },
+            )
+            assert r_sc.status_code == 201
+
+            r_run = await client.post(
+                "/api/v1/schedules/sched-appr-1/run-now", json={"force_market_hours": True}
+            )
+            assert r_run.status_code == 200
+            assert r_run.json()["status"] == "awaiting_approval"
+            assert len(broker.submitted_orders) == 0
+
+            # Listed as pending in /api/v1/approvals
+            r_list = await client.get("/api/v1/approvals?approval_status=pending")
+            assert r_list.status_code == 200
+            pending = r_list.json()
+            assert len(pending) == 1
+            approval_id = pending[0]["approval_id"]
+
+            # Operator declines -> removed from pending, zero orders sent
+            r_rej = await client.post(
+                f"/api/v1/approvals/{approval_id}/reject", json={"reason": "not now"}
+            )
+            assert r_rej.status_code == 200
+            assert r_rej.json()["status"] == "rejected"
+            assert len(broker.submitted_orders) == 0
+
+            r_list_after = await client.get("/api/v1/approvals?approval_status=pending")
+            assert r_list_after.json() == []
     finally:
         await store.close()

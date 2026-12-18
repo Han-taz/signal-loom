@@ -46,6 +46,12 @@ class Settings(BaseSettings):
     mattermost_channel: str = ""
     mattermost_username: str = "SignalLoom"
 
+    # Optional OpenAI/LiteLLM gateway for AI research nodes (ai_signal)
+    llm_api_base_url: str = ""
+    llm_api_key: SecretStr = SecretStr("")
+    llm_model: str = "gpt-4o-mini"
+    llm_timeout_seconds: float = Field(default=15.0, gt=0.0, le=60.0)
+
     # Risk defaults
     risk_max_order_notional_krw: Decimal = Field(default=Decimal("1000000"), gt=Decimal("0"))
     risk_max_order_notional_usd: Decimal = Field(default=Decimal("1000"), gt=Decimal("0"))

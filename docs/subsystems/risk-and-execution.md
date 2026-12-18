@@ -24,11 +24,12 @@ OrderIntent
 3. **Market-hours guard:** Reject regular-session orders outside exchange hours (using `Asia/Seoul` / `America/New_York` calendars) unless extended-hours execution is explicitly enabled for that strategy.
 4. **Per-order & single-symbol exposure cap:** Reject if order notional exceeds `max_order_notional` or projected post-trade position weight exceeds `max_symbol_weight`.
 5. **Daily loss & MDD circuit breaker:** Reject new opening orders once realized + unrealized daily loss or peak-to-trough drawdown crosses configured thresholds.
-6. **Optional Human-in-the-Loop gate:** When strategy execution policy is `APPROVAL_REQUIRED`, transition to `AWAITING_APPROVAL` and wait for signed operator approval (Web/Telegram) before broker submission.
+6. **Optional Human-in-the-Loop gate:** When strategy execution policy is `APPROVAL_REQUIRED`, `StrategyScheduler` persists each proposed `OrderIntent` into `pending_approvals` (30-minute UTC expiry) without touching the broker. Operator approval via `POST /api/v1/approvals/{approval_id}/approve` re-runs full `ExecutionEngine.process_intent()` checks (Kill Switch, fresh balance, risk limits, idempotency) before submission; expired, rejected, or already-approved entries fail closed.
 
 ## Order state machine
 
 `PENDING_SUBMIT` -> `SUBMITTED` -> (`PARTIALLY_FILLED` ->) `FILLED` | `CANCELLED` | `REJECTED` | `UNKNOWN_SUBMIT`.
 
 - `UNKNOWN_SUBMIT` occurs on transport timeout after dispatch and blocks automatic resubmission until broker open-order reconciliation resolves the state.
+- `ExecutionEngine.reconcile_open_orders()` queries `OrderFillProvider.list_order_fills()` only for markets with non-terminal orders (`SUBMITTED`, `PARTIALLY_FILLED`, `UNKNOWN_SUBMIT`), advances states monotonically with exact `filled_qty` and `avg_fill_price`, blocks cancelling terminal orders, and emits an `order_filled` alert on fill completion. `StrategyScheduler` runs throttled background reconciliation (30s) and operators can trigger immediate sync via `POST /api/v1/orders/reconcile`.
 - All financial fields (`quantity`, `limit_price`, `filled_qty`, `avg_fill_price`, `fee`, `tax`) use `Decimal` ([G.6](../core-guidelines/general.md#g6)).
