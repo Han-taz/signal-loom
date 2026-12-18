@@ -38,7 +38,16 @@ import { useI18n } from "@/design-system/i18n";
 import { ApiRequestError, SignalLoomApiClient } from "@/lib/api";
 import { decimalSign, formatMoney } from "@/lib/format";
 import { stockName, translateStrategy } from "@/lib/plain-strategy";
-import { currentPace, PACES, recipeFor, recipeForSymbol, withAiGuard } from "@/lib/recipes";
+import {
+  buildTechniqueGraph,
+  currentPace,
+  detectTechnique,
+  PACES,
+  recipeFor,
+  recipeForSymbol,
+  withAiGuard,
+  type StrategyTechniqueKey,
+} from "@/lib/recipes";
 import { DecimalStringSchema } from "@/lib/schemas";
 import {
   createDefaultConfigForNodeType,
@@ -302,26 +311,50 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
 
   function changeStock(ticker: string) {
     const activeAiModel = rules.aiEnabled ? (rules.aiModel ?? "") : null;
-    const preset = recipeFor(ticker, executionPolicy, rules.fraction, activeAiModel);
+    const currentTech = detectTechnique(rules);
+    const keepNonDefaultTech = currentTech && currentTech !== "sma_cross" && currentTech !== "momentum";
+    const basePreset = recipeFor(ticker, executionPolicy, rules.fraction, activeAiModel);
+    const baseSym = translateStrategy(basePreset, locale).symbol;
+    const preset = keepNonDefaultTech && baseSym
+      ? buildTechniqueGraph(currentTech, baseSym, executionPolicy, rules.fraction ?? "0.60", activeAiModel)
+      : basePreset;
     setSelectedStockLabel(null);
     applySavedWorkflow(preset);
-    changePace(currentPace(rules) ?? "standard", translateStrategy(preset, locale));
+    if (!keepNonDefaultTech) {
+      changePace(currentPace(rules) ?? "standard", translateStrategy(preset, locale));
+    }
   }
 
   function changeSymbol(item: SymbolSearchItem) {
     const activeAiModel = rules.aiEnabled ? (rules.aiModel ?? "") : null;
     const displayName = ko ? item.name_ko : item.name_en;
-    const preset = recipeForSymbol(
-      item.symbol,
+    const currentTech = detectTechnique(rules);
+    const preset = currentTech
+      ? buildTechniqueGraph(currentTech, item.symbol, executionPolicy, rules.fraction ?? "0.60", activeAiModel, displayName)
+      : recipeForSymbol(item.symbol, executionPolicy, rules.fraction ?? "0.60", activeAiModel, displayName);
+    setSelectedStockLabel(displayName);
+    applySavedWorkflow(preset);
+    if (!currentTech || currentTech === "sma_cross" || currentTech === "momentum") {
+      changePace(currentPace(rules) ?? "standard", translateStrategy(preset, locale));
+    }
+    if (!resolveSamples(workflowGraphToFlow(preset).nodes)) {
+      setBarSource("kis");
+    }
+  }
+
+  function changeTechnique(technique: StrategyTechniqueKey) {
+    if (!rules.symbol) return;
+    const activeAiModel = rules.aiEnabled ? (rules.aiModel ?? "") : null;
+    const nextGraph = buildTechniqueGraph(
+      technique,
+      rules.symbol,
       executionPolicy,
       rules.fraction ?? "0.60",
       activeAiModel,
-      displayName,
+      selectedStockLabel ?? undefined,
     );
-    setSelectedStockLabel(displayName);
-    applySavedWorkflow(preset);
-    changePace(currentPace(rules) ?? "standard", translateStrategy(preset, locale));
-    if (!resolveSamples(workflowGraphToFlow(preset).nodes)) {
+    applySavedWorkflow(nextGraph);
+    if (!resolveSamples(workflowGraphToFlow(nextGraph).nodes)) {
       setBarSource("kis");
     }
   }
@@ -557,8 +590,8 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
           <fieldset disabled={activating} className="min-w-0">
             <RecipeQuestions client={client} rules={rules} policy={executionPolicy} llmModels={llmModels}
               selectedStockLabel={selectedStockLabel}
-              onStock={changeStock} onSymbol={changeSymbol} onPace={changePace}
-              onAllocation={changeAllocation} onPolicy={setExecutionPolicy}
+              onStock={changeStock} onSymbol={changeSymbol} onTechnique={changeTechnique}
+              onPace={changePace} onAllocation={changeAllocation} onPolicy={setExecutionPolicy}
               onAiModel={changeAiModel} />
           </fieldset>
           <VStack gap={4}>
@@ -677,7 +710,12 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
           <Label htmlFor="preset">{s.presetsTitle}</Label>
           <Select id="preset" value="" onChange={({ target }) => {
             const preset = STRATEGY_PRESETS.find(({ key }) => key === target.value);
-            if (preset) applySavedWorkflow(preset.graph);
+            if (preset) {
+              applySavedWorkflow(preset.graph);
+              if (!resolveSamples(workflowGraphToFlow(preset.graph).nodes)) {
+                setBarSource("kis");
+              }
+            }
           }}>
             <option value="" disabled>{s.loadSaved}</option>
             {STRATEGY_PRESETS.map((preset) => <option key={preset.key} value={preset.key}>

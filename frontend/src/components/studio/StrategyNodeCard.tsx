@@ -29,7 +29,19 @@ function badgeToneForCategory(
 export function summarizeConfig(config: Record<string, unknown>, messages: Messages): string {
   const { workspace } = messages;
   if (typeof config.indicator === "string" && config.period !== undefined) {
-    const name = config.indicator === "momentum_pct" ? workspace.momentum : config.indicator.toUpperCase();
+    const labels: Record<string, string> = {
+      momentum_pct: workspace.momentum,
+      bollinger_pct_b: "BB %B",
+      bollinger_upper: "BB Upper",
+      bollinger_lower: "BB Lower",
+      macd_hist: "MACD Hist",
+      donchian_high: "Donchian H",
+      donchian_low: "Donchian L",
+      drawdown_pct: "Drawdown%",
+      disparity_pct: "Disparity%",
+      atr_pct: "ATR%",
+    };
+    const name = labels[config.indicator] ?? config.indicator.toUpperCase();
     return `${name} (${String(config.period)})`;
   }
   if (
