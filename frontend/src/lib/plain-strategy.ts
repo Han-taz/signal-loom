@@ -50,6 +50,8 @@ export interface PlainRules {
   fraction?: string;
   windows?: { left: string; right?: string; indicators: z.infer<typeof indicatorSchema>[] };
   orderKind?: "market" | "limit";
+  aiEnabled?: boolean;
+  aiModel?: string;
 }
 
 function rebalance(node: WorkflowNodeSpec, locale: Locale): PlainRules | null {
@@ -119,6 +121,7 @@ export function translateStrategy(graph: WorkflowGraph | null, locale: Locale): 
   const find = (type: string) => nodes.find((node) => node.type === type);
   const data = find("ohlcv_data");
   const signal = find("condition_filter");
+  const ai = find("ai_signal");
   const sizer = find("position_sizer");
   const intent = find("order_intent");
   if (!data || !signal || !sizer || !intent || new Set(nodes.map(({ id }) => id)).size !== nodes.length) return unknown;
@@ -132,7 +135,9 @@ export function translateStrategy(graph: WorkflowGraph | null, locale: Locale): 
   const sizeConfig = sizing.data;
   const connected = (source: WorkflowNodeSpec, target: WorkflowNodeSpec, ref?: unknown) =>
     (ref == null || ref === source.id) && edges.some((edge) => edge.source === source.id && edge.target === target.id);
-  if (!connected(signal, sizer, sizeConfig.signal_node_id) || !connected(sizer, intent, intent.config.source_node_id)) return unknown;
+  const signalOut = ai ?? signal;
+  if (ai && !connected(signal, ai, ai.config.source_node_id)) return unknown;
+  if (!connected(signalOut, sizer, sizeConfig.signal_node_id) || !connected(sizer, intent, intent.config.source_node_id)) return unknown;
   const readIndicator = (id: string) => {
     const node = nodes.find((candidate) => candidate.id === id && candidate.type === "indicator");
     const spec = indicatorSchema.safeParse(node?.config);
@@ -143,8 +148,10 @@ export function translateStrategy(graph: WorkflowGraph | null, locale: Locale): 
   };
   const left = readIndicator(rule.left_node_id);
   const right = rule.right_node_id != null ? readIndicator(rule.right_node_id) : null;
+  const expectedNodes = (right ? 6 : 5) + (ai ? 1 : 0);
+  const expectedEdges = (right ? 6 : 4) + (ai ? 1 : 0);
   if (!left || (rule.right_node_id != null && !right) || (right !== null) === (rule.threshold != null)
-    || nodes.length !== (right ? 6 : 5) || edges.length !== (right ? 6 : 4) || rule.left_node_id === rule.right_node_id) return unknown;
+    || nodes.length !== expectedNodes || edges.length !== expectedEdges || rule.left_node_id === rule.right_node_id) return unknown;
   const target = sizeConfig.sizing_mode === "percent_of_equity" ? sizeConfig.equity_fraction : null;
   if (!target && (sizeConfig.sizing_mode !== "fixed_qty" || !sizeConfig.fixed_quantity)) return unknown;
   const size = target ? (ko ? `계좌 평가액의 ${percent(target)}까지` : `up to ${percent(target)} of account equity`)
@@ -160,18 +167,28 @@ export function translateStrategy(graph: WorkflowGraph | null, locale: Locale): 
   }
   const entry = when("bullish");
   const exit = sizeConfig.exit_on_bearish && when("bearish");
-  const buy = entry ? (ko ? `${entry} 사요.` : `Buy when the ${entry}.`) : (ko ? "자동으로 사지 않아요." : "No automatic purchase.");
+  const aiModel = ai && typeof ai.config.model === "string" ? ai.config.model.trim() : "";
+  const aiLabel = aiModel || (ko ? "기본 AI" : "default AI");
+  const buy = entry
+    ? ai
+      ? (ko ? `${entry} AI(${aiLabel})가 동의할 때 사요.` : `Buy when the ${entry} and AI (${aiLabel}) confirms.`)
+      : (ko ? `${entry} 사요.` : `Buy when the ${entry}.`)
+    : (ko ? "자동으로 사지 않아요." : "No automatic purchase.");
   const sell = exit ? (ko ? `${exit} 보유분을 모두 팔아요.` : `Sell all when the ${exit}.`) : (ko ? "자동으로 팔지 않아요." : "No automatic sale.");
   const indicators = right ? [left, right] : [left];
   const horizon = Math.max(...indicators.map(({ period }) => period));
-  const tag = horizon >= (right ? 10 : 6) ? (ko ? "입문용 · 천천히" : "Beginner · Slow")
+  const tag = ai
+    ? (ko ? "AI 하이브리드" : "AI Hybrid")
+    : horizon >= (right ? 10 : 6) ? (ko ? "입문용 · 천천히" : "Beginner · Slow")
     : horizon <= (right ? 3 : 1) ? (ko ? "적극 추세형" : "Fast trend") : (ko ? "균형형" : "Balanced");
   return {
     supported: true, symbol: symbol.data, tag, buy, size, sell, fraction: target ?? undefined,
     windows: { left: rule.left_node_id, right: rule.right_node_id ?? undefined, indicators },
     orderKind: kind.data,
-    summary: ko ? `${name} · ${entry ? `${entry} ${size} 사고, ` : `${buy} `}${sell}`
-      : `${name} · ${entry ? `When the ${entry}, buy ${size}.` : buy} ${sell}`,
+    aiEnabled: Boolean(ai),
+    aiModel: ai ? aiModel : undefined,
+    summary: ko ? `${name} · ${entry ? `${entry}${ai ? ` AI(${aiLabel}) 확인 후` : ""} ${size} 사고, ` : `${buy} `}${sell}`
+      : `${name} · ${entry ? `When the ${entry}${ai ? ` and AI (${aiLabel}) confirms` : ""}, buy ${size}.` : buy} ${sell}`,
   };
 }
 

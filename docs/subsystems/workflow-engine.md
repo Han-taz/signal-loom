@@ -30,7 +30,7 @@ The Studio's [sample resolver](../../frontend/src/lib/workflow-graph.ts) matches
 ## Supported strategy families
 
 - **Quantitative / Indicator:** `ohlcv_data` -> `indicator` -> `condition_filter` -> `position_sizer` -> `order_intent`.
-- **AI Research & Hybrid:** `ohlcv_data` -> (`indicator` -> `condition_filter` ->) `ai_signal` (OpenAI/LiteLLM-compatible `LLMClient`, deterministic in `BACKTEST`, fail-closed `neutral` on errors/low confidence, emits `NodeSignal` only per [B.1](../core-guidelines/backend.md#b1)) -> deterministic `position_sizer` -> `order_intent`.
+- **AI Research & Hybrid:** `ohlcv_data` -> (`indicator` -> `condition_filter` ->) `ai_signal` (OpenAI/LiteLLM-compatible `LLMClient`, deterministic in `BACKTEST`, fail-closed `neutral` on errors/low confidence, emits `NodeSignal` only per [B.1](../core-guidelines/backend.md#b1)) -> deterministic `position_sizer` -> `order_intent`. Selectable proxy models are discovered dynamically via `GET /api/v1/llm/models` (60s TTL cache, non-chat models filtered, fail-soft fallback) and exposed in both Easy Mode and the Expert `NodeInspector`.
 - **DCA / Portfolio Rebalancing:** `ohlcv_data` (multi-symbol) -> `rebalance_allocator` (sell-before-buy target-weight drift rebalancing).
 - **Hybrid & Custom:** Any combination above, optionally extended via future sandboxed `python_code` (`CodeNode`).
 

@@ -475,6 +475,10 @@ class _FakeLLMClient:
             rationale=self.rationale,
         )
 
+    async def list_models(self, *, refresh: bool = False) -> list[str]:
+        _ = refresh
+        return ["solar-pro4", "anthropic/claude-sonnet-4-6"]
+
     async def close(self) -> None:
         return None
 
@@ -671,3 +675,67 @@ async def test_openai_compatible_llm_client_parses_fenced_json_and_rejects_malfo
                 )
         finally:
             await client.close()
+
+
+@pytest.mark.asyncio
+async def test_openai_compatible_llm_client_discovers_chat_models_and_falls_back() -> None:
+    import httpx
+    import respx
+
+    from app.workflow.llm import OpenAICompatibleLLMClient
+
+    with respx.mock:
+        route = respx.get("https://litellm.example.test/v1/models").mock(
+            side_effect=[
+                httpx.Response(
+                    200,
+                    json={
+                        "data": [
+                            {"id": "qwen3.8-flash-next-iq3_xxs"},
+                            {"id": "embeddinggemma-2"},
+                            {"id": "gliner-router"},
+                            {"id": "solar-pro4"},
+                            {"id": "anthropic/claude-sonnet-4-6"},
+                            {"id": "solar-pro4"},
+                        ]
+                    },
+                ),
+                httpx.Response(503, text="upstream down"),
+            ]
+        )
+        client = OpenAICompatibleLLMClient(
+            base_url="https://litellm.example.test",
+            api_key="sk-test",
+            default_model="solar-pro4",
+        )
+        try:
+            first = await client.list_models()
+            second = await client.list_models()
+            assert route.call_count == 1
+            assert first == second == [
+                "solar-pro4",
+                "anthropic/claude-sonnet-4-6",
+                "qwen3.8-flash-next-iq3_xxs",
+            ]
+
+            # Forced refresh during upstream 503 preserves cached list safely
+            refreshed = await client.list_models(refresh=True)
+            assert route.call_count == 2
+            assert refreshed == first
+        finally:
+            await client.close()
+
+    # Fresh client encountering upstream error falls back cleanly to default_model
+    with respx.mock:
+        respx.get("https://litellm.example.test/v1/models").mock(
+            return_value=httpx.Response(502, text="bad gateway")
+        )
+        cold_client = OpenAICompatibleLLMClient(
+            base_url="https://litellm.example.test",
+            api_key="sk-test",
+            default_model="solar-pro4",
+        )
+        try:
+            assert await cold_client.list_models() == ["solar-pro4"]
+        finally:
+            await cold_client.close()

@@ -45,6 +45,7 @@ from app.workflow import (
     describe_registered_nodes,
     validate_graph_nodes,
 )
+from app.workflow.llm import LLMClient
 
 
 @dataclass(frozen=True)
@@ -58,6 +59,18 @@ class AppContainer:
     notifier: Notifier
     scheduler: StrategyScheduler
     market_data: LiveBrokerMarketDataProvider
+    llm: LLMClient | None = None
+    llm_default_model: str = ""
+
+
+class LLMModelsResponse(BaseModel):
+    """Selectable LLM chat models exposed by the configured OpenAI/LiteLLM proxy."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    configured: bool
+    default_model: str
+    models: list[str]
 
 
 class MarketBarsResponse(BaseModel):
@@ -263,6 +276,25 @@ async def reject_pending_order(
 @router.get("/workflows/node-types", response_model=list[NodeTypeDescriptor])
 async def list_workflow_node_types() -> list[NodeTypeDescriptor]:
     return describe_registered_nodes()
+
+
+@router.get("/llm/models", response_model=LLMModelsResponse)
+async def list_llm_models(
+    refresh: bool = False,
+    container: AppContainer = Depends(get_container),  # noqa: B008
+) -> LLMModelsResponse:
+    if container.llm is None:
+        return LLMModelsResponse(
+            configured=False,
+            default_model=container.llm_default_model,
+            models=[],
+        )
+    models = await container.llm.list_models(refresh=refresh)
+    return LLMModelsResponse(
+        configured=True,
+        default_model=container.llm_default_model,
+        models=models,
+    )
 
 
 @router.get("/workflows/runs", response_model=list[WorkflowRunAuditItem])

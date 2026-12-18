@@ -38,7 +38,7 @@ import { useI18n } from "@/design-system/i18n";
 import { ApiRequestError, SignalLoomApiClient } from "@/lib/api";
 import { decimalSign, formatMoney } from "@/lib/format";
 import { stockName, translateStrategy } from "@/lib/plain-strategy";
-import { currentPace, PACES, recipeFor } from "@/lib/recipes";
+import { currentPace, PACES, recipeFor, withAiGuard } from "@/lib/recipes";
 import { DecimalStringSchema } from "@/lib/schemas";
 import {
   createDefaultConfigForNodeType,
@@ -55,6 +55,7 @@ import type {
   BacktestFillTiming,
   BacktestResult,
   ExecutionPolicy,
+  LlmModelsResponse,
   NodeTypeDescriptor,
   OHLCVBar,
   ScheduleCreateRequest,
@@ -119,6 +120,7 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
   );
 
   const [nodeCatalog, setNodeCatalog] = useState<NodeTypeDescriptor[]>([]);
+  const [llmModels, setLlmModels] = useState<LlmModelsResponse | null>(null);
   const [savedWorkflows, setSavedWorkflows] = useState<WorkflowGraph[]>([]);
   const [schedules, setSchedules] = useState<StrategySchedule[]>([]);
   const [saving, setSaving] = useState(false);
@@ -171,6 +173,20 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
   const supported = !!samples && !!rules.symbol && rules.supported && (currency === "KRW" || rules.orderKind === "limit");
   const confirmed = activation?.key === graphKey ? activation.schedule : null;
   const catalogRequest = useRef<AbortController | null>(null);
+  const llmModelsRequest = useRef<AbortController | null>(null);
+
+  const refreshLlmModels = useCallback(async (refresh = false) => {
+    llmModelsRequest.current?.abort();
+    const controller = new AbortController();
+    llmModelsRequest.current = controller;
+    try {
+      const response = await client.listLlmModels(refresh, controller.signal);
+      if (controller.signal.aborted) return;
+      setLlmModels(response);
+    } catch {
+      // Fail-soft: model picker still allows server default or manual entry.
+    }
+  }, [client]);
 
   const refreshCatalogAndSaved = useCallback(async () => {
     catalogRequest.current?.abort();
@@ -197,8 +213,12 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
 
   useEffect(() => {
     void refreshCatalogAndSaved();
-    return () => catalogRequest.current?.abort();
-  }, [refreshCatalogAndSaved]);
+    void refreshLlmModels(false);
+    return () => {
+      catalogRequest.current?.abort();
+      llmModelsRequest.current?.abort();
+    };
+  }, [refreshCatalogAndSaved, refreshLlmModels]);
 
   const onConnect = useCallback(
     (connection: Connection) => {
@@ -279,9 +299,19 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
   }
 
   function changeStock(ticker: string) {
-    const preset = recipeFor(ticker, executionPolicy, rules.fraction);
+    const activeAiModel = rules.aiEnabled ? (rules.aiModel ?? "") : null;
+    const preset = recipeFor(ticker, executionPolicy, rules.fraction, activeAiModel);
     applySavedWorkflow(preset);
     changePace(currentPace(rules) ?? "standard", translateStrategy(preset, locale));
+  }
+
+  function changeAiModel(model: string | null) {
+    if (!graph) return;
+    const updated = withAiGuard(graph, model);
+    const flow = workflowGraphToFlow(updated);
+    setNodes(flow.nodes);
+    setEdges(flow.edges);
+    setRevision((previous) => previous + 1);
   }
 
   function changeAllocation(fraction: string) {
@@ -477,6 +507,8 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
   const inspector = (
     <NodeInspector key={`${revision}:${selectedNodeId}`} node={selectedNode}
       inputs={edges.filter((edge) => edge.target === selectedNodeId).map((edge) => edge.source)}
+      llmModels={llmModels}
+      onRefreshModels={() => void refreshLlmModels(true)}
       onUpdateConfig={handleUpdateNodeConfig} onDeleteNode={handleDeleteNode} />
   );
   const selectedSaved = savedWorkflows.find(({ id }) => id === workflowId);
@@ -500,11 +532,14 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
         </HStack>
         <Grid columns={{ minWidth: 475, max: 2 }} gap={5}>
           <fieldset disabled={activating} className="min-w-0">
-            <RecipeQuestions rules={rules} policy={executionPolicy} onStock={changeStock} onPace={changePace}
-              onAllocation={changeAllocation} onPolicy={setExecutionPolicy} />
+            <RecipeQuestions rules={rules} policy={executionPolicy} llmModels={llmModels}
+              onStock={changeStock} onPace={changePace}
+              onAllocation={changeAllocation} onPolicy={setExecutionPolicy}
+              onAiModel={changeAiModel} />
           </fieldset>
           <VStack gap={4}>
-            <RulePreview rules={rules} currency={currency} cash={cash} policy={executionPolicy} />
+            <RulePreview rules={rules} currency={currency} cash={cash} policy={executionPolicy}
+              llmDefaultModel={llmModels?.default_model} />
             <Card padding={5}>
               <VStack gap={3}>
                 <Heading level={3}>{ko ? `${example}으로 과거에 돌렸다면?` : `What if I started with ${example}?`}</Heading>
