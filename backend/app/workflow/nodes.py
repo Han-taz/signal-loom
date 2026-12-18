@@ -14,6 +14,7 @@ from app.domain.models import (
     OrderSide,
     OrderSpec,
     Symbol,
+    TradingMode,
 )
 from app.workflow.models import NodeOutput, NodeSignal, SignalDirection
 from app.workflow.registry import NodeCategory, NodeContext, register_node
@@ -600,6 +601,216 @@ class RebalanceAllocatorNode:
         return NodeOutput(
             data={"sell_count": len(sells), "buy_count": len(buys)},
             intents=ordered_intents,
+        )
+
+
+# ---------------------------------------------------------------------------
+# 7. AI Research Signal Node (LiteLLM / OpenAI-compatible, B.1 fail-closed)
+# ---------------------------------------------------------------------------
+
+
+class AISignalConfig(BaseModel):
+    """Configuration for AI-assisted research signal confirmation (never places orders)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    source_node_id: str | None = Field(default=None, min_length=1, max_length=64)
+    prompt: str = Field(
+        default="Evaluate trend strength and downside risk. Confirm bullish only when momentum is clear.",
+        min_length=1,
+        max_length=1000,
+    )
+    model: str = Field(default="", max_length=128)
+    min_confidence: Decimal = Field(
+        default=Decimal("0.60"), ge=Decimal("0"), le=Decimal("1")
+    )
+    require_upstream_bullish: bool = False
+    backtest_behavior: Literal["pass_through", "neutral"] = "pass_through"
+
+
+@register_node("ai_signal")
+class AISignalNode:
+    """Evaluates market context via an injected LLMClient and emits a typed NodeSignal only."""
+
+    node_type: ClassVar[str] = "ai_signal"
+    title: ClassVar[str] = "AI Research Signal"
+    category: ClassVar[NodeCategory] = "signal"
+    description: ClassVar[str] = (
+        "Queries an OpenAI/LiteLLM gateway for directional confirmation; deterministic in backtest and fail-closed on errors."
+    )
+    config_model: ClassVar[type[BaseModel]] = AISignalConfig
+
+    def __init__(self, config: AISignalConfig) -> None:
+        self._cfg = config
+
+    async def run(self, ctx: NodeContext) -> NodeOutput:
+        upstream = _select_upstream(ctx, self._cfg.source_node_id)
+        upstream_signal = upstream.signals[0] if upstream.signals else None
+        symbol_raw = (
+            upstream_signal.symbol.canonical
+            if upstream_signal is not None
+            else upstream.data.get("symbol")
+        )
+        if not isinstance(symbol_raw, str) or not symbol_raw:
+            return NodeOutput(data={"ready": False}, telemetry={"ai_mode": ctx.mode.value})
+
+        symbol = Symbol.parse(symbol_raw)
+        latest_close = upstream.data.get("latest_close")
+
+        # 1. Deterministic replay in BACKTEST mode (never hits live LLM APIs)
+        if ctx.mode == TradingMode.BACKTEST:
+            if self._cfg.backtest_behavior == "neutral":
+                sig = NodeSignal(
+                    symbol=symbol,
+                    direction=SignalDirection.NEUTRAL,
+                    strength=Decimal("0"),
+                    rationale="[AI backtest] neutral",
+                )
+            elif upstream_signal is not None:
+                sig = NodeSignal(
+                    symbol=symbol,
+                    direction=upstream_signal.direction,
+                    strength=upstream_signal.strength,
+                    rationale=f"[AI backtest pass-through] {upstream_signal.rationale}",
+                )
+            else:
+                raw_closes = upstream.data.get("closes")
+                direction = SignalDirection.NEUTRAL
+                if (
+                    isinstance(raw_closes, list)
+                    and len(raw_closes) >= 2
+                    and Decimal(str(raw_closes[-1])) > Decimal(str(raw_closes[-2]))
+                ):
+                    direction = SignalDirection.BULLISH
+                sig = NodeSignal(
+                    symbol=symbol,
+                    direction=direction,
+                    strength=Decimal("1") if direction == SignalDirection.BULLISH else Decimal("0"),
+                    rationale="[AI backtest pass-through] price trend",
+                )
+            return NodeOutput(
+                data={
+                    "symbol": symbol.canonical,
+                    "direction": sig.direction.value,
+                    "confidence": str(sig.strength),
+                    "latest_close": latest_close,
+                    "ready": True,
+                },
+                signals=(sig,),
+                telemetry={"ai_mode": "backtest_deterministic"},
+            )
+
+        # 2. Quant+AI hybrid gating: skip LLM call if upstream technical signal is not bullish
+        if self._cfg.require_upstream_bullish and (
+            upstream_signal is None or upstream_signal.direction != SignalDirection.BULLISH
+        ):
+            passthrough_dir = (
+                upstream_signal.direction
+                if upstream_signal is not None
+                else SignalDirection.NEUTRAL
+            )
+            sig = NodeSignal(
+                symbol=symbol,
+                direction=passthrough_dir,
+                strength=Decimal("0"),
+                rationale=f"[AI skipped: upstream {passthrough_dir.value}]",
+            )
+            return NodeOutput(
+                data={
+                    "symbol": symbol.canonical,
+                    "direction": sig.direction.value,
+                    "confidence": "0",
+                    "latest_close": latest_close,
+                    "ready": True,
+                },
+                signals=(sig,),
+                telemetry={"ai_skipped": "upstream_not_bullish"},
+            )
+
+        # 3. Fail-closed if no LLMClient is configured
+        if ctx.llm is None:
+            sig = NodeSignal(
+                symbol=symbol,
+                direction=SignalDirection.NEUTRAL,
+                strength=Decimal("0"),
+                rationale="[AI unconfigured] set LLM_API_BASE_URL to enable live AI signals",
+            )
+            return NodeOutput(
+                data={
+                    "symbol": symbol.canonical,
+                    "direction": sig.direction.value,
+                    "confidence": "0",
+                    "latest_close": latest_close,
+                    "ready": True,
+                },
+                signals=(sig,),
+                telemetry={"llm_configured": "false"},
+            )
+
+        # 4. Build concise read-only market context and invoke LLMClient
+        market_summary: dict[str, str] = {
+            "as_of_utc": ctx.as_of_utc.isoformat(),
+            "mode": ctx.mode.value,
+        }
+        if latest_close is not None:
+            market_summary["latest_close"] = str(latest_close)
+        if upstream_signal is not None:
+            market_summary["upstream_signal"] = upstream_signal.direction.value
+            market_summary["upstream_rationale"] = upstream_signal.rationale
+        for key in ("indicator", "value", "previous_value"):
+            if upstream.data.get(key) is not None:
+                market_summary[key] = str(upstream.data[key])
+
+        try:
+            decision = await ctx.llm.evaluate_signal(
+                symbol=symbol,
+                prompt=self._cfg.prompt,
+                market_summary=market_summary,
+                model=self._cfg.model or None,
+            )
+        except Exception as exc:
+            sig = NodeSignal(
+                symbol=symbol,
+                direction=SignalDirection.NEUTRAL,
+                strength=Decimal("0"),
+                rationale=f"[AI fail-closed] {exc.__class__.__name__}",
+            )
+            return NodeOutput(
+                data={
+                    "symbol": symbol.canonical,
+                    "direction": sig.direction.value,
+                    "confidence": "0",
+                    "latest_close": latest_close,
+                    "ready": True,
+                },
+                signals=(sig,),
+                telemetry={"llm_error": exc.__class__.__name__},
+            )
+
+        effective_dir = (
+            decision.direction
+            if decision.confidence >= self._cfg.min_confidence
+            else SignalDirection.NEUTRAL
+        )
+        sig = NodeSignal(
+            symbol=symbol,
+            direction=effective_dir,
+            strength=decision.confidence,
+            rationale=f"[AI {decision.confidence}] {decision.rationale}".strip(),
+        )
+        return NodeOutput(
+            data={
+                "symbol": symbol.canonical,
+                "direction": effective_dir.value,
+                "confidence": str(decision.confidence),
+                "latest_close": latest_close,
+                "ready": True,
+            },
+            signals=(sig,),
+            telemetry={
+                "ai_raw_direction": decision.direction.value,
+                "ai_confidence": str(decision.confidence),
+            },
         )
 
 

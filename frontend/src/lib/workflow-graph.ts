@@ -31,6 +31,7 @@ export const NODE_CATEGORY_BY_TYPE: Record<string, NodeCategory> = {
   ohlcv_data: "data",
   indicator: "indicator",
   condition_filter: "signal",
+  ai_signal: "signal",
   position_sizer: "sizing",
   order_intent: "execution",
   rebalance_allocator: "rebalance",
@@ -118,6 +119,15 @@ export function createDefaultConfigForNodeType(
         threshold: "70000",
         emit_direction: "bullish",
         else_direction: "bearish",
+      };
+    case "ai_signal":
+      return {
+        source_node_id: "signal",
+        prompt: "추세 강도와 하방 리스크를 평가해 상승 추세가 명확할 때만 bullish를 반환하세요.",
+        model: "",
+        min_confidence: "0.65",
+        require_upstream_bullish: true,
+        backtest_behavior: "pass_through",
       };
     case "position_sizer":
       return {
@@ -381,6 +391,94 @@ export const STRATEGY_PRESETS: readonly StrategyPreset[] = [
       ...buildSampleBars("NASDAQ", "AAPL", US_AAPL_CLOSES, "2026-11-01", 200n),
       ...buildSampleBars("NASDAQ", "MSFT", US_MSFT_CLOSES, "2026-11-01", 300n),
     ],
+  },
+  {
+    key: "krx-samsung-ai-hybrid",
+    labelKo: "삼성전자 AI 리서치 + 추세 하이브리드 (KRX)",
+    labelEn: "KRX Samsung AI Research + Trend Hybrid",
+    summaryKo: "단기·중기 이평선 상승 시 LiteLLM AI가 확신도 65% 이상으로 승인할 때만 15% 비중 매수 제안",
+    summaryEn: "Confirms SMA trend via LiteLLM AI (>=65% confidence) before proposing a 15% position",
+    currency: "KRW",
+    graph: WorkflowGraphSchema.parse({
+      schema_version: 1,
+      id: "krx-samsung-ai-hybrid",
+      name: "삼성전자 AI 하이브리드",
+      description: "이평선 돌파 + AI 확신도 검증 후 승인 대기 주문",
+      execution_policy: "APPROVAL_REQUIRED",
+      nodes: [
+        {
+          id: "data",
+          type: "ohlcv_data",
+          config: { symbol: { exchange: "KRX", ticker: "005930" }, lookback: 30 },
+          ui_position: { x: 40, y: 120 },
+        },
+        {
+          id: "fast_sma",
+          type: "indicator",
+          config: { source_node_id: "data", indicator: "sma", period: 5 },
+          ui_position: { x: 280, y: 40 },
+        },
+        {
+          id: "slow_sma",
+          type: "indicator",
+          config: { source_node_id: "data", indicator: "sma", period: 20 },
+          ui_position: { x: 280, y: 200 },
+        },
+        {
+          id: "signal",
+          type: "condition_filter",
+          config: {
+            left_node_id: "fast_sma",
+            operator: "gt",
+            right_node_id: "slow_sma",
+            emit_direction: "bullish",
+            else_direction: "bearish",
+            rationale: "SMA(5) > SMA(20) trend filter",
+          },
+          ui_position: { x: 520, y: 120 },
+        },
+        {
+          id: "ai_gate",
+          type: "ai_signal",
+          config: {
+            source_node_id: "signal",
+            prompt: "삼성전자 단기 추세와 리스크를 평가해 상승이 뚜렷할 때만 bullish로 승인하세요.",
+            model: "",
+            min_confidence: "0.65",
+            require_upstream_bullish: true,
+            backtest_behavior: "pass_through",
+          },
+          ui_position: { x: 760, y: 120 },
+        },
+        {
+          id: "sizer",
+          type: "position_sizer",
+          config: {
+            signal_node_id: "ai_gate",
+            sizing_mode: "percent_of_equity",
+            equity_fraction: "0.15",
+            exit_on_bearish: true,
+          },
+          ui_position: { x: 1000, y: 120 },
+        },
+        {
+          id: "intent",
+          type: "order_intent",
+          config: { source_node_id: "sizer", order_kind: "market" },
+          ui_position: { x: 1240, y: 120 },
+        },
+      ],
+      edges: [
+        { id: "e-ai-data-fast", source: "data", target: "fast_sma" },
+        { id: "e-ai-data-slow", source: "data", target: "slow_sma" },
+        { id: "e-ai-fast-sig", source: "fast_sma", target: "signal" },
+        { id: "e-ai-slow-sig", source: "slow_sma", target: "signal" },
+        { id: "e-ai-sig-gate", source: "signal", target: "ai_gate" },
+        { id: "e-ai-gate-size", source: "ai_gate", target: "sizer" },
+        { id: "e-ai-size-int", source: "sizer", target: "intent" },
+      ],
+    }),
+    sampleBars: buildSampleBars("KRX", "005930", KRX_SAMSUNG_CLOSES, "2026-11-01", 600n),
   },
 ];
 

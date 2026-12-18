@@ -12,6 +12,7 @@ from pydantic import BaseModel, ValidationError
 
 from app.domain.errors import WorkflowValidationError
 from app.domain.models import AccountSnapshot, Symbol, TradingMode
+from app.workflow.llm import LLMClient
 from app.workflow.models import (
     NodeOutput,
     NodeTypeDescriptor,
@@ -56,6 +57,7 @@ class NodeContext:
     market: MarketDataProvider
     portfolio: PortfolioView
     timeout_seconds: Decimal = Decimal("5")
+    llm: LLMClient | None = None
 
 
 class WorkflowNode(Protocol):
