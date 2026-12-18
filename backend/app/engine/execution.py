@@ -14,11 +14,13 @@ from app.domain.errors import (
     RiskRejectedError,
 )
 from app.domain.models import (
+    ApprovalStatus,
     BrokerOrderFill,
     LimitOrderSpec,
     OrderIntent,
     OrderRecord,
     OrderStatus,
+    PendingApproval,
     ReconciliationSummary,
     RiskRejected,
     Symbol,
@@ -51,6 +53,7 @@ class ExecutionEngine:
         self._store = store
         self._notifier: Notifier = notifier or CompositeNotifier()
         self._reconcile_lock = asyncio.Lock()
+        self._approval_lock = asyncio.Lock()
 
     async def process_intent(
         self,
@@ -368,3 +371,88 @@ class ExecutionEngine:
                 unchanged=unchanged,
                 as_of_utc=now,
             )
+
+    async def approve_pending_order(
+        self,
+        approval_id: str,
+        *,
+        reason: str = "",
+        now_utc: datetime | None = None,
+    ) -> tuple[PendingApproval, OrderRecord]:
+        """Approve a pending order proposal and execute strictly through process_intent (B.1)."""
+        now = (now_utc or datetime.now(UTC)).astimezone(UTC)
+        async with self._approval_lock:
+            approval = await self._store.get_pending_approval(approval_id)
+            if approval is None:
+                raise KeyError(f"Approval not found: {approval_id!r}")
+            if approval.status != ApprovalStatus.PENDING:
+                raise BrokerRejectedError(
+                    f"Approval {approval_id!r} is already {approval.status.value}."
+                )
+            if approval.expires_at_utc <= now:
+                await self._store.decide_pending_approval(
+                    approval_id,
+                    status=ApprovalStatus.EXPIRED,
+                    decision_reason="expired",
+                    decided_at_utc=now,
+                )
+                raise BrokerRejectedError(f"Approval {approval_id!r} has expired.")
+
+            # Fail closed on active Kill Switch before creating any order audit record
+            ks = await self._store.get_kill_switch()
+            if ks.active:
+                raise KillSwitchActiveError(
+                    f"Approval {approval_id!r} blocked by active Kill Switch ({ks.reason or 'no reason'})."
+                )
+
+            # Re-run full RiskManager, Kill Switch, and idempotency checks at approval time
+            order = await self.process_intent(approval.intent, now_utc=now)
+            decided = await self._store.decide_pending_approval(
+                approval_id,
+                status=ApprovalStatus.APPROVED,
+                decision_reason=reason or "operator_approved",
+                order_idempotency_key=order.idempotency_key,
+                decided_at_utc=now,
+            )
+            if decided is None:
+                latest = await self._store.get_pending_approval(approval_id)
+                assert latest is not None
+                return latest, order
+            return decided, order
+
+    async def reject_pending_order(
+        self,
+        approval_id: str,
+        *,
+        reason: str = "",
+        now_utc: datetime | None = None,
+    ) -> PendingApproval:
+        """Decline a pending order proposal without touching the broker."""
+        now = (now_utc or datetime.now(UTC)).astimezone(UTC)
+        async with self._approval_lock:
+            approval = await self._store.get_pending_approval(approval_id)
+            if approval is None:
+                raise KeyError(f"Approval not found: {approval_id!r}")
+            if approval.status != ApprovalStatus.PENDING:
+                raise BrokerRejectedError(
+                    f"Approval {approval_id!r} is already {approval.status.value}."
+                )
+            decided = await self._store.decide_pending_approval(
+                approval_id,
+                status=ApprovalStatus.REJECTED,
+                decision_reason=reason or "operator_rejected",
+                decided_at_utc=now,
+            )
+            if decided is None:
+                raise BrokerRejectedError(f"Approval {approval_id!r} is no longer pending.")
+            await self._notifier.send(
+                AlertEvent(
+                    kind="approval_rejected",
+                    severity=AlertSeverity.INFO,
+                    title=f"Approval declined: {approval.intent.symbol.canonical}",
+                    message=decided.decision_reason,
+                    details={"approval_id": approval_id, "schedule_id": approval.schedule_id},
+                    occurred_at_utc=now,
+                )
+            )
+            return decided

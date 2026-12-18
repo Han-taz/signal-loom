@@ -24,7 +24,7 @@ OrderIntent
 3. **Market-hours guard:** Reject regular-session orders outside exchange hours (using `Asia/Seoul` / `America/New_York` calendars) unless extended-hours execution is explicitly enabled for that strategy.
 4. **Per-order & single-symbol exposure cap:** Reject if order notional exceeds `max_order_notional` or projected post-trade position weight exceeds `max_symbol_weight`.
 5. **Daily loss & MDD circuit breaker:** Reject new opening orders once realized + unrealized daily loss or peak-to-trough drawdown crosses configured thresholds.
-6. **Optional Human-in-the-Loop gate:** When strategy execution policy is `APPROVAL_REQUIRED`, transition to `AWAITING_APPROVAL` and wait for signed operator approval (Web/Telegram) before broker submission.
+6. **Optional Human-in-the-Loop gate:** When strategy execution policy is `APPROVAL_REQUIRED`, `StrategyScheduler` persists each proposed `OrderIntent` into `pending_approvals` (30-minute UTC expiry) without touching the broker. Operator approval via `POST /api/v1/approvals/{approval_id}/approve` re-runs full `ExecutionEngine.process_intent()` checks (Kill Switch, fresh balance, risk limits, idempotency) before submission; expired, rejected, or already-approved entries fail closed.
 
 ## Order state machine
 

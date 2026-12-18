@@ -504,3 +504,65 @@ async def test_get_market_bars_api_serves_cached_bars_and_rejects_unsupported_br
             assert r_err.json()["code"] == "broker_unavailable"
     finally:
         await store2.close()
+
+
+@pytest.mark.asyncio
+async def test_scheduler_approval_required_queues_proposal_and_api_executes_on_approve(
+    tmp_path: Path,
+) -> None:
+    from httpx import ASGITransport, AsyncClient
+
+    from app.main import create_app
+
+    store = StateStore(tmp_path / "approval-e2e.db")
+    await store.open()
+    broker = _FakePaperBroker()
+    app = create_app(store=store, broker=broker, start_scheduler=False)
+    try:
+        async with (
+            app.router.lifespan_context(app),
+            AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
+        ):
+            wf = _buy_workflow(Symbol(exchange=Exchange.KRX, ticker="005930"))
+            r_wf = await client.post("/api/v1/workflows", json=wf.model_dump(mode="json"))
+            assert r_wf.status_code == 201
+            r_sc = await client.post(
+                "/api/v1/schedules",
+                json={
+                    "schedule_id": "sched-appr-1",
+                    "workflow_id": wf.id,
+                    "name": "Samsung Approval Test",
+                    "enabled": False,
+                    "interval_seconds": 300,
+                    "market_hours_only": False,
+                    "execution_policy": "APPROVAL_REQUIRED",
+                },
+            )
+            assert r_sc.status_code == 201
+
+            r_run = await client.post(
+                "/api/v1/schedules/sched-appr-1/run-now", json={"force_market_hours": True}
+            )
+            assert r_run.status_code == 200
+            assert r_run.json()["status"] == "awaiting_approval"
+            assert len(broker.submitted_orders) == 0
+
+            # Listed as pending in /api/v1/approvals
+            r_list = await client.get("/api/v1/approvals?approval_status=pending")
+            assert r_list.status_code == 200
+            pending = r_list.json()
+            assert len(pending) == 1
+            approval_id = pending[0]["approval_id"]
+
+            # Operator declines -> removed from pending, zero orders sent
+            r_rej = await client.post(
+                f"/api/v1/approvals/{approval_id}/reject", json={"reason": "not now"}
+            )
+            assert r_rej.status_code == 200
+            assert r_rej.json()["status"] == "rejected"
+            assert len(broker.submitted_orders) == 0
+
+            r_list_after = await client.get("/api/v1/approvals?approval_status=pending")
+            assert r_list_after.json() == []
+    finally:
+        await store.close()

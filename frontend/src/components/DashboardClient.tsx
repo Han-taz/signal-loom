@@ -12,6 +12,7 @@ import { useCallback, useMemo, useState } from "react";
 
 import { AutopilotPanel } from "@/components/AutopilotPanel";
 import { OrderIntentForm } from "@/components/OrderIntentForm";
+import { PendingApprovalsPanel } from "@/components/PendingApprovalsPanel";
 import { useTradingStatus, Workspace } from "@/components/Workspace";
 import {
   Alert,
@@ -33,6 +34,7 @@ import type {
   AccountSnapshot,
   OrderIntentRequest,
   OrderRecord,
+  PendingApproval,
   Balance,
 } from "@/lib/schemas";
 import type { StrategySchedule, WorkflowGraph } from "@/lib/workflow-schemas";
@@ -56,19 +58,22 @@ export function DashboardClient({
   const [orders, setOrders] = useState<OrderRecord[] | null>(null);
   const [schedules, setSchedules] = useState<StrategySchedule[] | null>();
   const [workflows, setWorkflows] = useState<WorkflowGraph[] | null>(null);
+  const [approvals, setApprovals] = useState<PendingApproval[]>([]);
   const [cancellingKey, setCancellingKey] = useState<string | null>(null);
   const [reconciling, setReconciling] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const refreshData = useCallback(async (signal: AbortSignal) => {
-    const [balances, history, tasks, rules] = await Promise.allSettled([
+    const [balances, history, tasks, rules, pending] = await Promise.allSettled([
       client.getAccountSummary(signal), client.listOrders(50, signal),
       client.listSchedules(signal), client.listWorkflows(signal),
+      client.listPendingApprovals(signal),
     ]);
     if (signal.aborted) return;
     setSchedules(tasks.status === "fulfilled" ? tasks.value : null);
     setWorkflows(rules.status === "fulfilled" ? rules.value : null);
     setAccount(balances.status === "fulfilled" ? balances.value : null);
     setOrders(history.status === "fulfilled" ? history.value : null);
+    setApprovals(pending.status === "fulfilled" ? pending.value : []);
     const failed = [balances, history].find((response) => response.status === "rejected");
     setBannerError(failed ? String(failed.reason) : null);
   }, [client]);
@@ -151,6 +156,7 @@ export function DashboardClient({
           </Grid>
         </VStack>
       </section>
+      <PendingApprovalsPanel approvals={approvals} blocked={blocked} client={client} onUpdated={refreshAll} />
       <AutopilotPanel schedules={schedules} workflows={workflows} client={client} safety={safety} refresh={refreshAll} />
       <Card padding={0}>
         <details className="group">

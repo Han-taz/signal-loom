@@ -3,18 +3,23 @@ import type { z } from "zod";
 import {
   AccountSnapshotSchema,
   ApiErrorBodySchema,
+  ApprovalExecuteResponseSchema,
   KillSwitchStateSchema,
   OrderIntentRequestSchema,
   OrderListSchema,
   OrderRecordSchema,
+  PendingApprovalListSchema,
+  PendingApprovalSchema,
   QuoteSchema,
   ReconciliationSummarySchema,
   SystemStatusSchema,
   type AccountSnapshot,
+  type ApprovalExecuteResponse,
   type Exchange,
   type KillSwitchState,
   type OrderIntentRequest,
   type OrderRecord,
+  type PendingApproval,
   type Quote,
   type ReconciliationSummary,
   type SystemStatus,
@@ -218,6 +223,46 @@ export class SignalLoomApiClient {
       "/api/v1/orders/reconcile",
       ReconciliationSummarySchema,
       { method: "POST", signal },
+    );
+  }
+
+  listPendingApprovals(signal?: AbortSignal): Promise<PendingApproval[]> {
+    return this.request(
+      "/api/v1/approvals?approval_status=pending&limit=50",
+      PendingApprovalListSchema,
+      { method: "GET", signal },
+    );
+  }
+
+  approvePendingOrder(
+    approvalId: string,
+    reason = "",
+    signal?: AbortSignal,
+  ): Promise<ApprovalExecuteResponse> {
+    return this.request(
+      `/api/v1/approvals/${encodeURIComponent(approvalId)}/approve`,
+      ApprovalExecuteResponseSchema,
+      {
+        method: "POST",
+        body: JSON.stringify({ reason }),
+        signal,
+      },
+    );
+  }
+
+  rejectPendingOrder(
+    approvalId: string,
+    reason = "",
+    signal?: AbortSignal,
+  ): Promise<PendingApproval> {
+    return this.request(
+      `/api/v1/approvals/${encodeURIComponent(approvalId)}/reject`,
+      PendingApprovalSchema,
+      {
+        method: "POST",
+        body: JSON.stringify({ reason }),
+        signal,
+      },
     );
   }
 

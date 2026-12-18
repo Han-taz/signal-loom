@@ -58,6 +58,13 @@ class OrderStatus(StrEnum):
     UNKNOWN_SUBMIT = "unknown_submit"
 
 
+class ApprovalStatus(StrEnum):
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    EXPIRED = "expired"
+
+
 def _require_tz_aware(value: datetime) -> datetime:
     if value.tzinfo is None or value.utcoffset() is None:
         raise ValueError("Timestamp must be timezone-aware (UTC recommended).")
@@ -368,3 +375,31 @@ class KillSwitchState(BaseModel):
     active: bool
     reason: str = ""
     updated_at_utc: datetime
+
+
+class PendingApproval(BaseModel):
+    """Persisted human-in-the-loop order approval proposal (APPROVAL_REQUIRED)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    approval_id: str = Field(min_length=8, max_length=64)
+    schedule_id: str = Field(min_length=1, max_length=64)
+    schedule_name: str = Field(min_length=1, max_length=128)
+    workflow_id: str = Field(min_length=1, max_length=64)
+    intent: OrderIntent
+    status: ApprovalStatus = ApprovalStatus.PENDING
+    decision_reason: str = ""
+    order_idempotency_key: str | None = None
+    created_at_utc: datetime
+    expires_at_utc: datetime
+    decided_at_utc: datetime | None = None
+
+    @field_validator("created_at_utc", "expires_at_utc")
+    @classmethod
+    def _check_required_tz(cls, v: datetime) -> datetime:
+        return _require_tz_aware(v)
+
+    @field_validator("decided_at_utc")
+    @classmethod
+    def _check_optional_tz(cls, v: datetime | None) -> datetime | None:
+        return _require_tz_aware(v) if v is not None else None
