@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from decimal import Decimal, InvalidOperation
 from typing import Any, Protocol, runtime_checkable
 
@@ -36,7 +37,31 @@ class LLMClient(Protocol):
         model: str | None = None,
     ) -> LLMDecision: ...
 
+    async def list_models(self, *, refresh: bool = False) -> list[str]: ...
+
     async def close(self) -> None: ...
+
+
+_NON_CHAT_MODEL_MARKERS: tuple[str, ...] = (
+    "embedding",
+    "rerank",
+    "router",
+    "whisper",
+    "tts",
+    "dall-e",
+    "moderation",
+)
+
+
+def is_selectable_chat_model(model_id: str, *, default_model: str = "") -> bool:
+    """Return True if a proxy model id is suitable for chat-based AI signal evaluation."""
+    cleaned = model_id.strip()
+    if not cleaned:
+        return False
+    if default_model and cleaned == default_model:
+        return True
+    lowered = cleaned.lower()
+    return not any(marker in lowered for marker in _NON_CHAT_MODEL_MARKERS)
 
 
 def _strip_code_fence(raw: str) -> str:
@@ -87,10 +112,73 @@ class OpenAICompatibleLLMClient:
         self._default_model = default_model.strip() or "gpt-4o-mini"
         self._owns_client = http_client is None
         self._client = http_client or httpx.AsyncClient(timeout=max(1.0, timeout_seconds))
+        self._models_cache: list[str] | None = None
+        self._models_cache_at: float = 0.0
+        self._models_cache_ttl_seconds: float = 60.0
+
+    @property
+    def default_model(self) -> str:
+        return self._default_model
 
     async def close(self) -> None:
         if self._owns_client:
             await self._client.aclose()
+
+    async def list_models(self, *, refresh: bool = False) -> list[str]:
+        """Discover available chat models from `/v1/models` with a short TTL cache."""
+        now = time.monotonic()
+        if (
+            not refresh
+            and self._models_cache is not None
+            and (now - self._models_cache_at) < self._models_cache_ttl_seconds
+        ):
+            return list(self._models_cache)
+
+        headers: dict[str, str] = {}
+        if self._api_key:
+            headers["authorization"] = f"Bearer {self._api_key}"
+
+        try:
+            resp = await self._client.get(f"{self._base_url}/v1/models", headers=headers)
+            resp.raise_for_status()
+            payload: Any = resp.json()
+        except (httpx.HTTPError, ValueError):
+            if self._models_cache is not None:
+                return list(self._models_cache)
+            return [self._default_model] if self._default_model else []
+
+        raw_items = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(raw_items, list):
+            return [self._default_model] if self._default_model else []
+
+        seen: set[str] = set()
+        others: list[str] = []
+        has_default = False
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            raw_id = item.get("id")
+            if not isinstance(raw_id, str):
+                continue
+            model_id = raw_id.strip()
+            if not model_id or model_id in seen:
+                continue
+            if not is_selectable_chat_model(model_id, default_model=self._default_model):
+                continue
+            seen.add(model_id)
+            if model_id == self._default_model:
+                has_default = True
+            else:
+                others.append(model_id)
+
+        others.sort()
+        ordered: list[str] = []
+        if has_default or self._default_model:
+            ordered.append(self._default_model)
+        ordered.extend(others)
+        self._models_cache = ordered
+        self._models_cache_at = now
+        return list(ordered)
 
     async def evaluate_signal(
         self,

@@ -115,6 +115,8 @@ def create_app(
             notifier=active_notifier,
             scheduler=scheduler,
             market_data=market_data,
+            llm=active_llm,
+            llm_default_model=cfg.llm_model,
         )
         if start_scheduler:
             await scheduler.start()

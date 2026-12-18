@@ -586,4 +586,67 @@ describe("StudioClient visual workflow editor & backtest runner", () => {
     expect(fetchedBarUrls[0]).toContain("limit=120");
     expect(submittedBars).toEqual([realBars]);
   });
+
+  it("lets beginners pick any discovered LiteLLM model in Easy Mode and persists it on activation", async () => {
+    const user = userEvent.setup();
+    const savedWorkflows: WorkflowGraph[] = [];
+    renderStudio(
+      new SignalLoomApiClient("http://test", async (input, init) => {
+        const url = String(input);
+        if (url.endsWith("/system/status")) {
+          return jsonResponse({
+            trading_mode: "paper",
+            broker: "kis",
+            kill_switch: { active: false, reason: "", updated_at_utc: "2026-12-18T01:00:00Z" },
+          });
+        }
+        if (url.endsWith("/llm/models")) {
+          return jsonResponse({
+            configured: true,
+            default_model: "solar-pro4",
+            models: [
+              "solar-pro4",
+              "deepseek-ai/deepseek-v4.1-flash-1017",
+              "anthropic/claude-sonnet-4-6",
+            ],
+          });
+        }
+        if (url.endsWith("/workflows") && init?.method === "POST") {
+          const parsed = JSON.parse(String(init.body)) as WorkflowGraph;
+          savedWorkflows.push(parsed);
+          return jsonResponse(parsed, 201);
+        }
+        if (url.endsWith("/schedules") && init?.method === "POST") {
+          const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+          return jsonResponse(
+            {
+              ...body,
+              last_run_at_utc: null,
+              last_status: null,
+              last_error: null,
+              created_at_utc: "2026-12-18T01:00:00Z",
+              updated_at_utc: "2026-12-18T01:00:00Z",
+            },
+            201,
+          );
+        }
+        return jsonResponse([]);
+      }),
+    );
+
+    const modelSelect = await screen.findByTestId("easy-ai-model-select");
+    await waitFor(() => {
+      expect(modelSelect).toHaveTextContent("deepseek-ai/deepseek-v4.1-flash-1017");
+    });
+
+    await user.selectOptions(modelSelect, "deepseek-ai/deepseek-v4.1-flash-1017");
+    expect(screen.getByTestId("plain-rules")).toHaveTextContent(/AI · deepseek-ai\/deepseek-v4\.1-flash-1017/);
+
+    await user.click(screen.getByTestId("start-autopilot"));
+    await waitFor(() => expect(savedWorkflows).toHaveLength(1));
+
+    const aiNode = savedWorkflows[0]!.nodes.find((n) => n.type === "ai_signal");
+    expect(aiNode).toBeDefined();
+    expect(aiNode!.config.model).toBe("deepseek-ai/deepseek-v4.1-flash-1017");
+  });
 });

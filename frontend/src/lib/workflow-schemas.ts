@@ -69,6 +69,13 @@ export const NodeTypeDescriptorSchema = z.object({
 export type NodeTypeDescriptor = z.infer<typeof NodeTypeDescriptorSchema>;
 export const NodeTypeDescriptorListSchema = z.array(NodeTypeDescriptorSchema);
 
+export const LlmModelsResponseSchema = z.object({
+  configured: z.boolean(),
+  default_model: z.string(),
+  models: z.array(z.string()),
+});
+export type LlmModelsResponse = z.infer<typeof LlmModelsResponseSchema>;
+
 export const OHLCVBarSchema = z.object({
   symbol: SymbolSchema,
   timestamp_utc: z.string(),

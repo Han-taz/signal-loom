@@ -26,6 +26,7 @@ import {
 } from "@/lib/schemas";
 import {
   BacktestResultSchema,
+  LlmModelsResponseSchema,
   MarketBarsResponseSchema,
   NodeTypeDescriptorListSchema,
   ScheduleCreateRequestSchema,
@@ -36,6 +37,7 @@ import {
   WorkflowGraphSchema,
   type BacktestResult,
   type BacktestRunRequest,
+  type LlmModelsResponse,
   type MarketBarsResponse,
   type NodeTypeDescriptor,
   type ScheduleCreateRequest,
@@ -270,6 +272,15 @@ export class SignalLoomApiClient {
     return this.request(
       "/api/v1/workflows/node-types",
       NodeTypeDescriptorListSchema,
+      { method: "GET", signal },
+    );
+  }
+
+  listLlmModels(refresh = false, signal?: AbortSignal): Promise<LlmModelsResponse> {
+    const query = refresh ? "?refresh=true" : "";
+    return this.request(
+      `/api/v1/llm/models${query}`,
+      LlmModelsResponseSchema,
       { method: "GET", signal },
     );
   }

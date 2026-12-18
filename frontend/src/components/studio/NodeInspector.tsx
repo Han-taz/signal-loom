@@ -3,17 +3,20 @@
 import { Button } from "@astryxdesign/core/Button";
 import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
 import { TextInput } from "@astryxdesign/core/TextInput";
-import { Plus, Trash2, X } from "lucide-react";
+import { Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { useState } from "react";
 
 import { Input, Select } from "@/components/ui";
 import { useI18n } from "@/design-system/i18n";
 import { ExchangeSchema } from "@/lib/schemas";
 import type { StrategyFlowNode } from "@/lib/workflow-graph";
+import type { LlmModelsResponse } from "@/lib/workflow-schemas";
 
 interface NodeInspectorProps {
   node: StrategyFlowNode | null;
   inputs?: string[];
+  llmModels?: LlmModelsResponse | null;
+  onRefreshModels?: () => void;
   onUpdateConfig: (nodeId: string, nextConfig: Record<string, unknown>) => void;
   onDeleteNode: (nodeId: string) => void;
 }
@@ -24,10 +27,18 @@ function fieldsOf(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value && !Array.isArray(value) ? Object.fromEntries(Object.entries(value)) : {};
 }
 
-export function NodeInspector({ node, inputs = [], onUpdateConfig, onDeleteNode }: NodeInspectorProps) {
+export function NodeInspector({
+  node,
+  inputs = [],
+  llmModels = null,
+  onRefreshModels,
+  onUpdateConfig,
+  onDeleteNode,
+}: NodeInspectorProps) {
   const { locale, messages: { studio, workspace, orderForm, orderKind } } = useI18n();
   const ko = locale === "ko";
   const [duplicate, setDuplicate] = useState(false);
+  const [customModelMode, setCustomModelMode] = useState(false);
   if (!node) return <p className="text-sm text-muted-foreground">{studio.inspectorEmpty}</p>;
   const { id, data: { config, nodeType, category } } = node;
 
@@ -112,23 +123,81 @@ export function NodeInspector({ node, inputs = [], onUpdateConfig, onDeleteNode 
           {choice("emit_direction", workspace.then, directions, "bullish")}
           {choice("else_direction", workspace.otherwise, directions, "neutral")}
         </>}
-        {nodeType === "ai_signal" && <>
-          {source("source_node_id")}
-          {field("min_confidence", ko ? "최소 확신도 (0~1)" : "Min confidence (0~1)", "0.60")}
-          {field("model", ko ? "LLM 모델 (비우면 기본값)" : "LLM model (optional)")}
-          {choice("backtest_behavior", ko ? "백테스트 동작" : "Backtest behavior", {
-            pass_through: ko ? "상위 신호 통과 (결정론)" : "Pass through upstream",
-            neutral: ko ? "중립 유지 (거래 안 함)" : "Always neutral",
-          }, "pass_through")}
-          <div className="col-span-full">
-            {field("prompt", ko ? "AI 판단 프롬프트" : "AI research prompt")}
-          </div>
-          <CheckboxInput
-            label={ko ? "상위 기술적 신호가 상승일 때만 AI 호출" : "Call AI only when upstream signal is bullish"}
-            value={Boolean(config.require_upstream_bullish)}
-            onChange={(checked) => update({ require_upstream_bullish: checked })}
-          />
-        </>}
+        {nodeType === "ai_signal" && (() => {
+          const currentModel = typeof config.model === "string" ? config.model.trim() : "";
+          const discovered = llmModels?.models ?? [];
+          const defaultModel = llmModels?.default_model ?? "";
+          const knownSet = new Set(discovered);
+          const isKnownOrEmpty = currentModel === "" || knownSet.has(currentModel);
+          const selectValue = customModelMode || (!isKnownOrEmpty && discovered.length > 0) ? "__custom__" : currentModel;
+          const defaultLabel = defaultModel
+            ? (ko ? `서버 기본값 (${defaultModel})` : `Server default (${defaultModel})`)
+            : (ko ? "서버 기본값" : "Server default");
+          return <>
+            {source("source_node_id")}
+            {field("min_confidence", ko ? "최소 확신도 (0~1)" : "Min confidence (0~1)", "0.60")}
+            <div className="grid min-w-0 gap-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor={`ai-model-${id}`}>{ko ? "LLM 모델" : "LLM model"}</label>
+                {onRefreshModels && (
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+                    onClick={onRefreshModels}
+                  >
+                    <RefreshCw size={12} />
+                    {ko ? "새로고침" : "Refresh"}
+                  </button>
+                )}
+              </div>
+              <Select
+                id={`ai-model-${id}`}
+                data-testid="ai-model-select"
+                value={selectValue}
+                onChange={({ target }) => {
+                  if (target.value === "__custom__") {
+                    setCustomModelMode(true);
+                    return;
+                  }
+                  setCustomModelMode(false);
+                  update({ model: target.value });
+                }}
+              >
+                <option value="">{defaultLabel}</option>
+                {discovered.map((modelId) => (
+                  <option key={modelId} value={modelId}>{modelId}</option>
+                ))}
+                <option value="__custom__">{ko ? "직접 입력…" : "Custom model…"}</option>
+              </Select>
+              {(selectValue === "__custom__" || discovered.length === 0) && (
+                <Input
+                  aria-label={ko ? "직접 입력 LLM 모델" : "Custom LLM model"}
+                  data-testid="ai-model-custom-input"
+                  placeholder={defaultModel || "solar-pro4"}
+                  value={currentModel}
+                  onChange={({ target }) => update({ model: target.value })}
+                />
+              )}
+              <span className="text-xs text-muted-foreground">
+                {llmModels?.configured
+                  ? (ko ? `LiteLLM 연결됨 · ${discovered.length}개 모델 선택 가능` : `LiteLLM connected · ${discovered.length} models available`)
+                  : (ko ? "LLM 프록시 미연결 시 안전하게 중립 유지" : "Defaults to neutral if LLM proxy is not configured")}
+              </span>
+            </div>
+            {choice("backtest_behavior", ko ? "백테스트 동작" : "Backtest behavior", {
+              pass_through: ko ? "상위 신호 통과 (결정론)" : "Pass through upstream",
+              neutral: ko ? "중립 유지 (거래 안 함)" : "Always neutral",
+            }, "pass_through")}
+            <div className="col-span-full">
+              {field("prompt", ko ? "AI 판단 프롬프트" : "AI research prompt")}
+            </div>
+            <CheckboxInput
+              label={ko ? "상위 기술적 신호가 상승일 때만 AI 호출" : "Call AI only when upstream signal is bullish"}
+              value={Boolean(config.require_upstream_bullish)}
+              onChange={(checked) => update({ require_upstream_bullish: checked })}
+            />
+          </>;
+        })()}
         {nodeType === "position_sizer" && <>
           {source("signal_node_id")}
           {choice("sizing_mode", workspace.size, { fixed_qty: workspace.fixed, percent_of_equity: workspace.fraction }, "percent_of_equity", (value) =>
