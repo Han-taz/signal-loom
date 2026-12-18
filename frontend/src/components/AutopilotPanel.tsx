@@ -4,11 +4,14 @@ import { Card } from "@astryxdesign/core/Card";
 import { Grid } from "@astryxdesign/core/Grid";
 import { Heading } from "@astryxdesign/core/Heading";
 import { HStack } from "@astryxdesign/core/HStack";
+import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
-import { ArrowRight, ChartSpline, Mountain, Plus, TrendingUp } from "lucide-react";
+import { ArrowRight, ChartSpline, GitCompareArrows, Mountain, Plus, ReceiptText, TrendingUp } from "lucide-react";
+import { useState } from "react";
 
 import { AutopilotActions, type PaperSafety } from "@/components/AutopilotActions";
+import { ShadowArenaPanel } from "@/components/shadow/ShadowArenaPanel";
 import { Alert } from "@/components/ui";
 import { MiniSparkline, sampleSeriesForTicker } from "@/components/ui/sparkline";
 import { useI18n } from "@/design-system/i18n";
@@ -31,6 +34,16 @@ function explainScheduleError(raw: string, ko: boolean): string {
     return ko
       ? "증권사 초당 호출 한도를 잠시 초과해 주문이 거절됐어요. 잠시 후 다시 시도해 주세요."
       : "Broker rate limit was briefly exceeded. Please try again shortly.";
+  }
+  if (raw.includes("macro_blackout_blocked")) {
+    return ko
+      ? "FOMC·CPI·고용지표 발표 전후 야간 방패 블랙아웃 중이라 신규 매수를 안전하게 건너뛰었어요."
+      : "New buy paused during the Sleep Mode macro blackout window.";
+  }
+  if (raw.includes("sleep_mode_blocked") || raw.includes("sleep_mode_capped_to_zero")) {
+    return ko
+      ? "미장 야간 방패 설정에 따라 간밤 신규 매수를 보류했어요 (손절·익절 매도는 정상 작동)."
+      : "New buy held by Sleep Mode overnight protection (protective sells stay active).";
   }
   if (raw.includes("node_timeout")) {
     return ko
@@ -73,18 +86,43 @@ interface PanelProps {
   client: SignalLoomApiClient;
   safety: PaperSafety;
   refresh: () => Promise<void>;
+  onInspectReceipts?: (schedule: StrategySchedule) => void;
+  onOpenParallel?: (schedule: StrategySchedule) => void;
 }
 
-export function AutopilotPanel({ schedules, workflows, client, safety, refresh }: PanelProps) {
+export function AutopilotPanel({
+  schedules,
+  workflows,
+  client,
+  safety,
+  refresh,
+  onInspectReceipts,
+  onOpenParallel,
+}: PanelProps) {
   const { locale, messages: { autopilot, workspace } } = useI18n();
   const ko = locale === "ko";
+  const [viewMode, setViewMode] = useState<"autopilot" | "shadow">("autopilot");
   return (
     <VStack gap={3}>
       <HStack justify="between" align="center" gap={3} wrap="wrap">
-        <Heading level={2}>{ko ? "지금 내 자동매매" : "My autopilots"}</Heading>
-        {schedules?.length !== 0 && <Button href="/studio" label={ko ? "새로 만들기" : "Create one"} icon={<Plus size={16} />} />}
+        <HStack align="center" gap={3} wrap="wrap">
+          <Heading level={2}>{ko ? "지금 내 자동매매" : "My autopilots"}</Heading>
+          <SegmentedControl
+            label={ko ? "자동매매 보기 전환" : "Autopilot view"}
+            value={viewMode}
+            onChange={(next) => setViewMode(next === "shadow" ? "shadow" : "autopilot")}
+          >
+            <SegmentedControlItem value="autopilot" label={ko ? "내 자동매매" : "My schedules"} />
+            <SegmentedControlItem value="shadow" label={ko ? "모의 경주장" : "Shadow arena"} />
+          </SegmentedControl>
+        </HStack>
+        {viewMode === "autopilot" && schedules?.length !== 0 && (
+          <Button href="/studio" label={ko ? "새로 만들기" : "Create one"} icon={<Plus size={16} />} />
+        )}
       </HStack>
-      {!schedules ? <Text color="secondary">{schedules === null ? workspace.unavailable : (ko ? "일정 확인 중…" : "Checking schedules…")}</Text> : schedules.length === 0 ? (
+      {viewMode === "shadow" ? (
+        <ShadowArenaPanel />
+      ) : !schedules ? <Text color="secondary">{schedules === null ? workspace.unavailable : (ko ? "일정 확인 중…" : "Checking schedules…")}</Text> : schedules.length === 0 ? (
         <VStack gap={3}>
           <Card padding={5}>
             <HStack wrap="wrap" justify="between" align="center" gap={3}>
@@ -194,7 +232,31 @@ export function AutopilotPanel({ schedules, workflows, client, safety, refresh }
                       </Alert>
                     )}
                   </VStack>
-                  <AutopilotActions home schedule={schedule} client={client} safety={safety} refresh={refresh} />
+                  <VStack gap={2}>
+                    {(onInspectReceipts || onOpenParallel) && (
+                      <HStack gap={2} wrap="wrap">
+                        {onInspectReceipts && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            icon={<ReceiptText size={14} />}
+                            label={ko ? "판단 영수증" : "Receipts"}
+                            onClick={() => onInspectReceipts(schedule)}
+                          />
+                        )}
+                        {onOpenParallel && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            icon={<GitCompareArrows size={14} />}
+                            label={ko ? "평행우주 비교" : "What-if"}
+                            onClick={() => onOpenParallel(schedule)}
+                          />
+                        )}
+                      </HStack>
+                    )}
+                    <AutopilotActions home schedule={schedule} client={client} safety={safety} refresh={refresh} />
+                  </VStack>
                 </div>
               );
             })}

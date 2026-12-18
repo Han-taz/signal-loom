@@ -13,6 +13,11 @@ import { useCallback, useMemo, useState } from "react";
 import { AutopilotPanel } from "@/components/AutopilotPanel";
 import { OrderIntentForm } from "@/components/OrderIntentForm";
 import { PendingApprovalsPanel } from "@/components/PendingApprovalsPanel";
+import { RadarBriefingStrip } from "@/components/radar/RadarBriefingStrip";
+import { RadarDrawer } from "@/components/radar/RadarDrawer";
+import { DecisionReceiptDrawer } from "@/components/receipts/DecisionReceiptDrawer";
+import { ParallelUniverseDialog } from "@/components/receipts/ParallelUniverseDialog";
+import { SleepDigestCard } from "@/components/sleep/SleepDigestCard";
 import { useTradingStatus, Workspace } from "@/components/Workspace";
 import {
   Alert,
@@ -30,6 +35,10 @@ import {
 import { useI18n } from "@/design-system/i18n";
 import { SignalLoomApiClient } from "@/lib/api";
 import { computePositionMetrics, decimalSign, formatMoney } from "@/lib/format";
+import { getRadarBriefing, triggerRadarScan } from "@/lib/radar-api";
+import type { RadarBriefingResponse } from "@/lib/radar-schemas";
+import { getLatestSleepDigest } from "@/lib/sleep-api";
+import type { SleepMorningDigest } from "@/lib/sleep-schemas";
 import type {
   AccountSnapshot,
   OrderIntentRequest,
@@ -62,11 +71,27 @@ export function DashboardClient({
   const [cancellingKey, setCancellingKey] = useState<string | null>(null);
   const [reconciling, setReconciling] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
+  const [radarBriefing, setRadarBriefing] = useState<RadarBriefingResponse | null>(null);
+  const [radarDrawerOpen, setRadarDrawerOpen] = useState(false);
+  const [radarScanning, setRadarScanning] = useState(false);
+  const [sleepDigest, setSleepDigest] = useState<SleepMorningDigest | null>(null);
+  const [receiptTarget, setReceiptTarget] = useState<{
+    scheduleId?: string;
+    orderKey?: string;
+    selectedReceiptId?: string | null;
+    title?: string;
+  } | null>(null);
+  const [parallelTarget, setParallelTarget] = useState<{
+    scheduleId: string;
+    scheduleName: string;
+  } | null>(null);
   const refreshData = useCallback(async (signal: AbortSignal) => {
-    const [balances, history, tasks, rules, pending] = await Promise.allSettled([
+    const [balances, history, tasks, rules, pending, radarRes, digestRes] = await Promise.allSettled([
       client.getAccountSummary(signal), client.listOrders(50, signal),
       client.listSchedules(signal), client.listWorkflows(signal),
       client.listPendingApprovals(signal),
+      getRadarBriefing({ signal }).catch(() => null),
+      getLatestSleepDigest({ signal }).catch(() => null),
     ]);
     if (signal.aborted) return;
     setSchedules(tasks.status === "fulfilled" ? tasks.value : null);
@@ -74,6 +99,12 @@ export function DashboardClient({
     setAccount(balances.status === "fulfilled" ? balances.value : null);
     setOrders(history.status === "fulfilled" ? history.value : null);
     setApprovals(pending.status === "fulfilled" ? pending.value : []);
+    if (radarRes.status === "fulfilled" && radarRes.value) {
+      setRadarBriefing(radarRes.value);
+    }
+    if (digestRes.status === "fulfilled") {
+      setSleepDigest(digestRes.value);
+    }
     const failed = [balances, history].find((response) => response.status === "rejected");
     setBannerError(failed ? String(failed.reason) : null);
   }, [client]);
@@ -157,7 +188,43 @@ export function DashboardClient({
         </VStack>
       </section>
       <PendingApprovalsPanel approvals={approvals} blocked={blocked} client={client} onUpdated={refreshAll} />
-      <AutopilotPanel schedules={schedules} workflows={workflows} client={client} safety={safety} refresh={refreshAll} />
+      {sleepDigest &&
+        (sleepDigest.blocked_buy_count +
+          sleepDigest.macro_blackout_block_count +
+          sleepDigest.capped_buy_count +
+          sleepDigest.protective_sell_count >
+          0) && (
+          <SleepDigestCard digest={sleepDigest} />
+        )}
+      {radarBriefing && (
+        <RadarBriefingStrip
+          briefing={radarBriefing}
+          scanning={radarScanning}
+          onOpenDrawer={() => setRadarDrawerOpen(true)}
+          onSelectSignal={() => setRadarDrawerOpen(true)}
+          onTriggerScan={() => {
+            setRadarScanning(true);
+            void triggerRadarScan({ scope: "tier1" })
+              .then(() => getRadarBriefing())
+              .then((next) => setRadarBriefing(next))
+              .catch(() => undefined)
+              .finally(() => setRadarScanning(false));
+          }}
+        />
+      )}
+      <AutopilotPanel
+        schedules={schedules}
+        workflows={workflows}
+        client={client}
+        safety={safety}
+        refresh={refreshAll}
+        onInspectReceipts={(sched) =>
+          setReceiptTarget({ scheduleId: sched.schedule_id, title: sched.name })
+        }
+        onOpenParallel={(sched) =>
+          setParallelTarget({ scheduleId: sched.schedule_id, scheduleName: sched.name })
+        }
+      />
       <Card padding={0}>
         <details className="group">
           <summary className="flex items-center gap-3 px-5 py-4 text-sm font-semibold">
@@ -345,23 +412,36 @@ export function DashboardClient({
                           {ord.broker_order_id ?? ord.rejection_reason ?? "—"}
                         </TableCell>
                         <TableCell className="pr-0 text-right">
-                          {canCancel ? (
+                          <div className="inline-flex items-center justify-end gap-1.5">
                             <Button
                               type="button"
                               variant="outline"
                               size="sm"
-                              disabled={cancellingKey === ord.idempotency_key}
                               onClick={() =>
-                                void handleCancelOrder(ord.idempotency_key)
+                                setReceiptTarget({
+                                  orderKey: ord.idempotency_key,
+                                  title: `${ord.symbol.exchange}:${ord.symbol.ticker}`,
+                                })
                               }
                             >
-                              {cancellingKey === ord.idempotency_key
-                                ? messages.orderLog.cancelling
-                                : messages.orderLog.cancel}
+                              {locale === "ko" ? "영수증" : "Receipt"}
                             </Button>
-                          ) : (
-                            <span className="text-muted-foreground">—</span>
-                          )}
+                            {canCancel && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                disabled={cancellingKey === ord.idempotency_key}
+                                onClick={() =>
+                                  void handleCancelOrder(ord.idempotency_key)
+                                }
+                              >
+                                {cancellingKey === ord.idempotency_key
+                                  ? messages.orderLog.cancelling
+                                  : messages.orderLog.cancel}
+                              </Button>
+                            )}
+                          </div>
                         </TableCell>
                       </TableRow>
                     );
@@ -381,6 +461,60 @@ export function DashboardClient({
           </section>
         </Card>
       </Grid>
+      <RadarDrawer
+        isOpen={radarDrawerOpen}
+        onOpenChange={setRadarDrawerOpen}
+        briefing={radarBriefing}
+        safetyBlocked={blocked}
+        safetyReason={safety.status?.kill_switch.reason}
+        scanning={radarScanning}
+        apiClient={client}
+        onTriggerScan={() => {
+          setRadarScanning(true);
+          void triggerRadarScan({ scope: "tier1" })
+            .then(() => getRadarBriefing())
+            .then((next) => setRadarBriefing(next))
+            .catch(() => undefined)
+            .finally(() => setRadarScanning(false));
+        }}
+        onSubmitPracticeOrder={async (intent) => {
+          const rec = await client.submitOrderIntent(intent);
+          await refreshAll();
+          return rec;
+        }}
+      />
+      <DecisionReceiptDrawer
+        isOpen={receiptTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setReceiptTarget(null);
+        }}
+        scheduleId={receiptTarget?.scheduleId}
+        orderKey={receiptTarget?.orderKey}
+        selectedReceiptId={receiptTarget?.selectedReceiptId}
+        title={receiptTarget?.title}
+        locale={locale}
+      />
+      {parallelTarget && (
+        <ParallelUniverseDialog
+          isOpen
+          onOpenChange={(open) => {
+            if (!open) setParallelTarget(null);
+          }}
+          scheduleId={parallelTarget.scheduleId}
+          scheduleName={parallelTarget.scheduleName}
+          locale={locale}
+          onSelectReceipt={(receiptId) => {
+            const schedId = parallelTarget.scheduleId;
+            const schedName = parallelTarget.scheduleName;
+            setParallelTarget(null);
+            setReceiptTarget({
+              scheduleId: schedId,
+              selectedReceiptId: receiptId,
+              title: schedName,
+            });
+          }}
+        />
+      )}
     </Workspace>
   );
 }

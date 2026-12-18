@@ -24,6 +24,9 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useTradingStatus, Workspace } from "@/components/Workspace";
+import { CopyBuyDrawer, type CopyBuyTarget } from "@/components/gurus/CopyBuyDrawer";
+import { DisclosureTimeMachinePanel } from "@/components/gurus/DisclosureTimeMachinePanel";
+import { InsiderFeedTab } from "@/components/gurus/InsiderFeedTab";
 import {
   Alert,
   Badge,
@@ -38,6 +41,7 @@ import { useI18n } from "@/design-system/i18n";
 import { ApiRequestError, SignalLoomApiClient } from "@/lib/api";
 import { decimalSign, parseScaled, productMoney } from "@/lib/format";
 import { DecimalStringSchema, OrderIntentRequestSchema } from "@/lib/schemas";
+import type { SmartMoneyEvent } from "@/lib/smart-money-schemas";
 import {
   WorkflowGraphSchema,
   type GuruAction,
@@ -51,6 +55,7 @@ interface GuruTrackerClientProps {
 }
 
 type HoldingFilter = "all" | "bought" | "sold";
+type SmartMoneyTab = "13f" | "form4" | "opendart";
 
 function formatCompactUsd(raw: string, ko: boolean): string {
   const parsed = parseScaled(raw);
@@ -124,6 +129,10 @@ export function GuruTrackerClient({ apiClient }: GuruTrackerClientProps) {
   const [loadingGurus, setLoadingGurus] = useState(true);
   const [loadingHoldings, setLoadingHoldings] = useState(false);
   const [filter, setFilter] = useState<HoldingFilter>("all");
+  const [activeTab, setActiveTab] = useState<SmartMoneyTab>("13f");
+  const [timeMachineEvents, setTimeMachineEvents] = useState<SmartMoneyEvent[]>([]);
+  const [timeMachineTitle, setTimeMachineTitle] = useState<string | undefined>(undefined);
+  const [drawerCopyTarget, setDrawerCopyTarget] = useState<CopyBuyTarget | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // Copy-buy inline panel state
@@ -342,23 +351,99 @@ export function GuruTrackerClient({ apiClient }: GuruTrackerClientProps) {
         <VStack gap={1}>
           <HStack align="center" gap={2} wrap="wrap">
             <Heading level={1}>{ko ? "유명인 포트폴리오 추적" : "Famous Investor Tracker"}</Heading>
-            <AstryxBadge label="SEC 13F-HR" variant="info" />
+            <AstryxBadge label="13F · Form 4 · DART" variant="info" />
           </HStack>
           <Text color="secondary">
             {ko
-              ? "워런 버핏·국민연금·캐시 우드·레이 달리오 등 거장들의 SEC 공식 공시 매수·매도 내역을 확인하고 안전하게 따라 사보세요."
-              : "Track official SEC 13F-HR quarterly buys and sells from top investors and copy positions through SignalLoom risk guards."}
+              ? "워런 버핏·국민연금 13F, 미국 임원 장내매수(Form 4), 국내 OpenDART 공시를 확인하고 공시 다음 날 타임머신 검증 후 안전하게 따라 사보세요."
+              : "Track SEC 13F-HR, US Form 4 insider buys, and Korean OpenDART filings with T+1 Time Machine backtesting."}
           </Text>
         </VStack>
-        <Button
-          variant="secondary"
-          icon={<RefreshCw size={15} className={loadingHoldings ? "animate-spin" : ""} />}
-          isDisabled={loadingHoldings}
-          label={ko ? "최신 공시 새로고침" : "Refresh filing"}
-          onClick={() => void loadHoldings(selectedGuruId, true)}
-        />
+        {activeTab === "13f" && (
+          <Button
+            variant="secondary"
+            icon={<RefreshCw size={15} className={loadingHoldings ? "animate-spin" : ""} />}
+            isDisabled={loadingHoldings}
+            label={ko ? "최신 공시 새로고침" : "Refresh filing"}
+            onClick={() => void loadHoldings(selectedGuruId, true)}
+          />
+        )}
       </HStack>
 
+      <SegmentedControl
+        label={ko ? "스마트 머니 출처" : "Smart money source"}
+        value={activeTab}
+        onChange={(next) =>
+          setActiveTab(next === "form4" || next === "opendart" ? next : "13f")
+        }
+      >
+        <SegmentedControlItem value="13f" label={ko ? "유명인 13F" : "Famous 13F"} />
+        <SegmentedControlItem value="form4" label={ko ? "미국 내부자 (Form 4)" : "US Insiders (Form 4)"} />
+        <SegmentedControlItem value="opendart" label={ko ? "국내 공시 (OpenDART)" : "KR Filings (OpenDART)"} />
+      </SegmentedControl>
+
+      {timeMachineEvents.length > 0 && (
+        <DisclosureTimeMachinePanel
+          events={timeMachineEvents}
+          title={timeMachineTitle}
+          safetyBlocked={safety.blocked}
+          onCopyBuy={(ev) =>
+            setDrawerCopyTarget({
+              symbol: ev.symbol,
+              nameKo: ev.name_ko,
+              nameEn: ev.name_en,
+              currency: ev.currency,
+              strategyId: `${ev.source}-copy-${ev.symbol.ticker.toLowerCase()}`,
+              defaultRationale: ev.note || ev.actor_name,
+            })
+          }
+        />
+      )}
+
+      {activeTab === "form4" ? (
+        <InsiderFeedTab
+          mode="sec_form4"
+          safetyBlocked={safety.blocked}
+          safetyReason={safety.status?.kill_switch.reason}
+          apiClient={client}
+          onSelectTimeMachine={(ev) => {
+            setTimeMachineEvents([ev]);
+            setTimeMachineTitle(`${ev.name_ko} (${ev.symbol.ticker}) · Form 4 타임머신`);
+          }}
+          onSelectCopyBuy={(ev) =>
+            setDrawerCopyTarget({
+              symbol: ev.symbol,
+              nameKo: ev.name_ko,
+              nameEn: ev.name_en,
+              currency: ev.currency,
+              strategyId: `form4-copy-${ev.symbol.ticker.toLowerCase()}`,
+              defaultRationale: ev.note || ev.actor_name,
+            })
+          }
+        />
+      ) : activeTab === "opendart" ? (
+        <InsiderFeedTab
+          mode="opendart"
+          safetyBlocked={safety.blocked}
+          safetyReason={safety.status?.kill_switch.reason}
+          apiClient={client}
+          onSelectTimeMachine={(ev) => {
+            setTimeMachineEvents([ev]);
+            setTimeMachineTitle(`${ev.name_ko} (${ev.symbol.ticker}) · OpenDART 타임머신`);
+          }}
+          onSelectCopyBuy={(ev) =>
+            setDrawerCopyTarget({
+              symbol: ev.symbol,
+              nameKo: ev.name_ko,
+              nameEn: ev.name_en,
+              currency: ev.currency,
+              strategyId: `opendart-copy-${ev.symbol.ticker.toLowerCase()}`,
+              defaultRationale: ev.note || ev.actor_name,
+            })
+          }
+        />
+      ) : (
+      <>
       <Alert tone="info">
         {ko
           ? "SEC 13F-HR 공시는 분기 마감 후 최대 45일 시차가 있으며 미국 상장주식 기준입니다. 모든 '따라 사기' 주문은 리스크 한도와 긴급 정지(Kill Switch)를 통과해 실행됩니다."
@@ -657,6 +742,15 @@ export function GuruTrackerClient({ apiClient }: GuruTrackerClientProps) {
           </VStack>
         </Card>
       )}
+      </>
+      )}
+      <CopyBuyDrawer
+        target={drawerCopyTarget}
+        onClose={() => setDrawerCopyTarget(null)}
+        safetyBlocked={safety.blocked}
+        safetyReason={safety.status?.kill_switch.reason}
+        apiClient={client}
+      />
     </Workspace>
   );
 }
