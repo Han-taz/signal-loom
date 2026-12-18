@@ -11,6 +11,7 @@ import { Minus, Plus, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { StockPicker } from "@/components/StockPicker";
+import { SymbolSearchBox } from "@/components/SymbolSearchBox";
 import { Alert, Label, Select } from "@/components/ui";
 import { useI18n } from "@/design-system/i18n";
 import { ApiRequestError, type SignalLoomApiClient } from "@/lib/api";
@@ -24,6 +25,7 @@ import {
   type OrderSide,
   type TradingMode,
 } from "@/lib/schemas";
+import type { SymbolSearchItem } from "@/lib/workflow-schemas";
 
 interface OrderIntentFormProps {
   client?: SignalLoomApiClient;
@@ -39,6 +41,7 @@ export function OrderIntentForm({ client, blocked, mode, onSubmitIntent }: Order
 
   const [exchange, setExchange] = useState<Exchange>("NASDAQ");
   const [ticker, setTicker] = useState("AAPL");
+  const [selectedLabel, setSelectedLabel] = useState<string | null>(null);
   const [custom, setCustom] = useState(false);
   const [side, setSide] = useState<OrderSide>("buy");
   const [orderKind, setOrderKind] = useState<"limit" | "market">("limit");
@@ -53,7 +56,7 @@ export function OrderIntentForm({ client, blocked, mode, onSubmitIntent }: Order
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   useEffect(() => () => quoteAbort.current?.abort(), []);
-  const name = stockName({ exchange, ticker: ticker.trim().toUpperCase() }, locale) || "—";
+  const name = selectedLabel || stockName({ exchange, ticker: ticker.trim().toUpperCase() }, locale) || "—";
   const whole = /^\d+$/.test(quantity) ? BigInt(quantity) : null;
   const currency = exchange === "KRX" ? "KRW" : "USD";
   const price = orderKind === "limit" ? limitPrice.trim() : referencePrice.trim();
@@ -61,17 +64,30 @@ export function OrderIntentForm({ client, blocked, mode, onSubmitIntent }: Order
     ? productMoney(price, quantity.trim(), currency) : null;
   const disabled = blocked || !mode || submitting;
 
-  function selectSymbol(nextExchange: Exchange, nextTicker: string) {
+  function selectSymbol(nextExchange: Exchange, nextTicker: string, displayName: string | null = null) {
     quoteAbort.current?.abort();
     setQuoting(false);
     setQuoteAsOf(null);
     setExchange(nextExchange);
     setTicker(nextTicker);
+    setSelectedLabel(displayName);
     setLimitPrice("");
     setReferencePrice("");
     setOrderKind("limit");
     setSuccessMsg(null);
     setError(null);
+  }
+
+  function handleSearchSelect(item: SymbolSearchItem) {
+    const preset = STOCKS.find(
+      (s) => s.exchange === item.symbol.exchange && s.ticker === item.symbol.ticker,
+    );
+    setCustom(!preset);
+    selectSymbol(
+      item.symbol.exchange,
+      item.symbol.ticker,
+      ko ? item.name_ko : item.name_en,
+    );
   }
 
   async function handleLoadQuote() {
@@ -163,6 +179,7 @@ export function OrderIntentForm({ client, blocked, mode, onSubmitIntent }: Order
 
       <form onSubmit={handleSubmit} className="mt-4">
         <VStack gap={4}>
+          <SymbolSearchBox client={client} onSelect={handleSearchSelect} />
           <StockPicker manual value={custom ? "other" : ticker} onChange={(next) => {
             const stock = STOCKS.find((item) => item.ticker === next);
             setCustom(!stock);

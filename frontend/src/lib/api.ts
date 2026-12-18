@@ -33,6 +33,7 @@ import {
   StrategyRunSummarySchema,
   StrategyScheduleListSchema,
   StrategyScheduleSchema,
+  SymbolSearchResponseSchema,
   WorkflowGraphListSchema,
   WorkflowGraphSchema,
   type BacktestResult,
@@ -43,6 +44,7 @@ import {
   type ScheduleCreateRequest,
   type StrategyRunSummary,
   type StrategySchedule,
+  type SymbolSearchResponse,
   type WorkflowGraph,
 } from "@/lib/workflow-schemas";
 
@@ -187,6 +189,22 @@ export class SignalLoomApiClient {
       `/api/v1/market/bars/${exchange}/${encodedTicker}?${qs.toString()}`,
       MarketBarsResponseSchema,
       { method: "GET", signal },
+    );
+  }
+
+  searchSymbols(
+    query: string,
+    options?: { limit?: number; useAi?: boolean; signal?: AbortSignal },
+  ): Promise<SymbolSearchResponse> {
+    const qs = new URLSearchParams({
+      q: query.trim(),
+      limit: String(options?.limit ?? 10),
+      ...(options?.useAi ? { use_ai: "true" } : {}),
+    });
+    return this.request(
+      `/api/v1/market/symbols/search?${qs.toString()}`,
+      SymbolSearchResponseSchema,
+      { method: "GET", signal: options?.signal },
     );
   }
 

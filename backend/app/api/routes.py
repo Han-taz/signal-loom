@@ -27,6 +27,11 @@ from app.domain.models import (
     TradingMode,
 )
 from app.engine.execution import ExecutionEngine
+from app.market.symbols import (
+    SymbolSearchItem,
+    SymbolSearchResponse,
+    search_symbol_catalog,
+)
 from app.notifications.base import AlertEvent, AlertSeverity, Notifier
 from app.scheduler import (
     LiveBrokerMarketDataProvider,
@@ -45,7 +50,7 @@ from app.workflow import (
     describe_registered_nodes,
     validate_graph_nodes,
 )
-from app.workflow.llm import LLMClient
+from app.workflow.llm import LLMClient, SymbolNLResolver
 
 
 @dataclass(frozen=True)
@@ -200,6 +205,32 @@ async def get_market_bars(
         source=source,
         as_of_utc=now,
     )
+
+
+@router.get("/market/symbols/search", response_model=SymbolSearchResponse)
+async def search_market_symbols(
+    q: str = "",
+    limit: int = 10,
+    use_ai: bool = False,
+    container: AppContainer = Depends(get_container),  # noqa: B008
+) -> SymbolSearchResponse:
+    cleaned = q.strip()[:120]
+    bounded = max(1, min(limit, 25))
+    catalog_hits = search_symbol_catalog(cleaned, limit=bounded)
+    items: list[SymbolSearchItem] = list(catalog_hits)
+    ai_used = False
+
+    if use_ai and cleaned and isinstance(container.llm, SymbolNLResolver):
+        ai_hits = await container.llm.resolve_symbols(query=cleaned, limit=min(5, bounded))
+        if ai_hits:
+            ai_used = True
+            seen = {item.symbol.canonical for item in items}
+            for candidate in ai_hits:
+                if candidate.symbol.canonical not in seen and len(items) < bounded:
+                    seen.add(candidate.symbol.canonical)
+                    items.append(candidate)
+
+    return SymbolSearchResponse(query=cleaned, items=items, ai_used=ai_used)
 
 
 @router.get("/orders", response_model=list[OrderRecord])

@@ -9,20 +9,30 @@ import { VStack } from "@astryxdesign/core/VStack";
 import { BookOpen, CircleDollarSign, TrendingDown, TrendingUp } from "lucide-react";
 
 import { StockPicker } from "@/components/StockPicker";
+import { SymbolSearchBox } from "@/components/SymbolSearchBox";
 import { Alert, Select } from "@/components/ui";
 import { MiniSparkline, sampleSeriesForTicker } from "@/components/ui/sparkline";
 import { useI18n } from "@/design-system/i18n";
+import type { SignalLoomApiClient } from "@/lib/api";
 import { compactDecimal, formatMoney, parseScaled, percent, productMoney } from "@/lib/format";
-import type { PlainRules } from "@/lib/plain-strategy";
+import { STOCKS, type PlainRules } from "@/lib/plain-strategy";
 import { currentPace, PACES } from "@/lib/recipes";
 import type { Currency } from "@/lib/schemas";
-import { ExecutionPolicySchema, type ExecutionPolicy, type LlmModelsResponse } from "@/lib/workflow-schemas";
+import {
+  ExecutionPolicySchema,
+  type ExecutionPolicy,
+  type LlmModelsResponse,
+  type SymbolSearchItem,
+} from "@/lib/workflow-schemas";
 
 interface QuestionsProps {
+  client?: SignalLoomApiClient;
   rules: PlainRules;
   policy: ExecutionPolicy;
   llmModels?: LlmModelsResponse | null;
+  selectedStockLabel?: string | null;
   onStock: (ticker: string) => void;
+  onSymbol?: (item: SymbolSearchItem) => void;
   onPace: (key: string) => void;
   onAllocation: (fraction: string) => void;
   onPolicy: (policy: ExecutionPolicy) => void;
@@ -34,10 +44,13 @@ function Question({ number, label }: { number: string; label: string }) {
 }
 
 export function RecipeQuestions({
+  client,
   rules,
   policy,
   llmModels = null,
+  selectedStockLabel = null,
   onStock,
+  onSymbol,
   onPace,
   onAllocation,
   onPolicy,
@@ -46,6 +59,12 @@ export function RecipeQuestions({
   const { locale, messages: { autopilot } } = useI18n();
   const ko = locale === "ko";
   const pace = currentPace(rules);
+  const isPresetStock = Boolean(
+    rules.symbol &&
+      STOCKS.some(
+        (s) => s.exchange === rules.symbol?.exchange && s.ticker === rules.symbol?.ticker,
+      ),
+  );
   const speeds = ko ? { slow: ["신중하게", "큰 흐름만"], standard: ["표준", "추천"], fast: ["민감하게", "빠른 반응"] }
     : { slow: ["Slow", "Bigger moves"], standard: ["Standard", "Suggested"], fast: ["Fast", "Quicker response"] };
   const amounts = ko ? ["소액 연습", "적당히", "추천"] : ["Practice", "Moderate", "Suggested"];
@@ -58,7 +77,23 @@ export function RecipeQuestions({
       <VStack gap={5}>
         <VStack gap={3}>
           <Question number="01" label={ko ? "어떤 종목으로 시작할까요?" : "Which stock would you like to follow?"} />
-          <StockPicker value={rules.symbol?.ticker ?? null} onChange={onStock} />
+          {onSymbol && <SymbolSearchBox client={client} onSelect={onSymbol} />}
+          <StockPicker value={isPresetStock ? (rules.symbol?.ticker ?? null) : null} onChange={onStock} />
+          {rules.symbol && !isPresetStock && (
+            <HStack gap={2} align="center" wrap="wrap" data-testid="selected-custom-symbol">
+              <Badge
+                variant="info"
+                label={
+                  selectedStockLabel
+                    ? `${selectedStockLabel} · ${rules.symbol.exchange}:${rules.symbol.ticker}`
+                    : `${rules.symbol.exchange}:${rules.symbol.ticker}`
+                }
+              />
+              <Text size="sm" color="secondary">
+                {ko ? "검색으로 선택한 종목이 적용되어 있어요." : "Using your searched stock."}
+              </Text>
+            </HStack>
+          )}
           {!rules.windows && <Text color="secondary">{ko ? "종목을 고르면 지금 규칙이 새 기본 규칙으로 바뀌어요." : "Choosing a stock replaces the current rules with a new recipe."}</Text>}
         </VStack>
         {rules.windows && <VStack gap={3}>

@@ -1,4 +1,5 @@
 import { STOCKS, type PlainRules } from "@/lib/plain-strategy";
+import type { SymbolId } from "@/lib/schemas";
 import { STRATEGY_PRESETS } from "@/lib/workflow-graph";
 import type { ExecutionPolicy, WorkflowGraph } from "@/lib/workflow-schemas";
 
@@ -82,6 +83,35 @@ export function withAiGuard(graph: WorkflowGraph, model: string | null): Workflo
   );
   sizer.config = { ...sizer.config, signal_node_id: aiId };
   return next;
+}
+
+export function recipeForSymbol(
+  symbol: SymbolId,
+  policy: ExecutionPolicy = "DRY_RUN",
+  fraction = "0.60",
+  aiModel: string | null = null,
+  displayName?: string,
+): WorkflowGraph {
+  const known = STOCKS.find(
+    (item) => item.exchange === symbol.exchange && item.ticker === symbol.ticker,
+  );
+  if (known) {
+    return recipeFor(known.ticker, policy, fraction, aiModel);
+  }
+  const source = STRATEGY_PRESETS[0]!.graph;
+  const graph = structuredClone(source);
+  const slug = symbol.ticker.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "stock";
+  graph.id = `${symbol.exchange.toLowerCase()}-${slug}-sma`;
+  graph.name = displayName ? `${displayName} 추세 추종` : `${symbol.ticker} 추세 추종`;
+  graph.description = `${symbol.exchange}:${symbol.ticker}`;
+  graph.execution_policy = policy;
+  for (const node of graph.nodes) {
+    if (node.type === "ohlcv_data") node.config.symbol = { exchange: symbol.exchange, ticker: symbol.ticker };
+    if (node.type === "position_sizer") node.config.equity_fraction = fraction;
+    if (node.type === "order_intent") node.config.order_kind = symbol.exchange === "KRX" ? "market" : "limit";
+    if (node.type === "condition_filter") delete node.config.rationale;
+  }
+  return aiModel !== null ? withAiGuard(graph, aiModel) : graph;
 }
 
 export function recipeFor(
