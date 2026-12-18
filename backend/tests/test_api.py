@@ -22,6 +22,8 @@ from app.domain.models import (
     TradingMode,
 )
 from app.main import create_app
+from app.workflow.llm import LLMDecision
+from app.workflow.models import SignalDirection
 
 
 class StubBroker:
@@ -335,5 +337,85 @@ async def test_api_workflow_crud_validation_and_backtest_run(tmp_path: Path) -> 
                 assert del_resp.status_code == 204
                 missing = await client.get("/api/v1/workflows/wf-api-test")
                 assert missing.status_code == 404
+    finally:
+        await store.close()
+
+
+class _StubLLMClient:
+    async def evaluate_signal(
+        self,
+        *,
+        symbol: Symbol,
+        prompt: str,
+        market_summary: dict[str, str],
+        model: str | None = None,
+    ) -> LLMDecision:
+        _ = (symbol, prompt, market_summary, model)
+        return LLMDecision(
+            direction=SignalDirection.NEUTRAL,
+            confidence=Decimal("0.50"),
+            rationale="stub",
+        )
+
+    async def list_models(self, *, refresh: bool = False) -> list[str]:
+        _ = refresh
+        return ["solar-pro4", "anthropic/claude-sonnet-4-6", "qwen3.8-flash-next-iq3_xxs"]
+
+    async def close(self) -> None:
+        return None
+
+
+async def test_llm_models_endpoint_reports_unconfigured_and_discovered_models(
+    tmp_path: Path,
+) -> None:
+    store = StateStore(tmp_path / "llm_models.db")
+    await store.open()
+    try:
+        cfg_none = Settings(
+            _env_file=None,  # type: ignore[call-arg]
+            database_path=tmp_path / "llm_models.db",
+            trading_mode=TradingMode.PAPER,
+            live_trading_enabled=False,
+            llm_api_base_url="",
+            llm_model="solar-pro4",
+        )
+        app_none = create_app(
+            settings=cfg_none,
+            store=store,
+            broker=StubBroker(),
+            start_scheduler=False,
+        )
+        async with app_none.router.lifespan_context(app_none):
+            transport = httpx.ASGITransport(app=app_none)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                r = await client.get("/api/v1/llm/models")
+                assert r.status_code == 200
+                assert r.json() == {
+                    "configured": False,
+                    "default_model": "solar-pro4",
+                    "models": [],
+                }
+
+        app_ok = create_app(
+            settings=cfg_none,
+            store=store,
+            broker=StubBroker(),
+            llm=_StubLLMClient(),
+            start_scheduler=False,
+        )
+        async with app_ok.router.lifespan_context(app_ok):
+            transport = httpx.ASGITransport(app=app_ok)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                r = await client.get("/api/v1/llm/models")
+                assert r.status_code == 200
+                assert r.json() == {
+                    "configured": True,
+                    "default_model": "solar-pro4",
+                    "models": [
+                        "solar-pro4",
+                        "anthropic/claude-sonnet-4-6",
+                        "qwen3.8-flash-next-iq3_xxs",
+                    ],
+                }
     finally:
         await store.close()

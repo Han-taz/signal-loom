@@ -9,29 +9,40 @@ import { VStack } from "@astryxdesign/core/VStack";
 import { BookOpen, CircleDollarSign, TrendingDown, TrendingUp } from "lucide-react";
 
 import { StockPicker } from "@/components/StockPicker";
-import { Alert } from "@/components/ui";
+import { Alert, Select } from "@/components/ui";
 import { MiniSparkline, sampleSeriesForTicker } from "@/components/ui/sparkline";
 import { useI18n } from "@/design-system/i18n";
 import { compactDecimal, formatMoney, parseScaled, percent, productMoney } from "@/lib/format";
 import type { PlainRules } from "@/lib/plain-strategy";
 import { currentPace, PACES } from "@/lib/recipes";
 import type { Currency } from "@/lib/schemas";
-import { ExecutionPolicySchema, type ExecutionPolicy } from "@/lib/workflow-schemas";
+import { ExecutionPolicySchema, type ExecutionPolicy, type LlmModelsResponse } from "@/lib/workflow-schemas";
 
 interface QuestionsProps {
   rules: PlainRules;
   policy: ExecutionPolicy;
+  llmModels?: LlmModelsResponse | null;
   onStock: (ticker: string) => void;
   onPace: (key: string) => void;
   onAllocation: (fraction: string) => void;
   onPolicy: (policy: ExecutionPolicy) => void;
+  onAiModel?: (model: string | null) => void;
 }
 
 function Question({ number, label }: { number: string; label: string }) {
   return <HStack gap={2} align="center"><Badge label={number} variant="info" /><Heading level={3}>{label}</Heading></HStack>;
 }
 
-export function RecipeQuestions({ rules, policy, onStock, onPace, onAllocation, onPolicy }: QuestionsProps) {
+export function RecipeQuestions({
+  rules,
+  policy,
+  llmModels = null,
+  onStock,
+  onPace,
+  onAllocation,
+  onPolicy,
+  onAiModel,
+}: QuestionsProps) {
   const { locale, messages: { autopilot } } = useI18n();
   const ko = locale === "ko";
   const pace = currentPace(rules);
@@ -74,13 +85,54 @@ export function RecipeQuestions({ rules, policy, onStock, onPace, onAllocation, 
             ))}
           </SelectableCardGroup>
         </VStack>
+        {rules.windows && onAiModel && (() => {
+          const models = llmModels?.models ?? [];
+          const defaultModel = llmModels?.default_model ?? "";
+          const activeValue = rules.aiEnabled ? (rules.aiModel ?? "") : "__off__";
+          const hasExplicit = activeValue !== "__off__" && activeValue !== "" && !models.includes(activeValue);
+          return (
+            <VStack gap={3}>
+              <Question number="04" label={ko ? "AI 보조 판단을 함께 쓸까요? (선택)" : "Add AI second opinion? (Optional)"} />
+              <label className="grid min-w-0 gap-1.5 text-sm">
+                <span>{ko ? "사용할 AI 모델" : "AI model"}</span>
+                <Select
+                  data-testid="easy-ai-model-select"
+                  value={activeValue}
+                  onChange={({ target }) => {
+                    onAiModel(target.value === "__off__" ? null : target.value);
+                  }}
+                >
+                  <option value="__off__">{ko ? "사용 안 함 (기술적 규칙만 사용)" : "Off (technical rules only)"}</option>
+                  <option value="">
+                    {defaultModel
+                      ? (ko ? `AI 사용 · 서버 기본값 (${defaultModel})` : `Enable AI · Server default (${defaultModel})`)
+                      : (ko ? "AI 사용 · 서버 기본값" : "Enable AI · Server default")}
+                  </option>
+                  {hasExplicit && <option value={activeValue}>{activeValue}</option>}
+                  {models.map((modelId) => (
+                    <option key={modelId} value={modelId}>{modelId}</option>
+                  ))}
+                </Select>
+              </label>
+              <Text size="sm" color="secondary">
+                {llmModels?.configured
+                  ? (ko
+                      ? `LiteLLM에 연결된 ${models.length}개 모델 중 원하는 모델을 고를 수 있어요. 백테스트에서는 과거 추세 규칙으로 결정론 계산해요.`
+                      : `Choose any of ${models.length} models connected via LiteLLM. Backtests remain deterministic.`)
+                  : (ko
+                      ? "LiteLLM 모델 목록이 없어도 기본값으로 설정할 수 있어요. 미연결 시 안전하게 거래를 보류해요."
+                      : "You can still choose the default model; unconfigured proxies fail closed to neutral.")}
+              </Text>
+            </VStack>
+          );
+        })()}
       </VStack>
     </Card>
   );
 }
 
-export function RulePreview({ rules, cash, currency, policy }: {
-  rules: PlainRules; cash: string | null; currency: Currency; policy: ExecutionPolicy;
+export function RulePreview({ rules, cash, currency, policy, llmDefaultModel }: {
+  rules: PlainRules; cash: string | null; currency: Currency; policy: ExecutionPolicy; llmDefaultModel?: string;
 }) {
   const { locale, messages: { autopilot } } = useI18n();
   const ko = locale === "ko";
@@ -129,6 +181,12 @@ export function RulePreview({ rules, cash, currency, policy }: {
         </VStack>
         <HStack gap={2} wrap="wrap" align="center">
           <Badge label={autopilot.policies[policy]} variant={policy === "AUTO" ? "warning" : "neutral"} />
+          {rules.aiEnabled && (
+            <Badge
+              variant="info"
+              label={`AI · ${rules.aiModel || llmDefaultModel || (ko ? "기본 모델" : "Default")}`}
+            />
+          )}
           {rules.orderKind && <Text size="sm" color="secondary">{rules.orderKind === "limit" ? (ko ? "지정가" : "Limit price") : (ko ? "시장가" : "Market price")}</Text>}
         </HStack>
         {policy === "AUTO" && exceedsDefaultWeight && (
