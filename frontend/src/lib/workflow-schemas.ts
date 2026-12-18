@@ -76,6 +76,25 @@ export const LlmModelsResponseSchema = z.object({
 });
 export type LlmModelsResponse = z.infer<typeof LlmModelsResponseSchema>;
 
+export const SymbolSearchItemSchema = z.object({
+  symbol: SymbolSchema,
+  name_ko: z.string(),
+  name_en: z.string(),
+  sector_ko: z.string().default(""),
+  sector_en: z.string().default(""),
+  asset_type: z.enum(["stock", "etf"]).default("stock"),
+  source: z.enum(["catalog", "ai"]).default("catalog"),
+  reason: z.string().default(""),
+});
+export type SymbolSearchItem = z.infer<typeof SymbolSearchItemSchema>;
+
+export const SymbolSearchResponseSchema = z.object({
+  query: z.string(),
+  items: z.array(SymbolSearchItemSchema),
+  ai_used: z.boolean().default(false),
+});
+export type SymbolSearchResponse = z.infer<typeof SymbolSearchResponseSchema>;
+
 export const OHLCVBarSchema = z.object({
   symbol: SymbolSchema,
   timestamp_utc: z.string(),

@@ -649,4 +649,76 @@ describe("StudioClient visual workflow editor & backtest runner", () => {
     expect(aiNode).toBeDefined();
     expect(aiNode!.config.model).toBe("deepseek-ai/deepseek-v4.1-flash-1017");
   });
+
+  it("lets beginners search any KR/US stock by Korean name in Easy Mode and activates with limit order for US", async () => {
+    const user = userEvent.setup();
+    const savedWorkflows: WorkflowGraph[] = [];
+    renderStudio(
+      new SignalLoomApiClient("http://test", async (input, init) => {
+        const url = String(input);
+        if (url.endsWith("/system/status")) {
+          return jsonResponse({
+            trading_mode: "paper",
+            broker: "kis",
+            kill_switch: { active: false, reason: "", updated_at_utc: "2026-12-18T01:00:00Z" },
+          });
+        }
+        if (url.includes("/market/symbols/search")) {
+          return jsonResponse({
+            query: "엔비디아",
+            ai_used: false,
+            items: [
+              {
+                symbol: { exchange: "NASDAQ", ticker: "NVDA" },
+                name_ko: "엔비디아",
+                name_en: "NVIDIA",
+                sector_ko: "AI · 반도체",
+                sector_en: "AI & Semis",
+                asset_type: "stock",
+                source: "catalog",
+                reason: "",
+              },
+            ],
+          });
+        }
+        if (url.endsWith("/workflows") && init?.method === "POST") {
+          const parsed = JSON.parse(String(init.body)) as WorkflowGraph;
+          savedWorkflows.push(parsed);
+          return jsonResponse(parsed, 201);
+        }
+        if (url.endsWith("/schedules") && init?.method === "POST") {
+          const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+          return jsonResponse(
+            {
+              ...body,
+              last_run_at_utc: null,
+              last_status: null,
+              last_error: null,
+              created_at_utc: "2026-12-18T01:00:00Z",
+              updated_at_utc: "2026-12-18T01:00:00Z",
+            },
+            201,
+          );
+        }
+        return jsonResponse([]);
+      }),
+    );
+
+    const searchInput = screen.getByTestId("symbol-search-input");
+    await user.click(searchInput);
+    await user.type(searchInput, "엔비디아");
+    const nvda = await screen.findByTestId("symbol-option-NVDA");
+    await user.click(nvda);
+
+    expect(screen.getByTestId("selected-custom-symbol")).toHaveTextContent("엔비디아 · NASDAQ:NVDA");
+    expect(screen.getByTestId("start-autopilot")).toBeEnabled();
+
+    await user.click(screen.getByTestId("start-autopilot"));
+    await waitFor(() => expect(savedWorkflows).toHaveLength(1));
+
+    const dataNode = savedWorkflows[0]!.nodes.find((n) => n.type === "ohlcv_data");
+    const intentNode = savedWorkflows[0]!.nodes.find((n) => n.type === "order_intent");
+    expect(dataNode!.config.symbol).toEqual({ exchange: "NASDAQ", ticker: "NVDA" });
+    expect(intentNode!.config.order_kind).toBe("limit");
+  });
 });

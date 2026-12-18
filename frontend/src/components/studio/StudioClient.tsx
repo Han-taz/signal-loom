@@ -38,7 +38,7 @@ import { useI18n } from "@/design-system/i18n";
 import { ApiRequestError, SignalLoomApiClient } from "@/lib/api";
 import { decimalSign, formatMoney } from "@/lib/format";
 import { stockName, translateStrategy } from "@/lib/plain-strategy";
-import { currentPace, PACES, recipeFor, withAiGuard } from "@/lib/recipes";
+import { currentPace, PACES, recipeFor, recipeForSymbol, withAiGuard } from "@/lib/recipes";
 import { DecimalStringSchema } from "@/lib/schemas";
 import {
   createDefaultConfigForNodeType,
@@ -61,6 +61,7 @@ import type {
   ScheduleCreateRequest,
   StrategyRunSummary,
   StrategySchedule,
+  SymbolSearchItem,
   WorkflowGraph,
 } from "@/lib/workflow-schemas";
 
@@ -121,6 +122,7 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
 
   const [nodeCatalog, setNodeCatalog] = useState<NodeTypeDescriptor[]>([]);
   const [llmModels, setLlmModels] = useState<LlmModelsResponse | null>(null);
+  const [selectedStockLabel, setSelectedStockLabel] = useState<string | null>(null);
   const [savedWorkflows, setSavedWorkflows] = useState<WorkflowGraph[]>([]);
   const [schedules, setSchedules] = useState<StrategySchedule[]>([]);
   const [saving, setSaving] = useState(false);
@@ -170,7 +172,7 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
     graph = null;
   }
   const rules = translateStrategy(graph, locale);
-  const supported = !!samples && !!rules.symbol && rules.supported && (currency === "KRW" || rules.orderKind === "limit");
+  const supported = !!graphSymbols && !!rules.symbol && rules.supported && (currency === "KRW" || rules.orderKind === "limit");
   const confirmed = activation?.key === graphKey ? activation.schedule : null;
   const catalogRequest = useRef<AbortController | null>(null);
   const llmModelsRequest = useRef<AbortController | null>(null);
@@ -301,8 +303,27 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
   function changeStock(ticker: string) {
     const activeAiModel = rules.aiEnabled ? (rules.aiModel ?? "") : null;
     const preset = recipeFor(ticker, executionPolicy, rules.fraction, activeAiModel);
+    setSelectedStockLabel(null);
     applySavedWorkflow(preset);
     changePace(currentPace(rules) ?? "standard", translateStrategy(preset, locale));
+  }
+
+  function changeSymbol(item: SymbolSearchItem) {
+    const activeAiModel = rules.aiEnabled ? (rules.aiModel ?? "") : null;
+    const displayName = ko ? item.name_ko : item.name_en;
+    const preset = recipeForSymbol(
+      item.symbol,
+      executionPolicy,
+      rules.fraction ?? "0.60",
+      activeAiModel,
+      displayName,
+    );
+    setSelectedStockLabel(displayName);
+    applySavedWorkflow(preset);
+    changePace(currentPace(rules) ?? "standard", translateStrategy(preset, locale));
+    if (!resolveSamples(workflowGraphToFlow(preset).nodes)) {
+      setBarSource("kis");
+    }
   }
 
   function changeAiModel(model: string | null) {
@@ -326,8 +347,10 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
     const { signal } = controller;
     setActivating(true);
     setActivationError(null);
-    const name = `${stockName(rules.symbol, locale)} · ${messages.autopilot.policies[executionPolicy]}`;
-    const prefix = rules.symbol.ticker === "005930" ? "samsung" : rules.symbol.ticker.toLowerCase();
+    const name = `${selectedStockLabel || stockName(rules.symbol, locale)} · ${messages.autopilot.policies[executionPolicy]}`;
+    const prefix = rules.symbol.ticker === "005930"
+      ? "samsung"
+      : rules.symbol.ticker.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "stock";
     let saved = false;
     try {
       if (attempt.current?.key !== graphKey) {
@@ -505,7 +528,7 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
   const selectedIndex = nodes.findIndex(({ id }) => id === selectedNodeId);
   const next = nodes[selectedIndex + 1];
   const inspector = (
-    <NodeInspector key={`${revision}:${selectedNodeId}`} node={selectedNode}
+    <NodeInspector key={`${revision}:${selectedNodeId}`} client={client} node={selectedNode}
       inputs={edges.filter((edge) => edge.target === selectedNodeId).map((edge) => edge.source)}
       llmModels={llmModels}
       onRefreshModels={() => void refreshLlmModels(true)}
@@ -532,8 +555,9 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
         </HStack>
         <Grid columns={{ minWidth: 475, max: 2 }} gap={5}>
           <fieldset disabled={activating} className="min-w-0">
-            <RecipeQuestions rules={rules} policy={executionPolicy} llmModels={llmModels}
-              onStock={changeStock} onPace={changePace}
+            <RecipeQuestions client={client} rules={rules} policy={executionPolicy} llmModels={llmModels}
+              selectedStockLabel={selectedStockLabel}
+              onStock={changeStock} onSymbol={changeSymbol} onPace={changePace}
               onAllocation={changeAllocation} onPolicy={setExecutionPolicy}
               onAiModel={changeAiModel} />
           </fieldset>
