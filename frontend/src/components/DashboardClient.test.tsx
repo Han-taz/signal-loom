@@ -681,4 +681,69 @@ describe("DashboardClient behavioral & safety guarantees (F.2, F.3, D.1)", () =>
       expect(screen.queryByTestId("pending-approvals-panel")).not.toBeInTheDocument(),
     );
   });
+
+  it("lets users delete a registered autopilot rule directly from Home with 2-step confirmation even when Kill Switch is active", async () => {
+    const user = userEvent.setup();
+    const deleted: string[] = [];
+    let schedules = [
+      {
+        schedule_id: "watch-samsung-abc123",
+        workflow_id: "samsung-abc123",
+        name: "삼성전자 · 신호만 확인",
+        enabled: true,
+        interval_seconds: 300,
+        market_hours_only: true,
+        execution_policy: "DRY_RUN",
+        last_run_at_utc: null,
+        last_status: null,
+        last_error: null,
+        created_at_utc: "2026-12-18T00:00:00Z",
+        updated_at_utc: "2026-12-18T00:00:00Z",
+      },
+    ];
+
+    const fakeFetch: FetchLike = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/system/status")) {
+        return jsonResponse({
+          trading_mode: "paper",
+          broker: "kis",
+          kill_switch: { active: true, reason: "halt", updated_at_utc: "2026-12-18T00:00:00Z" },
+        });
+      }
+      if (url.endsWith("/api/v1/account/summary")) {
+        return jsonResponse({ balances: {}, positions: [] });
+      }
+      if (url.endsWith("/api/v1/schedules")) {
+        return jsonResponse(schedules);
+      }
+      if (url.endsWith("/api/v1/schedules/watch-samsung-abc123") && init?.method === "DELETE") {
+        deleted.push("schedule:watch-samsung-abc123");
+        schedules = [];
+        return new Response(null, { status: 204 });
+      }
+      if (url.endsWith("/api/v1/workflows/samsung-abc123") && init?.method === "DELETE") {
+        deleted.push("workflow:samsung-abc123");
+        return new Response(null, { status: 204 });
+      }
+      return jsonResponse([]);
+    };
+
+    renderDashboard(new SignalLoomApiClient("http://test", fakeFetch));
+    expect(await screen.findByText("삼성전자 · 신호만 확인")).toBeVisible();
+
+    const deleteBtn = screen.getByTestId("delete-schedule-watch-samsung-abc123");
+    expect(deleteBtn).toBeEnabled();
+    await user.click(deleteBtn);
+
+    const confirmBtn = screen.getByTestId("confirm-delete-schedule-watch-samsung-abc123");
+    await user.click(confirmBtn);
+
+    await waitFor(() =>
+      expect(deleted).toEqual(["schedule:watch-samsung-abc123", "workflow:samsung-abc123"]),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText("삼성전자 · 신호만 확인")).not.toBeInTheDocument(),
+    );
+  });
 });
