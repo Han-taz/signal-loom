@@ -135,7 +135,7 @@ export function buildTechniqueGraph(
   technique: StrategyTechniqueKey,
   symbol: SymbolId,
   policy: ExecutionPolicy = "DRY_RUN",
-  fraction = "0.60",
+  fraction = "0.10",
   aiModel: string | null = null,
   displayName?: string,
 ): WorkflowGraph {
@@ -331,7 +331,7 @@ export function withAiGuard(graph: WorkflowGraph, model: string | null): Workflo
 export function recipeForSymbol(
   symbol: SymbolId,
   policy: ExecutionPolicy = "DRY_RUN",
-  fraction = "0.60",
+  fraction = "0.10",
   aiModel: string | null = null,
   displayName?: string,
 ): WorkflowGraph {
@@ -360,7 +360,7 @@ export function recipeForSymbol(
 export function recipeFor(
   ticker?: string,
   policy: ExecutionPolicy = "DRY_RUN",
-  fraction = "0.60",
+  fraction = "0.10",
   aiModel: string | null = null,
 ): WorkflowGraph {
   const stock = STOCKS.find((item) => item.ticker === ticker) ?? STOCKS[0];
