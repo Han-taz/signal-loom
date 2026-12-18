@@ -8,6 +8,8 @@ import { ChartNoAxesCombined, LayoutDashboard, Users, Workflow } from "lucide-re
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { KillSwitchControl } from "@/components/KillSwitchControl";
+import { RiskShieldPill } from "@/components/risk/RiskShieldPill";
+import { SleepModeControl } from "@/components/sleep/SleepModeControl";
 import { TradingModeBadge } from "@/components/TradingModeBadge";
 import { ThemeControls } from "@/components/ui";
 import { useI18n } from "@/design-system/i18n";
@@ -144,7 +146,11 @@ export function Workspace({ page, safety, children }: WorkspaceProps) {
         content={
           <div className="sl-workspace">
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface px-3 py-2">
-              <TradingModeBadge mode={safety.status?.trading_mode ?? null} />
+              <div className="flex flex-wrap items-center gap-2">
+                <TradingModeBadge mode={safety.status?.trading_mode ?? null} />
+                <SleepModeControl />
+                <RiskShieldPill locale={locale} />
+              </div>
               <KillSwitchControl
                 state={safety.status?.kill_switch ?? null}
                 unverified={safety.unverified}

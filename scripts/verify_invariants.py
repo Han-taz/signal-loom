@@ -24,7 +24,18 @@ ALLOWED_ORDER_CALLERS = {
     Path("backend/app/engine/execution.py"),
 }
 
-FINANCIAL_DIRS = {"domain", "engine", "brokers", "db", "workflow", "backtest", "scheduler"}
+FINANCIAL_DIRS = {
+    "domain",
+    "engine",
+    "brokers",
+    "db",
+    "workflow",
+    "backtest",
+    "scheduler",
+    "shadow",
+    "radar",
+    "market",
+}
 FINANCIAL_TOKENS = {
     "price",
     "qty",
@@ -87,8 +98,25 @@ def check_python_file(root: Path, path: Path, violations: list[str]) -> None:
         return
 
     in_financial_area = len(rel.parts) >= 3 and rel.parts[2] in FINANCIAL_DIRS
+    in_shadow_dir = len(rel.parts) >= 3 and rel.parts[2] == "shadow"
 
     for node in ast.walk(tree):
+        # Shadow Arena structural isolation: must NEVER import KISAdapter / app.brokers.kis
+        if in_shadow_dir:
+            if (
+                isinstance(node, ast.ImportFrom)
+                and node.module
+                and node.module.startswith("app.brokers.kis")
+            ):
+                violations.append(
+                    f"[B.1] {rel}:{node.lineno}: shadow module must not import KIS broker adapter ({node.module})"
+                )
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.startswith("app.brokers.kis"):
+                        violations.append(
+                            f"[B.1] {rel}:{node.lineno}: shadow module must not import KIS broker adapter ({alias.name})"
+                        )
         # B.1: Direct broker order calls outside ExecutionEngine
         if (
             isinstance(node, ast.Call)

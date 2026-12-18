@@ -9,7 +9,15 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.api.dna_routes import router as dna_router
+from app.api.radar_routes import router as radar_router
+from app.api.receipt_routes import router as receipt_router
+from app.api.risk_routes import router as risk_router
 from app.api.routes import AppContainer, router
+from app.api.shadow_routes import router as shadow_router
+from app.api.sleep_routes import router as sleep_router
+from app.api.smart_money_routes import close_smart_money_trackers
+from app.api.smart_money_routes import router as smart_money_router
 from app.brokers.base import BrokerAdapter
 from app.brokers.kis.adapter import KISAdapter, KISCredentials
 from app.config import Settings
@@ -27,10 +35,17 @@ from app.domain.errors import (
 from app.domain.models import TradingMode
 from app.engine.execution import ExecutionEngine
 from app.engine.risk import RiskManager
+from app.engine.risk_limits import RiskLimitsService, ensure_risk_limits_schema
+from app.engine.sleep_mode import ensure_sleep_mode_schema
+from app.engine.xray import RiskXRayService
 from app.market.gurus import GuruTracker, SecEdgarGuruTracker
+from app.market.smart_money_models import ensure_smart_money_schema
 from app.notifications.base import Notifier
 from app.notifications.factory import build_notifier
+from app.radar.service import MarketRadarService, ensure_radar_schema
 from app.scheduler import LiveBrokerMarketDataProvider, StrategyScheduler
+from app.scheduler.sleep_digest import SleepMorningDigestService
+from app.shadow.service import ShadowArenaService, ensure_shadow_schema
 from app.workflow.llm import LLMClient, OpenAICompatibleLLMClient
 
 
@@ -77,6 +92,11 @@ def create_app(
         active_store = store or StateStore(cfg.database_path)
         if owns_store:
             await active_store.open()
+        await ensure_risk_limits_schema(active_store)
+        await ensure_sleep_mode_schema(active_store)
+        await ensure_radar_schema(active_store)
+        await ensure_shadow_schema(active_store)
+        await ensure_smart_money_schema(active_store)
 
         owns_notifier = notifier is None
         active_notifier: Notifier = notifier or build_notifier(cfg)
@@ -84,6 +104,18 @@ def create_app(
         owns_broker = broker is None
         active_broker = broker or _build_default_broker(cfg, active_store)
         risk_manager = RiskManager(cfg.build_risk_config())
+        risk_limits_service = RiskLimitsService(
+            store=active_store,
+            risk_manager=risk_manager,
+            mode=cfg.trading_mode,
+            defaults=risk_manager.config,
+            notifier=active_notifier,
+        )
+        await risk_limits_service.load_and_apply()
+        risk_xray_service = RiskXRayService(
+            store=active_store,
+            risk_manager=risk_manager,
+        )
         execution = ExecutionEngine(
             broker=active_broker,
             risk_manager=risk_manager,
@@ -104,6 +136,24 @@ def create_app(
         active_guru: GuruTracker = guru_tracker or SecEdgarGuruTracker()
 
         market_data = LiveBrokerMarketDataProvider(active_broker, active_store)
+        radar_service = MarketRadarService(
+            store=active_store,
+            market_data=market_data,
+            notifier=active_notifier,
+            mode=cfg.trading_mode,
+        )
+        shadow_service = ShadowArenaService(
+            store=active_store,
+            market_data=market_data,
+            notifier=active_notifier,
+            llm=active_llm,
+            trading_mode=cfg.trading_mode,
+        )
+        sleep_digest_service = SleepMorningDigestService(
+            store=active_store,
+            broker=active_broker,
+            notifier=active_notifier,
+        )
         scheduler = StrategyScheduler(
             store=active_store,
             broker=active_broker,
@@ -111,7 +161,14 @@ def create_app(
             notifier=active_notifier,
             market_data=market_data,
             llm=active_llm,
+            radar=radar_service,
+            shadow_service=shadow_service,
+            sleep_digest=sleep_digest_service,
         )
+        app.state.risk_limits_service = risk_limits_service
+        app.state.risk_xray_service = risk_xray_service
+        app.state.radar = radar_service
+        app.state.shadow_service = shadow_service
         app.state.container = AppContainer(
             mode=cfg.trading_mode,
             store=active_store,
@@ -130,6 +187,8 @@ def create_app(
             yield
         finally:
             await scheduler.stop()
+            await radar_service.stop()
+            await close_smart_money_trackers(app)
             if owns_guru:
                 await active_guru.close()
             if owns_llm and active_llm is not None:
@@ -147,7 +206,7 @@ def create_app(
         CORSMiddleware,
         allow_origins=cfg.cors_allow_origins,
         allow_credentials=False,
-        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
         allow_headers=["content-type"],
     )
 
@@ -223,4 +282,11 @@ def create_app(
         )
 
     app.include_router(router)
+    app.include_router(radar_router)
+    app.include_router(receipt_router)
+    app.include_router(dna_router)
+    app.include_router(smart_money_router)
+    app.include_router(shadow_router)
+    app.include_router(risk_router)
+    app.include_router(sleep_router)
     return app

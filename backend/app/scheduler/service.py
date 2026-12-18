@@ -8,13 +8,16 @@ import logging
 import time
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from typing import TYPE_CHECKING
 
 from app.brokers.base import BrokerAdapter
 from app.db.store import StateStore
 from app.domain.errors import BrokerError, KillSwitchActiveError, RiskRejectedError
 from app.domain.models import ApprovalStatus, PendingApproval, Symbol
+from app.domain.receipts import DecisionOutcome, ExecutionChannel
 from app.engine.execution import ExecutionEngine
 from app.engine.market_hours import is_regular_market_open
+from app.engine.receipt_builder import build_workflow_receipt
 from app.engine.risk import compute_idempotency_key
 from app.notifications.base import AlertEvent, AlertSeverity, CompositeNotifier, Notifier
 from app.scheduler.market_data import LiveBrokerMarketDataProvider
@@ -22,6 +25,11 @@ from app.scheduler.models import ScheduleRunStatus, StrategyRunSummary, Strategy
 from app.workflow.llm import LLMClient
 from app.workflow.models import ExecutionPolicy, WorkflowGraph
 from app.workflow.runner import WorkflowRunner
+
+if TYPE_CHECKING:
+    from app.radar.service import MarketRadarService
+    from app.scheduler.sleep_digest import SleepMorningDigestService
+    from app.shadow.service import ShadowArenaService
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +82,9 @@ class StrategyScheduler:
         runner: WorkflowRunner | None = None,
         market_data: LiveBrokerMarketDataProvider | None = None,
         llm: LLMClient | None = None,
+        radar: MarketRadarService | None = None,
+        shadow_service: ShadowArenaService | None = None,
+        sleep_digest: SleepMorningDigestService | None = None,
         tick_seconds: float = 5.0,
         reconcile_interval_seconds: float = 30.0,
     ) -> None:
@@ -84,9 +95,14 @@ class StrategyScheduler:
         self._runner = runner or WorkflowRunner(node_timeout_seconds=Decimal("20"))
         self._market_data = market_data or LiveBrokerMarketDataProvider(broker, store)
         self._llm = llm
+        self._radar = radar
+        self._shadow_service = shadow_service
+        self._sleep_digest = sleep_digest
         self._tick_seconds = max(0.05, tick_seconds)
         self._reconcile_interval = max(1.0, reconcile_interval_seconds)
         self._last_reconcile_mono = 0.0
+        self._last_moonshot_mono = 0.0
+        self._last_prune_mono = 0.0
         self._stop_event: asyncio.Event | None = None
         self._task: asyncio.Task[None] | None = None
         self._locks: dict[str, asyncio.Lock] = {}
@@ -130,6 +146,42 @@ class StrategyScheduler:
                     raise
                 except Exception:
                     logger.exception("Unhandled error during background fill reconciliation")
+            if now_mono - self._last_moonshot_mono >= 60.0:
+                self._last_moonshot_mono = now_mono
+                now_utc = datetime.now(UTC)
+                if self._radar is not None:
+                    try:
+                        await self._radar.tick_scheduled_work(now_utc=now_utc)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        logger.exception("Unhandled error in MarketRadar scheduled work")
+                if self._shadow_service is not None:
+                    try:
+                        for arena in await self._shadow_service.list_arenas(limit=20):
+                            if arena.status == "active":
+                                await self._shadow_service.tick_arena(
+                                    arena.arena_id, now_utc=now_utc
+                                )
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        logger.exception("Unhandled error in ShadowArena tick")
+                if self._sleep_digest is not None:
+                    try:
+                        await self._sleep_digest.maybe_run_morning_digest(now_utc)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        logger.exception("Unhandled error in SleepMorningDigest")
+            if now_mono - self._last_prune_mono >= 3600.0:
+                self._last_prune_mono = now_mono
+                try:
+                    await self._store.prune_receipts()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception("Unhandled error pruning old decision receipts")
             try:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=self._tick_seconds)
             except TimeoutError:
@@ -291,9 +343,12 @@ class StrategyScheduler:
         orders_rejected = 0
         msgs: list[str] = []
         status_val: ScheduleRunStatus
+        receipt_outcome: DecisionOutcome | None = None
 
         if effective_policy == ExecutionPolicy.DRY_RUN:
             status_val = "dry_run"
+            if intents:
+                receipt_outcome = DecisionOutcome.DRY_RUN_SIGNAL
             for intent in intents:
                 msgs.append(
                     f"[DRY_RUN] {intent.side.value.upper()} {intent.symbol.canonical} qty={intent.quantity}"
@@ -312,6 +367,8 @@ class StrategyScheduler:
         elif effective_policy == ExecutionPolicy.APPROVAL_REQUIRED:
             await self._store.expire_stale_approvals(now)
             status_val = "awaiting_approval" if intents else "completed"
+            if intents:
+                receipt_outcome = DecisionOutcome.AWAITING_APPROVAL
             queued_ids: list[str] = []
             for intent in intents:
                 approval_id = compute_idempotency_key(intent)[:24]
@@ -357,6 +414,16 @@ class StrategyScheduler:
                 except (RiskRejectedError, KillSwitchActiveError, BrokerError) as exc:
                     orders_rejected += 1
                     msgs.append(f"Rejected {intent.symbol.canonical}: {exc}")
+
+        wf_receipt, wf_evidence = build_workflow_receipt(
+            wf_result,
+            schedule_id=sched.schedule_id,
+            channel=ExecutionChannel.SCHEDULER,
+            execution_policy=effective_policy,
+            graph=graph,
+            outcome_override=receipt_outcome,
+        )
+        await self._store.save_receipt_with_coalescing(wf_receipt, evidence=wf_evidence)
 
         summary = StrategyRunSummary(
             run_id=run_id,
