@@ -17,15 +17,19 @@ from app.domain.models import (
     ApprovalStatus,
     BrokerOrderFill,
     LimitOrderSpec,
+    MarketOrderSpec,
     OrderIntent,
     OrderRecord,
+    OrderSide,
     OrderStatus,
     PendingApproval,
     ReconciliationSummary,
     RiskRejected,
     Symbol,
+    TradingMode,
 )
 from app.engine.risk import RiskManager, compute_idempotency_key
+from app.engine.risk_state import AccountRiskHydrator, compute_open_order_exposure
 from app.notifications.base import AlertEvent, AlertSeverity, CompositeNotifier, Notifier
 
 _TERMINAL_ORDER_STATUSES = frozenset(
@@ -52,6 +56,8 @@ class ExecutionEngine:
         self._risk = risk_manager
         self._store = store
         self._notifier: Notifier = notifier or CompositeNotifier()
+        self._hydrator = AccountRiskHydrator(store)
+        self._submit_lock = asyncio.Lock()
         self._reconcile_lock = asyncio.Lock()
         self._approval_lock = asyncio.Lock()
 
@@ -64,25 +70,90 @@ class ExecutionEngine:
         """Evaluate risk, persist idempotently, re-check Kill Switch, and submit to broker."""
         ts = now_utc or datetime.now(UTC)
         idem_key = compute_idempotency_key(intent)
-
-        # 1. Idempotency replay protection: never submit twice for the same key
-        existing = await self._store.get_order(idem_key)
-        if existing is not None:
-            return existing
-
-        # 2. Fetch current persisted Kill Switch + broker account snapshot
-        kill_switch = await self._store.get_kill_switch()
-        account = await self._broker.get_account_snapshot()
-
-        # 3. Deterministic RiskManager evaluation
-        verdict = self._risk.evaluate(intent, account, kill_switch, now_utc=ts)
         limit_price = (
             intent.spec.limit_price if isinstance(intent.spec, LimitOrderSpec) else None
         )
 
-        if isinstance(verdict, RiskRejected):
-            rejected_record = OrderRecord(
-                idempotency_key=idem_key,
+        # Serialize risk evaluation + PENDING_SUBMIT reservation to prevent concurrent cap bypass
+        async with self._submit_lock:
+            # 1. Idempotency replay protection: never submit twice for the same key
+            existing = await self._store.get_order(idem_key)
+            if existing is not None:
+                return existing
+
+            # 2. Fetch persisted Kill Switch, hydrated broker snapshot (HWM/daily PnL), & open exposure
+            kill_switch = await self._store.get_kill_switch()
+            raw_account = await self._broker.get_account_snapshot()
+            account = await self._hydrator.hydrate(
+                raw_account, mode=self._broker.mode, now_utc=ts
+            )
+            open_exposure = await compute_open_order_exposure(
+                self._store, exclude_idempotency_key=idem_key
+            )
+
+            # 2b. Verify market-order reference_price against live broker quote (prevent lowball bypass)
+            eval_intent = intent
+            if isinstance(intent.spec, MarketOrderSpec) and self._broker.mode != TradingMode.BACKTEST:
+                try:
+                    live_quote = await self._broker.get_quote(intent.symbol)
+                    if intent.side == OrderSide.BUY and live_quote.last_price > intent.reference_price:
+                        eval_intent = intent.model_copy(
+                            update={"reference_price": live_quote.last_price}
+                        )
+                except Exception:
+                    # If quote lookup is unavailable on an offline/custom stub, keep supplied reference_price
+                    pass
+
+            # 3. Deterministic RiskManager evaluation
+            verdict, _checks = self._risk.evaluate_with_checks(
+                eval_intent,
+                account,
+                kill_switch,
+                now_utc=ts,
+                open_exposure=open_exposure,
+            )
+
+            if isinstance(verdict, RiskRejected):
+                rejected_record = OrderRecord(
+                    idempotency_key=idem_key,
+                    strategy_id=intent.strategy_id,
+                    run_id=intent.run_id,
+                    symbol=intent.symbol,
+                    side=intent.side,
+                    quantity=intent.quantity,
+                    order_kind=intent.spec.kind,
+                    limit_price=limit_price,
+                    reference_price=eval_intent.estimated_price,
+                    status=OrderStatus.REJECTED,
+                    rejection_reason="; ".join(verdict.reasons),
+                    rationale=intent.rationale,
+                    created_at_utc=ts,
+                    updated_at_utc=ts,
+                )
+                await self._store.insert_order(rejected_record)
+                await self._notifier.send(
+                    AlertEvent(
+                        kind="order_rejected_risk",
+                        severity=AlertSeverity.WARNING,
+                        title=f"Risk rejected {intent.side.value.upper()} {intent.symbol.canonical}",
+                        message="; ".join(verdict.reasons),
+                        details={
+                            "strategy_id": intent.strategy_id,
+                            "quantity": str(intent.quantity),
+                            "idempotency_key": idem_key[:12],
+                        },
+                        occurred_at_utc=ts,
+                    )
+                )
+                raise RiskRejectedError(list(verdict.reasons))
+
+            approved = verdict.approved_order.model_copy(
+                update={"idempotency_key": idem_key}
+            )
+
+            # 4. Persist PENDING_SUBMIT before touching external broker (while still holding _submit_lock)
+            pending = OrderRecord(
+                idempotency_key=approved.idempotency_key,
                 strategy_id=intent.strategy_id,
                 run_id=intent.run_id,
                 symbol=intent.symbol,
@@ -90,51 +161,17 @@ class ExecutionEngine:
                 quantity=intent.quantity,
                 order_kind=intent.spec.kind,
                 limit_price=limit_price,
-                status=OrderStatus.REJECTED,
-                rejection_reason="; ".join(verdict.reasons),
+                reference_price=eval_intent.estimated_price,
+                status=OrderStatus.PENDING_SUBMIT,
                 rationale=intent.rationale,
                 created_at_utc=ts,
                 updated_at_utc=ts,
             )
-            await self._store.insert_order(rejected_record)
-            await self._notifier.send(
-                AlertEvent(
-                    kind="order_rejected_risk",
-                    severity=AlertSeverity.WARNING,
-                    title=f"Risk rejected {intent.side.value.upper()} {intent.symbol.canonical}",
-                    message="; ".join(verdict.reasons),
-                    details={
-                        "strategy_id": intent.strategy_id,
-                        "quantity": str(intent.quantity),
-                        "idempotency_key": idem_key[:12],
-                    },
-                    occurred_at_utc=ts,
-                )
-            )
-            raise RiskRejectedError(list(verdict.reasons))
-
-        approved = verdict.approved_order
-
-        # 4. Persist PENDING_SUBMIT before touching external broker
-        pending = OrderRecord(
-            idempotency_key=approved.idempotency_key,
-            strategy_id=intent.strategy_id,
-            run_id=intent.run_id,
-            symbol=intent.symbol,
-            side=intent.side,
-            quantity=intent.quantity,
-            order_kind=intent.spec.kind,
-            limit_price=limit_price,
-            status=OrderStatus.PENDING_SUBMIT,
-            rationale=intent.rationale,
-            created_at_utc=ts,
-            updated_at_utc=ts,
-        )
-        inserted = await self._store.insert_order(pending)
-        if not inserted:
-            raced = await self._store.get_order(approved.idempotency_key)
-            if raced is not None:
-                return raced
+            inserted = await self._store.insert_order(pending)
+            if not inserted:
+                raced = await self._store.get_order(approved.idempotency_key)
+                if raced is not None:
+                    return raced
 
         # 5. Re-read Kill Switch right before broker dispatch (defensive pattern)
         latest_ks = await self._store.get_kill_switch()
@@ -306,6 +343,22 @@ class ExecutionEngine:
                     unchanged += 1
                     continue
 
+                # Guard against mismatched broker fill records exceeding ordered quantity
+                if matched.filled_qty > order.quantity:
+                    mismatch_reason = (
+                        f"reconcile_qty_mismatch:broker_filled={matched.filled_qty}>ordered={order.quantity}"
+                    )
+                    if order.rejection_reason != mismatch_reason:
+                        await self._store.update_order_status(
+                            order.idempotency_key,
+                            status=OrderStatus.UNKNOWN_SUBMIT,
+                            rejection_reason=mismatch_reason,
+                        )
+                        updated += 1
+                    else:
+                        unchanged += 1
+                    continue
+
                 next_status = matched.status
                 # Never regress a PARTIALLY_FILLED order back to plain SUBMITTED
                 if (
@@ -407,6 +460,8 @@ class ExecutionEngine:
 
             # Re-run full RiskManager, Kill Switch, and idempotency checks at approval time
             order = await self.process_intent(approval.intent, now_utc=now)
+            if order.status == OrderStatus.REJECTED:
+                raise RiskRejectedError([order.rejection_reason or "order_previously_rejected"])
             decided = await self._store.decide_pending_approval(
                 approval_id,
                 status=ApprovalStatus.APPROVED,

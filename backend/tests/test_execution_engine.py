@@ -291,7 +291,10 @@ async def test_reconcile_open_orders_transitions_and_blocks_cancel_after_fill(
             notifier=notifier,
         )
 
-        submitted = await engine.process_intent(_intent("run-rec"), now_utc=KRX_OPEN_UTC)
+        submitted = await engine.process_intent(
+            _intent("run-rec").model_copy(update={"quantity": Decimal("10")}),
+            now_utc=KRX_OPEN_UTC,
+        )
         assert submitted.status == OrderStatus.SUBMITTED
         assert submitted.broker_order_id == "0000013718"
 

@@ -635,9 +635,11 @@ class KISAdapter:
                 rejected_qty = _parse_nonneg_decimal(item.rjct_qty)
                 rjct = item.rjct_rson.strip()
                 is_cancelled = item.cncl_yn.strip().upper() == "Y" or (
-                    cancelled_qty > 0 and filled_qty == 0 and remaining_qty == 0
+                    cancelled_qty > 0 and remaining_qty == 0 and (order_qty == 0 or filled_qty < order_qty)
                 )
-                if filled_qty > 0 and (remaining_qty == 0 or (order_qty > 0 and filled_qty >= order_qty)):
+                if is_cancelled and (order_qty == 0 or filled_qty < order_qty):
+                    st = OrderStatus.CANCELLED
+                elif filled_qty > 0 and (remaining_qty == 0 or (order_qty > 0 and filled_qty >= order_qty)):
                     st = OrderStatus.FILLED
                 elif filled_qty > 0 and remaining_qty > 0:
                     st = OrderStatus.PARTIALLY_FILLED
@@ -703,7 +705,10 @@ class KISAdapter:
             avg_price = _parse_positive_decimal(us_item.ft_ccld_unpr3)
             stat_name = us_item.prcs_stat_name.strip()
             rjct = us_item.rjct_rson.strip()
-            if filled_qty > 0 and (remaining_qty == 0 or (order_qty > 0 and filled_qty >= order_qty)):
+            us_cancelled = "취소" in stat_name and (order_qty == 0 or filled_qty < order_qty)
+            if us_cancelled:
+                st = OrderStatus.CANCELLED
+            elif filled_qty > 0 and (remaining_qty == 0 or (order_qty > 0 and filled_qty >= order_qty)):
                 st = OrderStatus.FILLED
             elif filled_qty > 0 and remaining_qty > 0:
                 st = OrderStatus.PARTIALLY_FILLED

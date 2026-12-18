@@ -41,6 +41,8 @@ class _PositionLot:
     quantity: Decimal
     avg_cost: Decimal
     currency: Currency
+    buy_commission_total: Decimal = ZERO
+    high_watermark: Decimal = ZERO
 
 
 @dataclass(frozen=True)
@@ -88,6 +90,54 @@ class BacktestBroker:
         self._fills: list[SimulatedFill] = []
         self._deferred_rejections: list[RejectedOrderRecord] = []
 
+    @classmethod
+    def from_persisted_state(
+        cls,
+        *,
+        cash_krw: Decimal,
+        cash_usd: Decimal,
+        peak_equity_krw: Decimal,
+        peak_equity_usd: Decimal,
+        daily_pnl_krw: Decimal,
+        daily_pnl_usd: Decimal,
+        positions: tuple[Position, ...],
+        kr_fees: FeeModel,
+        us_fees: FeeModel,
+        fill_timing: Literal["next_open", "same_close"] = "same_close",
+        order_seq: int = 0,
+        current_day: date | None = None,
+    ) -> BacktestBroker:
+        """Hydrate an isolated BacktestBroker from persisted shadow ledger state."""
+        broker = cls(
+            initial_cash_krw=cash_krw,
+            initial_cash_usd=cash_usd,
+            kr_fees=kr_fees,
+            us_fees=us_fees,
+            fill_timing=fill_timing,
+        )
+        broker._peak_equity[Currency.KRW] = peak_equity_krw
+        broker._peak_equity[Currency.USD] = peak_equity_usd
+        broker._daily_pnl[Currency.KRW] = daily_pnl_krw
+        broker._daily_pnl[Currency.USD] = daily_pnl_usd
+        broker._order_seq = order_seq
+        broker._current_day = current_day
+        for pos in positions:
+            if pos.quantity <= ZERO:
+                continue
+            hwm = pos.high_watermark if pos.high_watermark is not None else max(pos.avg_cost, pos.last_price)
+            broker._positions[pos.symbol] = _PositionLot(
+                symbol=pos.symbol,
+                quantity=pos.quantity,
+                avg_cost=pos.avg_cost,
+                currency=pos.currency,
+                high_watermark=hwm,
+            )
+        return broker
+
+    @property
+    def order_seq(self) -> int:
+        return self._order_seq
+
     @property
     def name(self) -> str:
         return "backtest"
@@ -115,6 +165,9 @@ class BacktestBroker:
         self._current_time = ts
         for sym, bar in bars_at_ts.items():
             self._latest_bars[sym] = bar
+            lot = self._positions.get(sym)
+            if lot is not None and lot.quantity > ZERO:
+                lot.high_watermark = max(lot.high_watermark, bar.high, bar.close)
 
         if self._fill_timing == "next_open" and self._pending_orders:
             still_pending: list[_QueuedOrder] = []
@@ -198,6 +251,7 @@ class BacktestBroker:
                     avg_cost=lot.avg_cost,
                     last_price=last_price,
                     currency=lot.currency,
+                    high_watermark=max(lot.high_watermark, lot.avg_cost, last_price),
                 )
             )
         return AccountSnapshot(balances=balances, positions=tuple(positions))
@@ -278,8 +332,13 @@ class BacktestBroker:
             raw_price = base_price
 
         if intent.side == OrderSide.BUY:
-            fill_price = _q4(raw_price * (ONE + fees.slippage_rate))
-            slippage_cost = _q4((fill_price - raw_price) * intent.quantity)
+            slipped = _q4(raw_price * (ONE + fees.slippage_rate))
+            fill_price = (
+                min(intent.spec.limit_price, slipped)
+                if isinstance(intent.spec, LimitOrderSpec)
+                else slipped
+            )
+            slippage_cost = _q4(max(ZERO, fill_price - raw_price) * intent.quantity)
             notional = fill_price * intent.quantity
             commission = _q4(notional * fees.commission_rate)
             tax = ZERO
@@ -296,6 +355,8 @@ class BacktestBroker:
                     quantity=intent.quantity,
                     avg_cost=fill_price,
                     currency=currency,
+                    buy_commission_total=commission,
+                    high_watermark=max(fill_price, bar.close),
                 )
             else:
                 new_qty = existing.quantity + intent.quantity
@@ -307,6 +368,8 @@ class BacktestBroker:
                     quantity=new_qty,
                     avg_cost=_q4(weighted_cost),
                     currency=currency,
+                    buy_commission_total=existing.buy_commission_total + commission,
+                    high_watermark=max(existing.high_watermark, fill_price, bar.close),
                 )
             realized_pnl: Decimal | None = None
         else:
@@ -316,16 +379,29 @@ class BacktestBroker:
                 raise BrokerRejectedError(
                     f"insufficient_position (sell={intent.quantity}, held={held})"
                 )
-            fill_price = _q4(raw_price * (ONE - fees.slippage_rate))
-            slippage_cost = _q4((raw_price - fill_price) * intent.quantity)
+            slipped = _q4(raw_price * (ONE - fees.slippage_rate))
+            fill_price = (
+                max(intent.spec.limit_price, slipped)
+                if isinstance(intent.spec, LimitOrderSpec)
+                else slipped
+            )
+            slippage_cost = _q4(max(ZERO, raw_price - fill_price) * intent.quantity)
             notional = fill_price * intent.quantity
             commission = _q4(notional * fees.commission_rate)
             tax = _q4(notional * fees.sell_tax_rate)
             proceeds = notional - commission - tax
             self._cash[currency] += proceeds
 
+            allocated_buy_comm = (
+                existing.buy_commission_total
+                if intent.quantity >= existing.quantity
+                else _q4(existing.buy_commission_total * (intent.quantity / existing.quantity))
+            )
             realized_pnl = _q4(
-                (fill_price - existing.avg_cost) * intent.quantity - commission - tax
+                (fill_price - existing.avg_cost) * intent.quantity
+                - allocated_buy_comm
+                - commission
+                - tax
             )
             self._daily_pnl[currency] += realized_pnl
 
@@ -338,6 +414,8 @@ class BacktestBroker:
                     quantity=remaining_qty,
                     avg_cost=existing.avg_cost,
                     currency=currency,
+                    buy_commission_total=max(ZERO, existing.buy_commission_total - allocated_buy_comm),
+                    high_watermark=existing.high_watermark,
                 )
 
         fill = SimulatedFill(

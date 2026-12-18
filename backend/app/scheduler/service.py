@@ -26,6 +26,22 @@ from app.workflow.runner import WorkflowRunner
 logger = logging.getLogger(__name__)
 
 
+_POLICY_STRICTNESS: dict[ExecutionPolicy, int] = {
+    ExecutionPolicy.AUTO: 0,
+    ExecutionPolicy.APPROVAL_REQUIRED: 1,
+    ExecutionPolicy.DRY_RUN: 2,
+}
+
+
+def _effective_execution_policy(
+    graph_policy: ExecutionPolicy, schedule_policy: ExecutionPolicy
+) -> ExecutionPolicy:
+    """Take the stricter of graph and schedule policies so AUTO never bypasses APPROVAL_REQUIRED."""
+    if _POLICY_STRICTNESS[graph_policy] >= _POLICY_STRICTNESS[schedule_policy]:
+        return graph_policy
+    return schedule_policy
+
+
 def extract_workflow_symbols(graph: WorkflowGraph) -> tuple[Symbol, ...]:
     """Collect all unique canonical Symbols referenced by a WorkflowGraph's node configs."""
     found: dict[str, Symbol] = {}
@@ -185,16 +201,19 @@ class StrategyScheduler:
             return summary
 
         graph = WorkflowGraph.model_validate_json(raw_wf)
+        effective_policy = _effective_execution_policy(
+            graph.execution_policy, sched.execution_policy
+        )
 
         # 1. Fail-closed Kill Switch check before touching broker/quotes in AUTO mode
         ks = await self._store.get_kill_switch()
-        if ks.active and sched.execution_policy == ExecutionPolicy.AUTO:
+        if ks.active and effective_policy == ExecutionPolicy.AUTO:
             summary = StrategyRunSummary(
                 run_id=run_id,
                 workflow_id=graph.id,
                 schedule_id=sched.schedule_id,
                 mode=self._broker.mode,
-                execution_policy=sched.execution_policy,
+                execution_policy=effective_policy,
                 as_of_utc=now,
                 status="blocked_kill_switch",
                 intents_emitted=0,
@@ -216,7 +235,7 @@ class StrategyScheduler:
                     workflow_id=graph.id,
                     schedule_id=sched.schedule_id,
                     mode=self._broker.mode,
-                    execution_policy=sched.execution_policy,
+                    execution_policy=effective_policy,
                     as_of_utc=now,
                     status="skipped_market_closed",
                     intents_emitted=0,
@@ -244,7 +263,7 @@ class StrategyScheduler:
                 workflow_id=graph.id,
                 schedule_id=sched.schedule_id,
                 mode=self._broker.mode,
-                execution_policy=sched.execution_policy,
+                execution_policy=effective_policy,
                 as_of_utc=now,
                 status="halted_node_error",
                 intents_emitted=len(wf_result.intents),
@@ -273,7 +292,7 @@ class StrategyScheduler:
         msgs: list[str] = []
         status_val: ScheduleRunStatus
 
-        if sched.execution_policy == ExecutionPolicy.DRY_RUN:
+        if effective_policy == ExecutionPolicy.DRY_RUN:
             status_val = "dry_run"
             for intent in intents:
                 msgs.append(
@@ -290,7 +309,7 @@ class StrategyScheduler:
                         occurred_at_utc=now,
                     )
                 )
-        elif sched.execution_policy == ExecutionPolicy.APPROVAL_REQUIRED:
+        elif effective_policy == ExecutionPolicy.APPROVAL_REQUIRED:
             await self._store.expire_stale_approvals(now)
             status_val = "awaiting_approval" if intents else "completed"
             queued_ids: list[str] = []
@@ -344,7 +363,7 @@ class StrategyScheduler:
             workflow_id=graph.id,
             schedule_id=sched.schedule_id,
             mode=self._broker.mode,
-            execution_policy=sched.execution_policy,
+            execution_policy=effective_policy,
             as_of_utc=now,
             status=status_val,
             intents_emitted=len(intents),

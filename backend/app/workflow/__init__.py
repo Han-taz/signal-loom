@@ -30,10 +30,24 @@ from app.workflow.registry import (
     validate_graph_nodes,
 )
 from app.workflow.runner import WorkflowRunner
+from app.workflow.strategy_spec import (
+    AIGuardSpec,
+    EntryRuleSpec,
+    ExitRuleSpec,
+    IndicatorConditionSpec,
+    PositionGuardSpec,
+    RegimeFilterSpec,
+    SizingSpec,
+    StrategySpec,
+)
 
 __all__ = [
     "NODE_REGISTRY",
+    "AIGuardSpec",
+    "EntryRuleSpec",
     "ExecutionPolicy",
+    "ExitRuleSpec",
+    "IndicatorConditionSpec",
     "MarketDataProvider",
     "NodeContext",
     "NodeOutput",
@@ -42,7 +56,11 @@ __all__ = [
     "NodeTypeDescriptor",
     "OHLCVBar",
     "PortfolioView",
+    "PositionGuardSpec",
+    "RegimeFilterSpec",
     "SignalDirection",
+    "SizingSpec",
+    "StrategySpec",
     "UIPosition",
     "WorkflowEdgeSpec",
     "WorkflowGraph",
