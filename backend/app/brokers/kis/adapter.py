@@ -19,17 +19,20 @@ from app.brokers.kis.rate_limit import AsyncTokenBucket
 from app.brokers.kis.schemas import (
     KisDomesticBalanceResponse,
     KisDomesticDailyChartResponse,
+    KisDomesticFillsResponse,
     KisDomesticQuoteResponse,
     KisEnvelope,
     KisOrderResponse,
     KisOverseasBalanceResponse,
     KisOverseasDailyChartResponse,
+    KisOverseasFillsResponse,
     KisOverseasQuoteResponse,
 )
 from app.brokers.kis.symbols import (
     from_kis_overseas_exchange,
     get_balance_tr_id,
     get_cancel_tr_id,
+    get_order_fills_tr_id,
     get_order_tr_id,
     to_kis_order_exchange,
     to_kis_quote_exchange,
@@ -47,9 +50,11 @@ from app.domain.models import (
     ApprovedOrder,
     Balance,
     BrokerOrderAck,
+    BrokerOrderFill,
     Currency,
     Exchange,
     LimitOrderSpec,
+    OrderSide,
     OrderStatus,
     Position,
     Quote,
@@ -91,6 +96,17 @@ def _parse_positive_decimal(raw: str) -> Decimal | None:
     except InvalidOperation:
         return None
     return value if value > 0 else None
+
+
+def _parse_nonneg_decimal(raw: str) -> Decimal:
+    cleaned = raw.strip()
+    if not cleaned:
+        return Decimal("0")
+    try:
+        value = Decimal(cleaned)
+    except InvalidOperation:
+        return Decimal("0")
+    return value if value > 0 else Decimal("0")
 
 
 def _parse_nonneg_int(raw: str) -> int:
@@ -565,6 +581,154 @@ class KISAdapter:
             message=parsed.msg1,
             submitted_at_utc=datetime.now(UTC),
         )
+
+    async def list_order_fills(
+        self,
+        *,
+        start_date_utc: datetime,
+        end_date_utc: datetime,
+        overseas: bool = False,
+    ) -> tuple[BrokerOrderFill, ...]:
+        """Fetch normalized KR or US order execution/fill statuses for reconciliation."""
+        now = datetime.now(UTC)
+        tz = _US_TZ if overseas else _KR_TZ
+        start_str = start_date_utc.astimezone(tz).strftime("%Y%m%d")
+        end_str = end_date_utc.astimezone(tz).strftime("%Y%m%d")
+        tr_id = get_order_fills_tr_id(self._mode, overseas=overseas)
+        fills: list[BrokerOrderFill] = []
+
+        if not overseas:
+            raw = await self._request(
+                "GET",
+                "/uapi/domestic-stock/v1/trading/inquire-daily-ccld",
+                tr_id=tr_id,
+                params={
+                    "CANO": self._creds.account_no,
+                    "ACNT_PRDT_CD": self._creds.account_product_code,
+                    "INQR_STRT_DT": start_str,
+                    "INQR_END_DT": end_str,
+                    "SLL_BUY_DVSN_CD": "00",
+                    "INQR_DVSN": "00",
+                    "PDNO": "",
+                    "CCLD_DVSN": "00",
+                    "ORD_GNO_BRNO": "",
+                    "ODNO": "",
+                    "INQR_DVSN_3": "00",
+                    "INQR_DVSN_1": "",
+                    "CTX_AREA_FK100": "",
+                    "CTX_AREA_NK100": "",
+                    "EXCG_ID_DVSN_CD": "ALL",
+                },
+                idempotent=True,
+            )
+            parsed_kr = KisDomesticFillsResponse.model_validate(raw)
+            for item in parsed_kr.output1:
+                odno = item.odno.strip()
+                ticker = item.pdno.strip()
+                if not odno or not ticker:
+                    continue
+                order_qty = _parse_nonneg_decimal(item.ord_qty)
+                filled_qty = _parse_nonneg_decimal(item.tot_ccld_qty)
+                remaining_qty = _parse_nonneg_decimal(item.rmn_qty)
+                avg_price = _parse_positive_decimal(item.avg_prvs)
+                cancelled_qty = _parse_nonneg_decimal(item.cncl_cfrm_qty)
+                rejected_qty = _parse_nonneg_decimal(item.rjct_qty)
+                rjct = item.rjct_rson.strip()
+                is_cancelled = item.cncl_yn.strip().upper() == "Y" or (
+                    cancelled_qty > 0 and filled_qty == 0 and remaining_qty == 0
+                )
+                if filled_qty > 0 and (remaining_qty == 0 or (order_qty > 0 and filled_qty >= order_qty)):
+                    st = OrderStatus.FILLED
+                elif filled_qty > 0 and remaining_qty > 0:
+                    st = OrderStatus.PARTIALLY_FILLED
+                elif (rjct or rejected_qty > 0) and filled_qty == 0:
+                    st = OrderStatus.REJECTED
+                elif is_cancelled:
+                    st = OrderStatus.CANCELLED
+                else:
+                    st = OrderStatus.SUBMITTED
+                side = OrderSide.SELL if item.sll_buy_dvsn_cd.strip() == "01" else OrderSide.BUY
+                ex_kr = Exchange.NXT if item.excg_id_dvsn_cd.strip().upper() == "NXT" else Exchange.KRX
+                fills.append(
+                    BrokerOrderFill(
+                        broker_order_id=odno,
+                        symbol=Symbol(exchange=ex_kr, ticker=ticker),
+                        side=side,
+                        order_qty=order_qty,
+                        filled_qty=filled_qty,
+                        remaining_qty=remaining_qty,
+                        avg_fill_price=avg_price if filled_qty > 0 else None,
+                        status=st,
+                        rejection_reason=rjct or None,
+                        as_of_utc=now,
+                    )
+                )
+            return tuple(fills)
+
+        raw_us = await self._request(
+            "GET",
+            "/uapi/overseas-stock/v1/trading/inquire-ccnl",
+            tr_id=tr_id,
+            params={
+                "CANO": self._creds.account_no,
+                "ACNT_PRDT_CD": self._creds.account_product_code,
+                "PDNO": "%",
+                "ORD_STRT_DT": start_str,
+                "ORD_END_DT": end_str,
+                "SLL_BUY_DVSN": "00",
+                "CCLD_NCCS_DVSN": "00",
+                "OVRS_EXCG_CD": "",
+                "SORT_SQN": "DS",
+                "ORD_DT": "",
+                "ORD_GNO_BRNO": "",
+                "ODNO": "",
+                "CTX_AREA_NK200": "",
+                "CTX_AREA_FK200": "",
+            },
+            idempotent=True,
+        )
+        parsed_us = KisOverseasFillsResponse.model_validate(raw_us)
+        for us_item in parsed_us.output:
+            odno = us_item.odno.strip()
+            ticker = us_item.pdno.strip().upper()
+            if not odno or not ticker:
+                continue
+            try:
+                ex = from_kis_overseas_exchange(us_item.ovrs_excg_cd)
+            except ValueError:
+                continue
+            order_qty = _parse_nonneg_decimal(us_item.ft_ord_qty)
+            filled_qty = _parse_nonneg_decimal(us_item.ft_ccld_qty)
+            remaining_qty = _parse_nonneg_decimal(us_item.nccs_qty)
+            avg_price = _parse_positive_decimal(us_item.ft_ccld_unpr3)
+            stat_name = us_item.prcs_stat_name.strip()
+            rjct = us_item.rjct_rson.strip()
+            if filled_qty > 0 and (remaining_qty == 0 or (order_qty > 0 and filled_qty >= order_qty)):
+                st = OrderStatus.FILLED
+            elif filled_qty > 0 and remaining_qty > 0:
+                st = OrderStatus.PARTIALLY_FILLED
+            elif (rjct or "거부" in stat_name) and filled_qty == 0:
+                st = OrderStatus.REJECTED
+            elif "취소" in stat_name and filled_qty == 0:
+                st = OrderStatus.CANCELLED
+            else:
+                st = OrderStatus.SUBMITTED
+            side = OrderSide.SELL if us_item.sll_buy_dvsn_cd.strip() == "01" else OrderSide.BUY
+            fills.append(
+                BrokerOrderFill(
+                    broker_order_id=odno,
+                    symbol=Symbol(exchange=ex, ticker=ticker),
+                    side=side,
+                    order_qty=order_qty,
+                    filled_qty=filled_qty,
+                    remaining_qty=remaining_qty,
+                    avg_fill_price=avg_price if filled_qty > 0 else None,
+                    status=st,
+                    rejection_reason=rjct or None,
+                    as_of_utc=now,
+                )
+            )
+        return tuple(fills)
 
     async def _request(
         self,

@@ -31,4 +31,5 @@ OrderIntent
 `PENDING_SUBMIT` -> `SUBMITTED` -> (`PARTIALLY_FILLED` ->) `FILLED` | `CANCELLED` | `REJECTED` | `UNKNOWN_SUBMIT`.
 
 - `UNKNOWN_SUBMIT` occurs on transport timeout after dispatch and blocks automatic resubmission until broker open-order reconciliation resolves the state.
+- `ExecutionEngine.reconcile_open_orders()` queries `OrderFillProvider.list_order_fills()` only for markets with non-terminal orders (`SUBMITTED`, `PARTIALLY_FILLED`, `UNKNOWN_SUBMIT`), advances states monotonically with exact `filled_qty` and `avg_fill_price`, blocks cancelling terminal orders, and emits an `order_filled` alert on fill completion. `StrategyScheduler` runs throttled background reconciliation (30s) and operators can trigger immediate sync via `POST /api/v1/orders/reconcile`.
 - All financial fields (`quantity`, `limit_price`, `filled_qty`, `avg_fill_price`, `fee`, `tax`) use `Decimal` ([G.6](../core-guidelines/general.md#g6)).

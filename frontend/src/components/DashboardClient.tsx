@@ -57,6 +57,7 @@ export function DashboardClient({
   const [schedules, setSchedules] = useState<StrategySchedule[] | null>();
   const [workflows, setWorkflows] = useState<WorkflowGraph[] | null>(null);
   const [cancellingKey, setCancellingKey] = useState<string | null>(null);
+  const [reconciling, setReconciling] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const refreshData = useCallback(async (signal: AbortSignal) => {
     const [balances, history, tasks, rules] = await Promise.allSettled([
@@ -92,6 +93,22 @@ export function DashboardClient({
       );
     } finally {
       setCancellingKey(null);
+    }
+  }
+
+  async function handleReconcileOrders() {
+    if (reconciling) return;
+    setReconciling(true);
+    setBannerError(null);
+    try {
+      await client.reconcileOrders();
+      await refreshAll();
+    } catch (err) {
+      setBannerError(
+        err instanceof Error ? err.message : messages.errors.apiReachFailed,
+      );
+    } finally {
+      setReconciling(false);
     }
   }
 
@@ -232,11 +249,22 @@ export function DashboardClient({
 
         <Card padding={5}>
           <section aria-label={messages.orderLog.title}>
-            <CardHeader>
+            <CardHeader className="flex flex-wrap items-center justify-between gap-2">
               <HStack align="center" gap={2}>
                 <span className="sl-icon-pill bg-surface-elevated text-accent"><ReceiptText size={17} /></span>
                 <CardTitle>{messages.orderLog.title}</CardTitle>
               </HStack>
+              <Action
+                size="sm"
+                variant="secondary"
+                data-testid="reconcile-orders-btn"
+                isDisabled={reconciling}
+                icon={<RefreshCw size={14} className={reconciling ? "animate-spin" : ""} />}
+                label={reconciling
+                  ? (locale === "ko" ? "동기화 중…" : "Syncing…")
+                  : (locale === "ko" ? "체결 동기화" : "Sync fills")}
+                onClick={() => void handleReconcileOrders()}
+              />
             </CardHeader>
             {orders && orders.length > 0 ? (
               <Table className="text-xs sm:text-sm">
@@ -258,60 +286,80 @@ export function DashboardClient({
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {orders.map((ord) => (
-                    <TableRow key={ord.idempotency_key}>
-                      <TableCell className="font-mono font-semibold text-foreground">
-                        {ord.symbol.exchange}:{ord.symbol.ticker}
-                      </TableCell>
-                      <TableCell>
-                        <span
-                          className={
-                            ord.side === "buy"
-                              ? "font-semibold text-profit"
-                              : "font-semibold text-loss"
-                          }
-                        >
-                          {messages.orderSide[ord.side]}
-                        </span>{" "}
-                        <span className="text-muted-foreground">
-                          {messages.orderKind[ord.order_kind]}
-                        </span>
-                      </TableCell>
-                      <TableCell className="sl-tabular text-right font-mono">
-                        {ord.quantity}
-                      </TableCell>
-                      <TableCell className="sl-tabular text-right font-mono">
-                        {ord.limit_price ?? messages.orderLog.marketShort}
-                      </TableCell>
-                      <TableCell>
-                        <Badge tone={ord.status === "rejected" ? "danger" : "neutral"}>
-                          {messages.orderStatus[ord.status]}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="font-mono text-xs text-muted-foreground">
-                        {ord.broker_order_id ?? ord.rejection_reason ?? "—"}
-                      </TableCell>
-                      <TableCell className="pr-0 text-right">
-                        {ord.status === "submitted" && ord.broker_order_id ? (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            disabled={cancellingKey === ord.idempotency_key}
-                            onClick={() =>
-                              void handleCancelOrder(ord.idempotency_key)
+                  {orders.map((ord) => {
+                    const ordCurrency =
+                      ord.symbol.exchange === "KRX" || ord.symbol.exchange === "NXT"
+                        ? "KRW"
+                        : "USD";
+                    const hasFill = decimalSign(ord.filled_qty) > 0;
+                    const badgeTone =
+                      ord.status === "filled"
+                        ? "success"
+                        : ord.status === "partially_filled"
+                          ? "paper"
+                          : ord.status === "rejected"
+                            ? "danger"
+                            : "neutral";
+                    const canCancel =
+                      (ord.status === "submitted" || ord.status === "partially_filled") &&
+                      Boolean(ord.broker_order_id);
+                    return (
+                      <TableRow key={ord.idempotency_key}>
+                        <TableCell className="font-mono font-semibold text-foreground">
+                          {ord.symbol.exchange}:{ord.symbol.ticker}
+                        </TableCell>
+                        <TableCell>
+                          <span
+                            className={
+                              ord.side === "buy"
+                                ? "font-semibold text-profit"
+                                : "font-semibold text-loss"
                             }
                           >
-                            {cancellingKey === ord.idempotency_key
-                              ? messages.orderLog.cancelling
-                              : messages.orderLog.cancel}
-                          </Button>
-                        ) : (
-                          <span className="text-muted-foreground">—</span>
-                        )}
-                      </TableCell>
-                    </TableRow>
-                  ))}
+                            {messages.orderSide[ord.side]}
+                          </span>{" "}
+                          <span className="text-muted-foreground">
+                            {messages.orderKind[ord.order_kind]}
+                          </span>
+                        </TableCell>
+                        <TableCell className="sl-tabular text-right font-mono">
+                          {hasFill ? `${ord.filled_qty}/${ord.quantity}` : ord.quantity}
+                        </TableCell>
+                        <TableCell className="sl-tabular text-right font-mono">
+                          {ord.avg_fill_price
+                            ? formatMoney(ord.avg_fill_price, ordCurrency)
+                            : (ord.limit_price ?? messages.orderLog.marketShort)}
+                        </TableCell>
+                        <TableCell>
+                          <Badge tone={badgeTone}>
+                            {messages.orderStatus[ord.status]}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="font-mono text-xs text-muted-foreground">
+                          {ord.broker_order_id ?? ord.rejection_reason ?? "—"}
+                        </TableCell>
+                        <TableCell className="pr-0 text-right">
+                          {canCancel ? (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={cancellingKey === ord.idempotency_key}
+                              onClick={() =>
+                                void handleCancelOrder(ord.idempotency_key)
+                              }
+                            >
+                              {cancellingKey === ord.idempotency_key
+                                ? messages.orderLog.cancelling
+                                : messages.orderLog.cancel}
+                            </Button>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
                 </TableBody>
               </Table>
             ) : (

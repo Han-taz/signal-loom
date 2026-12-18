@@ -497,4 +497,68 @@ describe("DashboardClient behavioral & safety guarantees (F.2, F.3, D.1)", () =>
     });
     expect(screen.getByTestId("order-preview")).toHaveTextContent("$212.50");
   });
+
+  it("reconciles open orders via POST /api/v1/orders/reconcile, displays avg fill price, and removes Cancel button", async () => {
+    const user = userEvent.setup();
+    let reconciled = false;
+    let reconcileCalls = 0;
+
+    const fakeFetch: FetchLike = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/system/status")) {
+        return jsonResponse({
+          trading_mode: "paper",
+          broker: "kis",
+          kill_switch: { active: false, reason: "", updated_at_utc: "2026-12-17T01:00:00Z" },
+        });
+      }
+      if (url.endsWith("/api/v1/account/summary")) return jsonResponse(defaultAccountPayload());
+      if (url.endsWith("/api/v1/orders/reconcile") && init?.method === "POST") {
+        reconcileCalls += 1;
+        reconciled = true;
+        return jsonResponse({
+          checked: 1,
+          updated: 1,
+          filled: 1,
+          partially_filled: 0,
+          cancelled: 0,
+          rejected: 0,
+          unchanged: 0,
+          as_of_utc: "2026-12-17T01:05:00Z",
+        });
+      }
+      if (url.includes("/api/v1/orders?")) {
+        return jsonResponse([
+          {
+            idempotency_key: "reconcile-test-key-0001",
+            strategy_id: "samsung-auto",
+            run_id: "run-1",
+            symbol: { exchange: "KRX", ticker: "005930" },
+            side: "buy",
+            quantity: "5",
+            order_kind: "market",
+            limit_price: null,
+            status: reconciled ? "filled" : "submitted",
+            broker_order_id: "0000022193",
+            filled_qty: reconciled ? "5" : "0",
+            avg_fill_price: reconciled ? "176720" : null,
+            rejection_reason: null,
+            rationale: "auto",
+            created_at_utc: "2026-12-17T01:00:00Z",
+            updated_at_utc: "2026-12-17T01:05:00Z",
+          },
+        ]);
+      }
+      return jsonResponse([]);
+    };
+
+    renderDashboard(new SignalLoomApiClient("http://test", fakeFetch));
+    expect(await screen.findByRole("button", { name: "취소" })).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("reconcile-orders-btn"));
+    await waitFor(() => expect(reconcileCalls).toBe(1));
+    expect(await screen.findByText("176,720 KRW")).toBeInTheDocument();
+    expect(screen.getByText("5/5")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "취소" })).not.toBeInTheDocument();
+  });
 });

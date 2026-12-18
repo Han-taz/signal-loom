@@ -10,6 +10,7 @@ from app.domain.models import (
     AccountSnapshot,
     ApprovedOrder,
     BrokerOrderAck,
+    BrokerOrderFill,
     Quote,
     Symbol,
     TradingMode,
@@ -49,6 +50,19 @@ class HistoricalBarProvider(Protocol):
         limit: int = 120,
         end_date_utc: datetime | None = None,
     ) -> tuple[OHLCVBar, ...]: ...
+
+
+@runtime_checkable
+class OrderFillProvider(Protocol):
+    """Optional capability for BrokerAdapters that expose broker execution/fill status."""
+
+    async def list_order_fills(
+        self,
+        *,
+        start_date_utc: datetime,
+        end_date_utc: datetime,
+        overseas: bool = False,
+    ) -> tuple[BrokerOrderFill, ...]: ...
 
 
 TBroker = TypeVar("TBroker")

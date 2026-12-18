@@ -126,3 +126,43 @@ class KisOverseasDailyBarItem(BaseModel):
 
 class KisOverseasDailyChartResponse(KisEnvelope):
     output2: list[KisOverseasDailyBarItem] = Field(default_factory=list)
+
+
+class KisDomesticFillItem(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    odno: str = ""
+    pdno: str = ""
+    sll_buy_dvsn_cd: str = ""
+    ord_qty: str = "0"
+    tot_ccld_qty: str = "0"
+    rmn_qty: str = "0"
+    avg_prvs: str = "0"
+    cncl_yn: str = ""
+    cncl_cfrm_qty: str = "0"
+    rjct_qty: str = "0"
+    rjct_rson: str = ""
+    excg_id_dvsn_cd: str = "KRX"
+
+
+class KisDomesticFillsResponse(KisEnvelope):
+    output1: list[KisDomesticFillItem] = Field(default_factory=list)
+
+
+class KisOverseasFillItem(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    odno: str = ""
+    pdno: str = ""
+    ovrs_excg_cd: str = ""
+    sll_buy_dvsn_cd: str = ""
+    ft_ord_qty: str = "0"
+    ft_ccld_qty: str = "0"
+    nccs_qty: str = "0"
+    ft_ccld_unpr3: str = "0"
+    prcs_stat_name: str = ""
+    rjct_rson: str = ""
+
+
+class KisOverseasFillsResponse(KisEnvelope):
+    output: list[KisOverseasFillItem] = Field(default_factory=list)

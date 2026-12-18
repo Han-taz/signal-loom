@@ -695,3 +695,118 @@ async def test_get_daily_bars_us_dst_aware_utc_close(tmp_path: Path) -> None:
             await adapter.close()
     finally:
         await store.close()
+
+
+@respx.mock
+async def test_list_order_fills_kr_and_us_normalizes_filled_partial_cancelled(
+    tmp_path: Path,
+) -> None:
+    store = StateStore(tmp_path / "kis-fills.db")
+    await store.open()
+    try:
+        respx.post(f"{KIS_PAPER_BASE_URL}/oauth2/tokenP").mock(
+            return_value=httpx.Response(200, json={"access_token": "tok", "expires_in": 86400})
+        )
+        kr_route = respx.get(
+            f"{KIS_PAPER_BASE_URL}/uapi/domestic-stock/v1/trading/inquire-daily-ccld"
+        ).mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "rt_cd": "0",
+                    "output1": [
+                        {
+                            "odno": "0000013718",
+                            "pdno": "005930",
+                            "sll_buy_dvsn_cd": "02",
+                            "ord_qty": "5",
+                            "tot_ccld_qty": "5",
+                            "rmn_qty": "0",
+                            "avg_prvs": "177500",
+                            "cncl_yn": "N",
+                        },
+                        {
+                            "odno": "0000013719",
+                            "pdno": "005930",
+                            "sll_buy_dvsn_cd": "01",
+                            "ord_qty": "10",
+                            "tot_ccld_qty": "4",
+                            "rmn_qty": "6",
+                            "avg_prvs": "178000",
+                            "cncl_yn": "N",
+                        },
+                        {
+                            "odno": "0000013705",
+                            "pdno": "005930",
+                            "sll_buy_dvsn_cd": "02",
+                            "ord_qty": "1",
+                            "tot_ccld_qty": "0",
+                            "rmn_qty": "0",
+                            "avg_prvs": "0",
+                            "cncl_yn": "Y",
+                        },
+                    ],
+                },
+            )
+        )
+        us_route = respx.get(
+            f"{KIS_PAPER_BASE_URL}/uapi/overseas-stock/v1/trading/inquire-ccnl"
+        ).mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "rt_cd": "0",
+                    "output": [
+                        {
+                            "odno": "0030012345",
+                            "pdno": "AAPL",
+                            "ovrs_excg_cd": "NASD",
+                            "sll_buy_dvsn_cd": "02",
+                            "ft_ord_qty": "2",
+                            "ft_ccld_qty": "2",
+                            "nccs_qty": "0",
+                            "ft_ccld_unpr3": "326.5000",
+                            "prcs_stat_name": "완료",
+                        }
+                    ],
+                },
+            )
+        )
+
+        adapter = KISAdapter(
+            mode=TradingMode.PAPER,
+            credentials=PAPER_CREDS,
+            store=store,
+            rate_limit_tps=100.0,
+        )
+        try:
+            kr_fills = await adapter.list_order_fills(
+                start_date_utc=datetime(2026, 12, 16, 0, 0, tzinfo=UTC),
+                end_date_utc=datetime(2026, 12, 18, 0, 0, tzinfo=UTC),
+                overseas=False,
+            )
+            assert kr_route.calls[0].request.headers["tr_id"] == "VTTC0081R"
+            assert [f.status for f in kr_fills] == [
+                OrderStatus.FILLED,
+                OrderStatus.PARTIALLY_FILLED,
+                OrderStatus.CANCELLED,
+            ]
+            assert kr_fills[0].filled_qty == Decimal("5")
+            assert kr_fills[0].avg_fill_price == Decimal("177500")
+            assert kr_fills[1].side == OrderSide.SELL
+            assert kr_fills[2].avg_fill_price is None
+
+            us_fills = await adapter.list_order_fills(
+                start_date_utc=datetime(2026, 12, 16, 0, 0, tzinfo=UTC),
+                end_date_utc=datetime(2026, 12, 18, 0, 0, tzinfo=UTC),
+                overseas=True,
+            )
+            assert us_route.calls[0].request.headers["tr_id"] == "VTTS3035R"
+            assert len(us_fills) == 1
+            assert us_fills[0].symbol == Symbol(exchange=Exchange.NASDAQ, ticker="AAPL")
+            assert us_fills[0].status == OrderStatus.FILLED
+            assert us_fills[0].avg_fill_price == Decimal("326.5000")
+        finally:
+            await adapter.close()
+    finally:
+        await store.close()

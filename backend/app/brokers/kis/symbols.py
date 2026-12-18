@@ -79,3 +79,12 @@ def get_balance_tr_id(mode: TradingMode, *, overseas: bool) -> str:
     if overseas:
         return "VTTS3012R" if mode == TradingMode.PAPER else "TTTS3012R"
     return "VTTC8434R" if mode == TradingMode.PAPER else "TTTC8434R"
+
+
+def get_order_fills_tr_id(mode: TradingMode, *, overseas: bool) -> str:
+    """Return the exact KIS daily order execution/fill inquiry TR ID."""
+    if mode not in {TradingMode.PAPER, TradingMode.LIVE}:
+        raise ValueError(f"KISAdapter supports PAPER or LIVE only, got {mode!r}")
+    if overseas:
+        return "VTTS3035R" if mode == TradingMode.PAPER else "TTTS3035R"
+    return "VTTC0081R" if mode == TradingMode.PAPER else "TTTC0081R"
