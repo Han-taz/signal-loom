@@ -2,7 +2,7 @@ import { Button } from "@astryxdesign/core/Button";
 import { HStack } from "@astryxdesign/core/HStack";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
-import { Pause, Play } from "lucide-react";
+import { Pause, Play, Trash2 } from "lucide-react";
 import { useState } from "react";
 
 import { Alert } from "@/components/ui";
@@ -19,26 +19,38 @@ interface ActionProps {
   safety: PaperSafety;
   refresh: () => Promise<void>;
   home?: boolean;
+  onDeleted?: () => void;
 }
 
-export function AutopilotActions({ schedule, client, safety, refresh, home }: ActionProps) {
+export function AutopilotActions({ schedule, client, safety, refresh, home, onDeleted }: ActionProps) {
   const { locale, messages: { autopilot } } = useI18n();
   const ko = locale === "ko";
   const [busy, setBusy] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [summary, setSummary] = useState<StrategyRunSummary | null>(null);
-  const { schedule_id: id, enabled } = schedule;
+  const { schedule_id: id, workflow_id: workflowId, enabled } = schedule;
   const run = home ? (ko ? "지금 시험 실행" : "Test now") : (ko ? "지금 1회 시험 실행" : "Test once now");
-  async function act(action: "run" | "toggle") {
-    const pause = action === "toggle" && enabled;
-    if (busy || (!pause && !safety.paperReady)) return;
+  async function act(action: "run" | "toggle" | "delete") {
+    const isRiskReducing = action === "delete" || (action === "toggle" && enabled);
+    if (busy || (!isRiskReducing && !safety.paperReady)) return;
     setBusy(true);
     setSummary(null);
     setError(null);
     try {
-      if (!pause && !(await safety.verifyPaper())) throw new Error(autopilot.paperOnly);
-      if (action === "run") setSummary(await client.runScheduleNow(id, false));
-      else await client.toggleSchedule(id, !enabled);
+      if (!isRiskReducing && !(await safety.verifyPaper())) throw new Error(autopilot.paperOnly);
+      if (action === "run") {
+        setSummary(await client.runScheduleNow(id, false));
+      } else if (action === "toggle") {
+        await client.toggleSchedule(id, !enabled);
+      } else {
+        await client.deleteSchedule(id);
+        if (id === `watch-${workflowId}`) {
+          await client.deleteWorkflow(workflowId).catch(() => {});
+        }
+        setConfirmingDelete(false);
+        onDeleted?.();
+      }
       await refresh();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : autopilot.paperOnly);
@@ -61,6 +73,36 @@ export function AutopilotActions({ schedule, client, safety, refresh, home }: Ac
         <fieldset disabled={busy || !safety.paperReady}>
           <Button label={run} isDisabled={busy || !safety.paperReady} onClick={() => void act("run")} />
         </fieldset>
+        {!confirmingDelete ? (
+          <fieldset disabled={busy}>
+            <Button
+              variant="ghost"
+              icon={<Trash2 size={15} />}
+              data-testid={`delete-schedule-${id}`}
+              label={ko ? "삭제" : "Delete"}
+              isDisabled={busy}
+              onClick={() => setConfirmingDelete(true)}
+            />
+          </fieldset>
+        ) : (
+          <HStack gap={1} align="center" wrap="wrap">
+            <Button
+              variant="primary"
+              size="sm"
+              data-testid={`confirm-delete-schedule-${id}`}
+              label={ko ? "삭제 확인" : "Confirm delete"}
+              isDisabled={busy}
+              onClick={() => void act("delete")}
+            />
+            <Button
+              variant="ghost"
+              size="sm"
+              label={ko ? "취소" : "Cancel"}
+              isDisabled={busy}
+              onClick={() => setConfirmingDelete(false)}
+            />
+          </HStack>
+        )}
         {busy && <Text role="status">{ko ? "확인 중…" : "Checking…"}</Text>}
       </HStack>
       {error && <Alert tone="error" role="alert">{error}</Alert>}
