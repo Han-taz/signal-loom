@@ -25,6 +25,52 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
+function mockSymbolSearch(url: string): Response {
+  const catalog = [
+    {
+      symbol: { exchange: "KRX", ticker: "005930" },
+      name_ko: "삼성전자",
+      name_en: "Samsung Electronics",
+      sector_ko: "반도체",
+      sector_en: "Semiconductors",
+      asset_type: "stock",
+      source: "catalog",
+      reason: "",
+    },
+    {
+      symbol: { exchange: "NASDAQ", ticker: "AAPL" },
+      name_ko: "애플",
+      name_en: "Apple",
+      sector_ko: "빅테크",
+      sector_en: "Big Tech",
+      asset_type: "stock",
+      source: "catalog",
+      reason: "",
+    },
+    {
+      symbol: { exchange: "NASDAQ", ticker: "MSFT" },
+      name_ko: "마이크로소프트",
+      name_en: "Microsoft",
+      sector_ko: "클라우드 · AI",
+      sector_en: "Cloud & AI",
+      asset_type: "stock",
+      source: "catalog",
+      reason: "",
+    },
+  ];
+  const parsed = new URL(url, "http://test");
+  const q = (parsed.searchParams.get("q") ?? "").trim().toLowerCase();
+  const items = q
+    ? catalog.filter(
+        (item) =>
+          item.name_ko.toLowerCase().includes(q) ||
+          item.name_en.toLowerCase().includes(q) ||
+          item.symbol.ticker.toLowerCase().includes(q),
+      )
+    : catalog;
+  return jsonResponse({ query: q, ai_used: false, total: items.length, offset: 0, has_more: false, items });
+}
+
 function defaultAccountPayload(krwEquity = "3700000") {
   return {
     balances: {
@@ -104,9 +150,11 @@ describe("DashboardClient behavioral & safety guarantees (F.2, F.3, D.1)", () =>
     const intents: unknown[] = [];
     let halted = false;
     renderDashboard(new SignalLoomApiClient("http://test", async (input, init) => {
-      if (String(input).endsWith("/system/status")) return jsonResponse({ trading_mode: "paper", broker: "kis",
+      const url = String(input);
+      if (url.endsWith("/system/status")) return jsonResponse({ trading_mode: "paper", broker: "kis",
         kill_switch: { active: halted, reason: "", updated_at_utc: "2026-12-14T01:00:00Z" } });
-      if (String(input).endsWith("/account/summary")) return jsonResponse(defaultAccountPayload());
+      if (url.endsWith("/account/summary")) return jsonResponse(defaultAccountPayload());
+      if (url.includes("/market/symbols/search")) return mockSymbolSearch(url);
       if (init?.method === "POST") {
         intents.push(JSON.parse(String(init.body)));
         return jsonResponse({ code: "rejected", message: "test rejection" }, 422);
@@ -117,7 +165,12 @@ describe("DashboardClient behavioral & safety guarantees (F.2, F.3, D.1)", () =>
     expect(document.querySelector('a[href="/design-system"]')).toBeNull();
     expect(document.querySelector('a[href="/studio?stock=MSFT"]')).toBeInTheDocument();
     await user.click(screen.getByText("수동 주문"));
-    await user.click(screen.getByRole("radio", { name: "삼성전자" }));
+    expect(screen.queryByRole("radio", { name: "삼성전자" })).toBeNull();
+    const searchInput = screen.getByTestId("symbol-search-input");
+    await user.click(searchInput);
+    await user.type(searchInput, "삼성전자");
+    await user.click(await screen.findByTestId("symbol-option-005930"));
+    expect(screen.getByTestId("order-selected-symbol")).toHaveTextContent("삼성전자 · KRX:005930");
     await user.click(screen.getByText("5주"));
     await user.click(screen.getByText("팔기"));
     await user.type(screen.getByLabelText("지정가"), "70000");
@@ -126,7 +179,14 @@ describe("DashboardClient behavioral & safety guarantees (F.2, F.3, D.1)", () =>
     await user.click(screen.getByTestId("submit-order-intent"));
     expect(intents).toMatchObject([{ side: "sell", quantity: "5", symbol: { exchange: "KRX", ticker: "005930" },
       spec: { kind: "limit", limit_price: "70000" } }]);
-    await user.click(screen.getByRole("radio", { name: "마이크로소프트" }));
+    await user.clear(searchInput);
+    await user.type(searchInput, "마이크로소프트");
+    await user.click(await screen.findByTestId("symbol-option-MSFT"));
+    expect(screen.getByTestId("order-selected-symbol")).toHaveTextContent("마이크로소프트 · NASDAQ:MSFT");
+    await user.click(screen.getByTestId("toggle-custom-ticker"));
+    expect(screen.getByLabelText("종목코드")).toHaveValue("MSFT");
+    await user.click(screen.getByTestId("toggle-custom-ticker"));
+    expect(screen.queryByLabelText("종목코드")).toBeNull();
     await user.click(screen.getByText("사기"));
     await user.click(screen.getByText("10주"));
     expect(screen.getByLabelText("지정가")).toHaveValue("");
@@ -401,7 +461,7 @@ describe("DashboardClient behavioral & safety guarantees (F.2, F.3, D.1)", () =>
     expect(submit).toBeDisabled();
     fireEvent.submit(submit.closest("form")!);
     expect(submissions).toBe(0);
-    await user.click(screen.getByRole("radio", { name: "다른 종목" }));
+    await user.click(screen.getByTestId("toggle-custom-ticker"));
     const exchange = screen.getByLabelText("거래소");
     const kind = screen.getByLabelText("주문유형");
     await user.selectOptions(exchange, "KRX");

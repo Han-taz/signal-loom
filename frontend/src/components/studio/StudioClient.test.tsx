@@ -24,6 +24,52 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
+function mockSymbolSearch(url: string): Response {
+  const catalog = [
+    {
+      symbol: { exchange: "KRX", ticker: "005930" },
+      name_ko: "삼성전자",
+      name_en: "Samsung Electronics",
+      sector_ko: "반도체",
+      sector_en: "Semiconductors",
+      asset_type: "stock",
+      source: "catalog",
+      reason: "",
+    },
+    {
+      symbol: { exchange: "NASDAQ", ticker: "AAPL" },
+      name_ko: "애플",
+      name_en: "Apple",
+      sector_ko: "빅테크",
+      sector_en: "Big Tech",
+      asset_type: "stock",
+      source: "catalog",
+      reason: "",
+    },
+    {
+      symbol: { exchange: "NASDAQ", ticker: "MSFT" },
+      name_ko: "마이크로소프트",
+      name_en: "Microsoft",
+      sector_ko: "클라우드 · AI",
+      sector_en: "Cloud & AI",
+      asset_type: "stock",
+      source: "catalog",
+      reason: "",
+    },
+  ];
+  const parsed = new URL(url, "http://test");
+  const q = (parsed.searchParams.get("q") ?? "").trim().toLowerCase();
+  const items = q
+    ? catalog.filter(
+        (item) =>
+          item.name_ko.toLowerCase().includes(q) ||
+          item.name_en.toLowerCase().includes(q) ||
+          item.symbol.ticker.toLowerCase().includes(q),
+      )
+    : catalog;
+  return jsonResponse({ query: q, ai_used: false, total: items.length, offset: 0, has_more: false, items });
+}
+
 function renderStudio(client: SignalLoomApiClient) {
   return render(
     <I18nProvider>
@@ -61,14 +107,21 @@ describe("StudioClient visual workflow editor & backtest runner", () => {
     const user = userEvent.setup();
     let posts = 0;
     renderStudio(new SignalLoomApiClient("http://test", async (input, init) => {
+      const url = String(input);
       if (init?.method === "POST") posts++;
-      if (String(input).endsWith("/system/status")) return jsonResponse({ trading_mode: "live", broker: "kis",
+      if (url.endsWith("/system/status")) return jsonResponse({ trading_mode: "live", broker: "kis",
         kill_switch: { active: false, reason: "", updated_at_utc: "2026-12-14T01:00:00Z" } });
+      if (url.includes("/market/symbols/search")) return mockSymbolSearch(url);
       return jsonResponse([]);
     }));
     await user.click(screen.getByTestId("locale-toggle"));
     expect(await screen.findByText("LIVE TRADING")).toBeVisible();
-    await user.click(screen.getByRole("radio", { name: "Apple" }));
+    expect(screen.queryByRole("radio", { name: "Apple" })).toBeNull();
+    const searchInput = screen.getByTestId("symbol-search-input");
+    await user.click(searchInput);
+    await user.type(searchInput, "Apple");
+    await user.click(await screen.findByTestId("symbol-option-AAPL"));
+    expect(screen.getByTestId("selected-symbol-badge")).toHaveTextContent("Apple · NASDAQ:AAPL");
     await user.click(screen.getByRole("radio", { name: /Fast/ }));
     await user.click(screen.getByRole("radio", { name: /Practice 20%/ }));
     expect(screen.getByTestId("plain-rules")).toHaveTextContent(/Apple.*1-day.*1.5%.*20%.*\$2,000.00/);
@@ -110,6 +163,7 @@ describe("StudioClient visual workflow editor & backtest runner", () => {
       const url = String(input);
       if (url.endsWith("/system/status")) return jsonResponse({ trading_mode: "paper", broker: "kis",
         kill_switch: { active: false, reason: "", updated_at_utc: "2026-12-14T01:00:00Z" } });
+      if (url.includes("/market/symbols/search")) return mockSymbolSearch(url);
       if (init?.method !== "POST") return jsonResponse([]);
       const body = JSON.parse(String(init.body));
       if (url.endsWith("/workflows")) return jsonResponse(body, 201);
@@ -136,6 +190,7 @@ describe("StudioClient visual workflow editor & backtest runner", () => {
       const url = String(input);
       if (url.endsWith("/system/status")) return jsonResponse({ trading_mode: "paper", broker: "kis",
         kill_switch: { active: false, reason: "", updated_at_utc: "2026-12-14T01:00:00Z" } });
+      if (url.includes("/market/symbols/search")) return mockSymbolSearch(url);
       if (init?.method !== "POST") return jsonResponse([]);
       const body = JSON.parse(String(init.body));
       writes.push({ url, body });
@@ -149,9 +204,14 @@ describe("StudioClient visual workflow editor & backtest runner", () => {
     }));
     expect(screen.queryByText(/fast_sma|krx-samsung-sma-cross|0\.60/)).not.toBeInTheDocument();
     expect(screen.getByRole("radio", { name: /신호만 구경하기/ })).toBeChecked();
-    await user.click(screen.getByRole("radio", { name: /애플/ }));
+    const searchInput = screen.getByTestId("symbol-search-input");
+    await user.click(searchInput);
+    await user.type(searchInput, "애플");
+    await user.click(await screen.findByTestId("symbol-option-AAPL"));
     expect(screen.getByTestId("plain-rules")).toHaveTextContent(/애플.*3일.*1.5%/);
-    await user.click(screen.getByRole("radio", { name: /마이크로소프트/ }));
+    await user.clear(searchInput);
+    await user.type(searchInput, "마이크로소프트");
+    await user.click(await screen.findByTestId("symbol-option-MSFT"));
     await user.click(screen.getByRole("radio", { name: /신중하게/ }));
     await user.click(screen.getByRole("radio", { name: /적당히/ }));
     await user.click(screen.getByRole("radio", { name: /내 승인 후 주문/ }));
@@ -562,11 +622,15 @@ describe("StudioClient visual workflow editor & backtest runner", () => {
             },
           });
         }
+        if (url.includes("/market/symbols/search")) return mockSymbolSearch(url);
         return jsonResponse([]);
       }),
     );
 
-    await user.click(screen.getByRole("radio", { name: /애플/ }));
+    const searchInput = screen.getByTestId("symbol-search-input");
+    await user.click(searchInput);
+    await user.type(searchInput, "애플");
+    await user.click(await screen.findByTestId("symbol-option-AAPL"));
     await user.click(screen.getByTestId("expert-mode"));
     const tickerInput = screen.getByLabelText("종목코드");
     await user.clear(tickerInput);
@@ -710,7 +774,7 @@ describe("StudioClient visual workflow editor & backtest runner", () => {
     const nvda = await screen.findByTestId("symbol-option-NVDA");
     await user.click(nvda);
 
-    expect(screen.getByTestId("selected-custom-symbol")).toHaveTextContent("엔비디아 · NASDAQ:NVDA");
+    expect(screen.getByTestId("selected-symbol-badge")).toHaveTextContent("엔비디아 · NASDAQ:NVDA");
     expect(screen.getByTestId("start-autopilot")).toBeEnabled();
 
     await user.click(screen.getByTestId("start-autopilot"));

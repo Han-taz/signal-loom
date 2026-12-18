@@ -1,5 +1,6 @@
 "use client";
 
+import { Badge } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
 import { Grid } from "@astryxdesign/core/Grid";
 import { HStack } from "@astryxdesign/core/HStack";
@@ -10,14 +11,13 @@ import { VStack } from "@astryxdesign/core/VStack";
 import { Minus, Plus, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
-import { StockPicker } from "@/components/StockPicker";
 import { SymbolSearchBox } from "@/components/SymbolSearchBox";
 import { OrderRiskPreviewPill } from "@/components/risk/OrderRiskPreviewPill";
 import { Alert, Label, Select } from "@/components/ui";
 import { useI18n } from "@/design-system/i18n";
 import { ApiRequestError, type SignalLoomApiClient } from "@/lib/api";
 import { decimalSign, productMoney } from "@/lib/format";
-import { STOCKS, stockName } from "@/lib/plain-strategy";
+import { stockName } from "@/lib/plain-strategy";
 import {
   DecimalStringSchema,
   OrderIntentRequestSchema,
@@ -80,10 +80,7 @@ export function OrderIntentForm({ client, blocked, mode, onSubmitIntent }: Order
   }
 
   function handleSearchSelect(item: SymbolSearchItem) {
-    const preset = STOCKS.find(
-      (s) => s.exchange === item.symbol.exchange && s.ticker === item.symbol.ticker,
-    );
-    setCustom(!preset);
+    setCustom(false);
     selectSymbol(
       item.symbol.exchange,
       item.symbol.ticker,
@@ -181,11 +178,37 @@ export function OrderIntentForm({ client, blocked, mode, onSubmitIntent }: Order
       <form onSubmit={handleSubmit} className="mt-4">
         <VStack gap={4}>
           <SymbolSearchBox client={client} onSelect={handleSearchSelect} />
-          <StockPicker manual value={custom ? "other" : ticker} onChange={(next) => {
-            const stock = STOCKS.find((item) => item.ticker === next);
-            setCustom(!stock);
-            selectSymbol(stock?.exchange ?? exchange, stock?.ticker ?? "");
-          }} />
+          <HStack gap={2} align="center" justify="between" wrap="wrap" data-testid="order-selected-symbol">
+            <HStack gap={2} align="center" wrap="wrap">
+              <Text size="sm" color="secondary">
+                {ko ? "선택된 종목" : "Selected stock"}
+              </Text>
+              <Badge
+                variant="info"
+                label={
+                  ticker.trim()
+                    ? name !== "—"
+                      ? `${name} · ${exchange}:${ticker.trim().toUpperCase()}`
+                      : `${exchange}:${ticker.trim().toUpperCase()}`
+                    : ko
+                      ? "종목 미선택"
+                      : "No stock selected"
+                }
+              />
+            </HStack>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              data-testid="toggle-custom-ticker"
+              label={
+                custom
+                  ? ko ? "직접 입력 닫기" : "Hide manual input"
+                  : ko ? "티커 직접 입력" : "Enter ticker manually"
+              }
+              onClick={() => setCustom((prev) => !prev)}
+            />
+          </HStack>
           {custom && <Grid columns={{ minWidth: 180, max: 2 }} gap={3}>
             <VStack gap={1}>
               <Label htmlFor="order-exchange">{t.exchange}</Label>

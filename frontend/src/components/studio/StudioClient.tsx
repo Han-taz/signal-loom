@@ -354,32 +354,17 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
     }));
   }
 
-  function changeStock(ticker: string) {
-    const activeAiModel = rules.aiEnabled ? (rules.aiModel ?? "") : null;
-    const currentTech = detectTechnique(rules);
-    const keepNonDefaultTech = currentTech && currentTech !== "sma_cross" && currentTech !== "momentum";
-    const basePreset = recipeFor(ticker, executionPolicy, rules.fraction, activeAiModel);
-    const baseSym = translateStrategy(basePreset, locale).symbol;
-    const preset = keepNonDefaultTech && baseSym
-      ? buildTechniqueGraph(currentTech, baseSym, executionPolicy, rules.fraction ?? "0.10", activeAiModel)
-      : basePreset;
-    setSelectedStockLabel(null);
-    applySavedWorkflow(preset);
-    if (!keepNonDefaultTech) {
-      changePace(currentPace(rules) ?? "standard", translateStrategy(preset, locale));
-    }
-  }
-
   function changeSymbol(item: SymbolSearchItem) {
     const activeAiModel = rules.aiEnabled ? (rules.aiModel ?? "") : null;
     const displayName = ko ? item.name_ko : item.name_en;
     const currentTech = detectTechnique(rules);
-    const preset = currentTech
+    const keepNonDefaultTech = currentTech && currentTech !== "sma_cross" && currentTech !== "momentum";
+    const preset = keepNonDefaultTech
       ? buildTechniqueGraph(currentTech, item.symbol, executionPolicy, rules.fraction ?? "0.10", activeAiModel, displayName)
       : recipeForSymbol(item.symbol, executionPolicy, rules.fraction ?? "0.10", activeAiModel, displayName);
     setSelectedStockLabel(displayName);
     applySavedWorkflow(preset);
-    if (!currentTech || currentTech === "sma_cross" || currentTech === "momentum") {
+    if (!keepNonDefaultTech) {
       changePace(currentPace(rules) ?? "standard", translateStrategy(preset, locale));
     }
     if (!resolveSamples(workflowGraphToFlow(preset).nodes)) {
@@ -669,7 +654,7 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
           <fieldset disabled={activating} className="min-w-0">
             <RecipeQuestions client={client} rules={rules} policy={executionPolicy} llmModels={llmModels}
               selectedStockLabel={selectedStockLabel}
-              onStock={changeStock} onSymbol={changeSymbol} onTechnique={changeTechnique}
+              onSymbol={changeSymbol} onTechnique={changeTechnique}
               onPace={changePace} onAllocation={changeAllocation} onPolicy={setExecutionPolicy}
               onAiModel={changeAiModel} />
           </fieldset>
