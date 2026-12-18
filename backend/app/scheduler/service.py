@@ -6,15 +6,16 @@ import asyncio
 import contextlib
 import logging
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from app.brokers.base import BrokerAdapter
 from app.db.store import StateStore
 from app.domain.errors import BrokerError, KillSwitchActiveError, RiskRejectedError
-from app.domain.models import Symbol
+from app.domain.models import ApprovalStatus, PendingApproval, Symbol
 from app.engine.execution import ExecutionEngine
 from app.engine.market_hours import is_regular_market_open
+from app.engine.risk import compute_idempotency_key
 from app.notifications.base import AlertEvent, AlertSeverity, CompositeNotifier, Notifier
 from app.scheduler.market_data import LiveBrokerMarketDataProvider
 from app.scheduler.models import ScheduleRunStatus, StrategyRunSummary, StrategySchedule
@@ -286,8 +287,23 @@ class StrategyScheduler:
                     )
                 )
         elif sched.execution_policy == ExecutionPolicy.APPROVAL_REQUIRED:
+            await self._store.expire_stale_approvals(now)
             status_val = "awaiting_approval" if intents else "completed"
+            queued_ids: list[str] = []
             for intent in intents:
+                approval_id = compute_idempotency_key(intent)[:24]
+                proposal = PendingApproval(
+                    approval_id=approval_id,
+                    schedule_id=sched.schedule_id,
+                    schedule_name=sched.name,
+                    workflow_id=graph.id,
+                    intent=intent,
+                    status=ApprovalStatus.PENDING,
+                    created_at_utc=now,
+                    expires_at_utc=now + timedelta(minutes=30),
+                )
+                await self._store.insert_pending_approval(proposal)
+                queued_ids.append(approval_id)
                 msgs.append(
                     f"[APPROVAL_REQUIRED] {intent.side.value.upper()} {intent.symbol.canonical} qty={intent.quantity}"
                 )
@@ -298,7 +314,11 @@ class StrategyScheduler:
                         severity=AlertSeverity.WARNING,
                         title=f"Approval needed: {sched.name} ({len(intents)} intent(s))",
                         message="; ".join(msgs),
-                        details={"schedule_id": sched.schedule_id, "workflow_id": graph.id},
+                        details={
+                            "schedule_id": sched.schedule_id,
+                            "workflow_id": graph.id,
+                            "approval_ids": ",".join(queued_ids),
+                        },
                         occurred_at_utc=now,
                     )
                 )

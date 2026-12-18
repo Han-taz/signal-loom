@@ -15,10 +15,12 @@ from app.db.store import StateStore
 from app.domain.errors import WorkflowValidationError
 from app.domain.models import (
     AccountSnapshot,
+    ApprovalStatus,
     Exchange,
     KillSwitchState,
     OrderIntent,
     OrderRecord,
+    PendingApproval,
     Quote,
     ReconciliationSummary,
     Symbol,
@@ -74,6 +76,19 @@ class KillSwitchToggleRequest(BaseModel):
 
     active: bool
     reason: str = Field(default="", max_length=256)
+
+
+class ApprovalDecisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(default="", max_length=256)
+
+
+class ApprovalExecuteResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    approval: PendingApproval
+    order: OrderRecord
 
 
 class SystemStatusResponse(BaseModel):
@@ -208,6 +223,41 @@ async def reconcile_orders(
     container: AppContainer = Depends(get_container),  # noqa: B008
 ) -> ReconciliationSummary:
     return await container.execution.reconcile_open_orders()
+
+
+@router.get("/approvals", response_model=list[PendingApproval])
+async def list_approvals(
+    approval_status: ApprovalStatus | None = None,
+    limit: int = 50,
+    container: AppContainer = Depends(get_container),  # noqa: B008
+) -> list[PendingApproval]:
+    now = datetime.now(UTC)
+    await container.store.expire_stale_approvals(now)
+    bounded = max(1, min(limit, 200))
+    return await container.store.list_pending_approvals(status=approval_status, limit=bounded)
+
+
+@router.post("/approvals/{approval_id}/approve", response_model=ApprovalExecuteResponse)
+async def approve_pending_order(
+    approval_id: str,
+    body: ApprovalDecisionRequest | None = None,
+    container: AppContainer = Depends(get_container),  # noqa: B008
+) -> ApprovalExecuteResponse:
+    req = body or ApprovalDecisionRequest()
+    approval, order = await container.execution.approve_pending_order(
+        approval_id, reason=req.reason
+    )
+    return ApprovalExecuteResponse(approval=approval, order=order)
+
+
+@router.post("/approvals/{approval_id}/reject", response_model=PendingApproval)
+async def reject_pending_order(
+    approval_id: str,
+    body: ApprovalDecisionRequest | None = None,
+    container: AppContainer = Depends(get_container),  # noqa: B008
+) -> PendingApproval:
+    req = body or ApprovalDecisionRequest()
+    return await container.execution.reject_pending_order(approval_id, reason=req.reason)
 
 
 @router.get("/workflows/node-types", response_model=list[NodeTypeDescriptor])

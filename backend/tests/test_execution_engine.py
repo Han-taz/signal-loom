@@ -17,6 +17,7 @@ from app.domain.errors import (
 )
 from app.domain.models import (
     AccountSnapshot,
+    ApprovalStatus,
     ApprovedOrder,
     Balance,
     BrokerOrderAck,
@@ -27,6 +28,7 @@ from app.domain.models import (
     OrderIntent,
     OrderSide,
     OrderStatus,
+    PendingApproval,
     Quote,
     RiskConfig,
     Symbol,
@@ -377,5 +379,87 @@ async def test_sqlite_store_migrates_legacy_orders_table_without_fill_columns(
         assert rec is not None
         assert rec.filled_qty == Decimal("0")
         assert rec.avg_fill_price is None
+    finally:
+        await store.close()
+
+
+async def test_pending_approval_approve_reject_expiry_and_kill_switch_guards(
+    tmp_path: Path,
+) -> None:
+    from datetime import timedelta
+
+    store = StateStore(tmp_path / "approvals.db")
+    await store.open()
+    try:
+        broker = FakeBroker()
+        engine = ExecutionEngine(broker=broker, risk_manager=_risk_manager(), store=store)
+
+        # 1. Queue an approval and verify Kill Switch blocks approval fail-closed
+        p1 = PendingApproval(
+            approval_id="appr-test-0001",
+            schedule_id="sched-1",
+            schedule_name="Samsung Approval",
+            workflow_id="wf-1",
+            intent=_intent("run-appr-1"),
+            status=ApprovalStatus.PENDING,
+            created_at_utc=KRX_OPEN_UTC,
+            expires_at_utc=KRX_OPEN_UTC + timedelta(minutes=30),
+        )
+        assert await store.insert_pending_approval(p1) is True
+        await store.set_kill_switch(active=True, reason="halt")
+        with pytest.raises(KillSwitchActiveError):
+            await engine.approve_pending_order("appr-test-0001", now_utc=KRX_OPEN_UTC)
+        assert len(broker.submitted) == 0
+
+        # Disarm Kill Switch -> approval executes via process_intent & prevents double approve
+        await store.set_kill_switch(active=False, reason="clear")
+        decided, order = await engine.approve_pending_order(
+            "appr-test-0001", reason="looks good", now_utc=KRX_OPEN_UTC
+        )
+        assert decided.status == ApprovalStatus.APPROVED
+        assert decided.order_idempotency_key == order.idempotency_key
+        assert order.status == OrderStatus.SUBMITTED
+        assert len(broker.submitted) == 1
+
+        with pytest.raises(BrokerRejectedError):
+            await engine.approve_pending_order("appr-test-0001", now_utc=KRX_OPEN_UTC)
+        assert len(broker.submitted) == 1
+
+        # 2. Expired approval fails closed and marks EXPIRED without touching broker
+        p_exp = PendingApproval(
+            approval_id="appr-test-exp",
+            schedule_id="sched-1",
+            schedule_name="Expired Approval",
+            workflow_id="wf-1",
+            intent=_intent("run-appr-exp"),
+            status=ApprovalStatus.PENDING,
+            created_at_utc=KRX_OPEN_UTC - timedelta(hours=1),
+            expires_at_utc=KRX_OPEN_UTC - timedelta(minutes=1),
+        )
+        await store.insert_pending_approval(p_exp)
+        with pytest.raises(BrokerRejectedError):
+            await engine.approve_pending_order("appr-test-exp", now_utc=KRX_OPEN_UTC)
+        exp_rec = await store.get_pending_approval("appr-test-exp")
+        assert exp_rec is not None and exp_rec.status == ApprovalStatus.EXPIRED
+        assert len(broker.submitted) == 1
+
+        # 3. Operator reject marks REJECTED with zero broker calls
+        p_rej = PendingApproval(
+            approval_id="appr-test-rej",
+            schedule_id="sched-1",
+            schedule_name="Declined Approval",
+            workflow_id="wf-1",
+            intent=_intent("run-appr-rej"),
+            status=ApprovalStatus.PENDING,
+            created_at_utc=KRX_OPEN_UTC,
+            expires_at_utc=KRX_OPEN_UTC + timedelta(minutes=30),
+        )
+        await store.insert_pending_approval(p_rej)
+        rejected = await engine.reject_pending_order(
+            "appr-test-rej", reason="skip today", now_utc=KRX_OPEN_UTC
+        )
+        assert rejected.status == ApprovalStatus.REJECTED
+        assert rejected.decision_reason == "skip today"
+        assert len(broker.submitted) == 1
     finally:
         await store.close()

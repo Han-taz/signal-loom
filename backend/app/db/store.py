@@ -10,10 +10,13 @@ from typing import Literal, cast
 import aiosqlite
 
 from app.domain.models import (
+    ApprovalStatus,
     KillSwitchState,
+    OrderIntent,
     OrderRecord,
     OrderSide,
     OrderStatus,
+    PendingApproval,
     Symbol,
     TradingMode,
 )
@@ -124,6 +127,23 @@ CREATE TABLE IF NOT EXISTS daily_bars (
 );
 
 CREATE INDEX IF NOT EXISTS idx_daily_bars_sym_ts ON daily_bars (symbol, timestamp_utc DESC);
+
+CREATE TABLE IF NOT EXISTS pending_approvals (
+    approval_id TEXT PRIMARY KEY,
+    schedule_id TEXT NOT NULL,
+    schedule_name TEXT NOT NULL,
+    workflow_id TEXT NOT NULL,
+    intent_json TEXT NOT NULL,
+    status TEXT NOT NULL,
+    decision_reason TEXT NOT NULL DEFAULT '',
+    order_idempotency_key TEXT,
+    created_at_utc TEXT NOT NULL,
+    expires_at_utc TEXT NOT NULL,
+    decided_at_utc TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_pending_approvals_status_created
+    ON pending_approvals (status, created_at_utc DESC);
 """
 
 
@@ -759,6 +779,129 @@ class StateStore:
             return None
         return datetime.fromisoformat(str(row["latest"]))
 
+    async def insert_pending_approval(self, approval: PendingApproval) -> bool:
+        """Persist a new pending approval proposal. Returns False on duplicate approval_id."""
+        conn = self._require_conn()
+        cur = await conn.execute(
+            """
+            INSERT OR IGNORE INTO pending_approvals (
+                approval_id, schedule_id, schedule_name, workflow_id, intent_json,
+                status, decision_reason, order_idempotency_key,
+                created_at_utc, expires_at_utc, decided_at_utc
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                approval.approval_id,
+                approval.schedule_id,
+                approval.schedule_name,
+                approval.workflow_id,
+                approval.intent.model_dump_json(),
+                approval.status.value,
+                approval.decision_reason,
+                approval.order_idempotency_key,
+                approval.created_at_utc.astimezone(UTC).isoformat(),
+                approval.expires_at_utc.astimezone(UTC).isoformat(),
+                (
+                    approval.decided_at_utc.astimezone(UTC).isoformat()
+                    if approval.decided_at_utc is not None
+                    else None
+                ),
+            ),
+        )
+        await conn.commit()
+        return cur.rowcount == 1
+
+    async def get_pending_approval(self, approval_id: str) -> PendingApproval | None:
+        conn = self._require_conn()
+        async with conn.execute(
+            "SELECT * FROM pending_approvals WHERE approval_id = ?",
+            (approval_id,),
+        ) as cur:
+            row = await cur.fetchone()
+        return _row_to_pending_approval(row) if row is not None else None
+
+    async def list_pending_approvals(
+        self,
+        *,
+        status: ApprovalStatus | None = None,
+        limit: int = 50,
+    ) -> list[PendingApproval]:
+        conn = self._require_conn()
+        if status is not None:
+            query = """
+                SELECT * FROM pending_approvals
+                WHERE status = ?
+                ORDER BY created_at_utc DESC
+                LIMIT ?
+            """
+            params: tuple[object, ...] = (status.value, limit)
+        else:
+            query = """
+                SELECT * FROM pending_approvals
+                ORDER BY created_at_utc DESC
+                LIMIT ?
+            """
+            params = (limit,)
+        async with conn.execute(query, params) as cur:
+            rows = await cur.fetchall()
+        return [_row_to_pending_approval(r) for r in rows]
+
+    async def decide_pending_approval(
+        self,
+        approval_id: str,
+        *,
+        status: ApprovalStatus,
+        decision_reason: str = "",
+        order_idempotency_key: str | None = None,
+        decided_at_utc: datetime | None = None,
+    ) -> PendingApproval | None:
+        """Atomically transition a PENDING approval to a terminal decision; returns None if already decided."""
+        conn = self._require_conn()
+        decided_iso = (decided_at_utc or datetime.now(UTC)).astimezone(UTC).isoformat()
+        cur = await conn.execute(
+            """
+            UPDATE pending_approvals
+            SET status = ?,
+                decision_reason = ?,
+                order_idempotency_key = COALESCE(?, order_idempotency_key),
+                decided_at_utc = ?
+            WHERE approval_id = ? AND status = ?
+            """,
+            (
+                status.value,
+                decision_reason,
+                order_idempotency_key,
+                decided_iso,
+                approval_id,
+                ApprovalStatus.PENDING.value,
+            ),
+        )
+        await conn.commit()
+        if cur.rowcount == 0:
+            return None
+        return await self.get_pending_approval(approval_id)
+
+    async def expire_stale_approvals(self, now_utc: datetime) -> int:
+        conn = self._require_conn()
+        now_iso = now_utc.astimezone(UTC).isoformat()
+        cur = await conn.execute(
+            """
+            UPDATE pending_approvals
+            SET status = ?,
+                decision_reason = 'expired',
+                decided_at_utc = ?
+            WHERE status = ? AND expires_at_utc <= ?
+            """,
+            (
+                ApprovalStatus.EXPIRED.value,
+                now_iso,
+                ApprovalStatus.PENDING.value,
+                now_iso,
+            ),
+        )
+        await conn.commit()
+        return cur.rowcount
+
 
 def _row_to_schedule_dict(row: aiosqlite.Row) -> dict[str, object]:
     return {
@@ -805,4 +948,24 @@ def _row_to_order(row: aiosqlite.Row) -> OrderRecord:
         rationale=str(row["rationale"]),
         created_at_utc=datetime.fromisoformat(str(row["created_at_utc"])),
         updated_at_utc=datetime.fromisoformat(str(row["updated_at_utc"])),
+    )
+
+
+def _row_to_pending_approval(row: aiosqlite.Row) -> PendingApproval:
+    raw_decided = row["decided_at_utc"]
+    raw_idem = row["order_idempotency_key"]
+    return PendingApproval(
+        approval_id=str(row["approval_id"]),
+        schedule_id=str(row["schedule_id"]),
+        schedule_name=str(row["schedule_name"]),
+        workflow_id=str(row["workflow_id"]),
+        intent=OrderIntent.model_validate_json(str(row["intent_json"])),
+        status=ApprovalStatus(str(row["status"])),
+        decision_reason=str(row["decision_reason"]),
+        order_idempotency_key=str(raw_idem) if raw_idem is not None else None,
+        created_at_utc=datetime.fromisoformat(str(row["created_at_utc"])),
+        expires_at_utc=datetime.fromisoformat(str(row["expires_at_utc"])),
+        decided_at_utc=(
+            datetime.fromisoformat(str(raw_decided)) if raw_decided is not None else None
+        ),
     )

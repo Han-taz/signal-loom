@@ -118,6 +118,49 @@ export const ReconciliationSummarySchema = z.object({
 });
 export type ReconciliationSummary = z.infer<typeof ReconciliationSummarySchema>;
 
+export const ApprovalStatusSchema = z.enum([
+  "pending",
+  "approved",
+  "rejected",
+  "expired",
+]);
+export type ApprovalStatus = z.infer<typeof ApprovalStatusSchema>;
+
+export const PendingApprovalSchema = z.object({
+  approval_id: z.string().min(8),
+  schedule_id: z.string().min(1),
+  schedule_name: z.string().min(1),
+  workflow_id: z.string().min(1),
+  intent: z.object({
+    strategy_id: z.string(),
+    run_id: z.string(),
+    symbol: SymbolSchema,
+    side: OrderSideSchema,
+    quantity: DecimalStringSchema,
+    spec: z.discriminatedUnion("kind", [
+      z.object({ kind: z.literal("market") }),
+      z.object({ kind: z.literal("limit"), limit_price: DecimalStringSchema }),
+    ]),
+    reference_price: DecimalStringSchema,
+    rationale: z.string(),
+    created_at_utc: z.string().datetime({ offset: true }),
+  }),
+  status: ApprovalStatusSchema,
+  decision_reason: z.string(),
+  order_idempotency_key: z.string().nullable(),
+  created_at_utc: z.string().datetime({ offset: true }),
+  expires_at_utc: z.string().datetime({ offset: true }),
+  decided_at_utc: z.string().datetime({ offset: true }).nullable(),
+});
+export type PendingApproval = z.infer<typeof PendingApprovalSchema>;
+export const PendingApprovalListSchema = z.array(PendingApprovalSchema);
+
+export const ApprovalExecuteResponseSchema = z.object({
+  approval: PendingApprovalSchema,
+  order: OrderRecordSchema,
+});
+export type ApprovalExecuteResponse = z.infer<typeof ApprovalExecuteResponseSchema>;
+
 export const OrderSpecSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("market") }),
   z.object({
