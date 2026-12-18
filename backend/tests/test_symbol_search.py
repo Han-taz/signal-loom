@@ -195,6 +195,31 @@ async def test_symbol_search_http_endpoint_catalog_and_ai_fallback(tmp_path: Pat
                 assert body2["ai_used"] is True
                 assert body2["items"][0]["symbol"] == {"exchange": "NASDAQ", "ticker": "GOOGL"}
                 assert body2["items"][0]["source"] == "ai"
+
+                # Market & asset filters + pagination for infinite scroll
+                r_kr = await client.get("/api/v1/market/symbols/search?market=kr&limit=15&offset=0")
+                assert r_kr.status_code == 200
+                kr_p1 = r_kr.json()
+                assert kr_p1["total"] > 15
+                assert kr_p1["has_more"] is True
+                assert all(it["symbol"]["exchange"] == "KRX" for it in kr_p1["items"])
+
+                r_kr2 = await client.get("/api/v1/market/symbols/search?market=kr&limit=15&offset=15")
+                assert r_kr2.status_code == 200
+                kr_p2 = r_kr2.json()
+                p1_tickers = {it["symbol"]["ticker"] for it in kr_p1["items"]}
+                p2_tickers = {it["symbol"]["ticker"] for it in kr_p2["items"]}
+                assert p1_tickers.isdisjoint(p2_tickers)
+
+                r_us_etf = await client.get("/api/v1/market/symbols/search?market=us&asset_type=etf&limit=20")
+                assert r_us_etf.status_code == 200
+                us_etf = r_us_etf.json()
+                assert len(us_etf["items"]) > 0
+                assert all(
+                    it["symbol"]["exchange"] in ("NASDAQ", "NYSE", "AMEX")
+                    and it["asset_type"] == "etf"
+                    for it in us_etf["items"]
+                )
     finally:
         await store.close()
 

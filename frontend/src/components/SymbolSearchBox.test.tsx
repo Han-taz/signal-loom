@@ -87,4 +87,91 @@ describe("SymbolSearchBox natural-language stock search", () => {
       ticker: "GOOGL",
     });
   });
+
+  it("supports KR/US market & ETF filters, displays KR/US badges, and paginates with infinite scroll / load more", async () => {
+    const user = userEvent.setup();
+    const seenUrls: string[] = [];
+
+    const client = new SignalLoomApiClient("http://test", async (input) => {
+      const url = String(input);
+      seenUrls.push(url);
+      if (url.includes("market=kr") && url.includes("offset=1")) {
+        return jsonResponse({
+          query: "",
+          total: 2,
+          offset: 1,
+          has_more: false,
+          ai_used: false,
+          items: [
+            {
+              symbol: { exchange: "KRX", ticker: "000660" },
+              name_ko: "SK하이닉스",
+              name_en: "SK Hynix",
+              sector_ko: "반도체",
+              sector_en: "Semis",
+              asset_type: "stock",
+              source: "catalog",
+              reason: "",
+            },
+          ],
+        });
+      }
+      if (url.includes("market=kr")) {
+        return jsonResponse({
+          query: "",
+          total: 2,
+          offset: 0,
+          has_more: true,
+          ai_used: false,
+          items: [
+            {
+              symbol: { exchange: "KRX", ticker: "005930" },
+              name_ko: "삼성전자",
+              name_en: "Samsung Electronics",
+              sector_ko: "반도체",
+              sector_en: "Semis",
+              asset_type: "stock",
+              source: "catalog",
+              reason: "",
+            },
+          ],
+        });
+      }
+      return jsonResponse({
+        query: "",
+        total: 1,
+        offset: 0,
+        has_more: false,
+        ai_used: false,
+        items: [
+          {
+            symbol: { exchange: "NASDAQ", ticker: "NVDA" },
+            name_ko: "엔비디아",
+            name_en: "NVIDIA",
+            sector_ko: "AI · 반도체",
+            sector_en: "AI",
+            asset_type: "stock",
+            source: "catalog",
+            reason: "",
+          },
+        ],
+      });
+    });
+
+    render(
+      <I18nProvider>
+        <SymbolSearchBox client={client} onSelect={vi.fn()} />
+      </I18nProvider>,
+    );
+
+    await user.click(screen.getByTestId("symbol-search-input"));
+    expect(await screen.findByTestId("symbol-option-NVDA")).toHaveTextContent("🇺🇸 미국");
+
+    await user.click(screen.getByTestId("filter-market-kr"));
+    expect(await screen.findByTestId("symbol-option-005930")).toHaveTextContent("🇰🇷 국내");
+
+    await user.click(screen.getByTestId("symbol-load-more-btn"));
+    expect(await screen.findByTestId("symbol-option-000660")).toHaveTextContent("SK하이닉스");
+    expect(seenUrls.some((u) => u.includes("market=kr") && u.includes("offset=1"))).toBe(true);
+  });
 });

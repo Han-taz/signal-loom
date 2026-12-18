@@ -91,6 +91,9 @@ export type SymbolSearchItem = z.infer<typeof SymbolSearchItemSchema>;
 export const SymbolSearchResponseSchema = z.object({
   query: z.string(),
   items: z.array(SymbolSearchItemSchema),
+  total: z.number().int().nonnegative().default(0),
+  offset: z.number().int().nonnegative().default(0),
+  has_more: z.boolean().default(false),
   ai_used: z.boolean().default(false),
 });
 export type SymbolSearchResponse = z.infer<typeof SymbolSearchResponseSchema>;

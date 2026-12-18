@@ -15,8 +15,10 @@ from app.market.symbols import (
     extract_chosung,
     is_chosung_query,
     lookup_catalog_symbol,
+    matches_symbol_filters,
     parse_ai_symbol_candidates,
     search_symbol_catalog,
+    search_symbol_catalog_page,
 )
 
 __all__ = [
@@ -32,6 +34,8 @@ __all__ = [
     "extract_chosung",
     "is_chosung_query",
     "lookup_catalog_symbol",
+    "matches_symbol_filters",
     "parse_ai_symbol_candidates",
     "search_symbol_catalog",
+    "search_symbol_catalog_page",
 ]

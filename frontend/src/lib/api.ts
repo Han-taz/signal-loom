@@ -198,11 +198,21 @@ export class SignalLoomApiClient {
 
   searchSymbols(
     query: string,
-    options?: { limit?: number; useAi?: boolean; signal?: AbortSignal },
+    options?: {
+      limit?: number;
+      offset?: number;
+      market?: "all" | "kr" | "us";
+      assetType?: "all" | "stock" | "etf";
+      useAi?: boolean;
+      signal?: AbortSignal;
+    },
   ): Promise<SymbolSearchResponse> {
     const qs = new URLSearchParams({
       q: query.trim(),
-      limit: String(options?.limit ?? 10),
+      limit: String(options?.limit ?? 20),
+      ...(options?.offset ? { offset: String(options.offset) } : {}),
+      ...(options?.market && options.market !== "all" ? { market: options.market } : {}),
+      ...(options?.assetType && options.assetType !== "all" ? { asset_type: options.assetType } : {}),
       ...(options?.useAi ? { use_ai: "true" } : {}),
     });
     return this.request(
