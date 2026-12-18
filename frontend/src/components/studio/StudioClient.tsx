@@ -22,7 +22,7 @@ import {
   type Connection,
   type NodeTypes,
 } from "@xyflow/react";
-import { ArrowRight, History, ListOrdered, Plus, Save, Trash2, Workflow } from "lucide-react";
+import { ArrowRight, History, ListOrdered, Plus, RotateCcw, Save, Trash2, Workflow } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { AutopilotActions } from "@/components/AutopilotActions";
@@ -368,6 +368,15 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
     setRevision((previous) => previous + 1);
   }
 
+  function resetEasyRules() {
+    const fresh = recipeFor(initialStock);
+    setSelectedStockLabel(null);
+    setActivation(null);
+    setActivationError(null);
+    setBarSource("sample");
+    applySavedWorkflow(fresh);
+  }
+
   function changeAllocation(fraction: string) {
     const sizer = nodes.find(({ data }) => data.nodeType === "position_sizer");
     if (sizer) handleUpdateNodeConfig(sizer.id, { ...sizer.data.config, equity_fraction: fraction });
@@ -583,8 +592,18 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
             </HStack>
             <Text color="secondary">{ko ? "세 가지만 골라보세요. 규칙을 바꾸는 동안에는 주문하지 않아요." : "Make three choices. Editing rules never places an order."}</Text>
           </VStack>
-          <Button data-testid="expert-mode" icon={<Workflow size={16} />} isDisabled={activating}
-            label={ko ? "전문가 모드" : "Expert mode"} onClick={() => setEasy(false)} />
+          <HStack gap={2} wrap="wrap">
+            <Button
+              variant="ghost"
+              data-testid="reset-easy-rules"
+              icon={<RotateCcw size={15} />}
+              isDisabled={activating}
+              label={ko ? "규칙 초기화" : "Reset rules"}
+              onClick={resetEasyRules}
+            />
+            <Button data-testid="expert-mode" icon={<Workflow size={16} />} isDisabled={activating}
+              label={ko ? "전문가 모드" : "Expert mode"} onClick={() => setEasy(false)} />
+          </HStack>
         </HStack>
         <Grid columns={{ minWidth: 475, max: 2 }} gap={5}>
           <fieldset disabled={activating} className="min-w-0">
@@ -667,7 +686,15 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
           <VStack gap={3}>
             <Heading level={3}>{confirmed ? (ko ? "모의투자 일정을 등록했어요" : "Paper schedule registered") : (ko ? "이 규칙으로 연습할까요?" : "Practice with these rules?")}</Heading>
             <Text color="secondary">{ko ? "정규장에 5분마다 확인해요." : "Checks every five minutes during regular market hours."} · {messages.autopilot.policies[executionPolicy]}</Text>
-            {confirmed ? <AutopilotActions schedule={confirmed} client={client} safety={safety} refresh={refreshCatalogAndSaved} /> : <>
+            {confirmed ? (
+              <AutopilotActions
+                schedule={confirmed}
+                client={client}
+                safety={safety}
+                refresh={refreshCatalogAndSaved}
+                onDeleted={() => setActivation(null)}
+              />
+            ) : <>
               {activation && <Text>{ko ? "이전 일정은 계속 실행돼요. 새 일정은 별도로 추가돼요." : "The previous schedule stays active. This adds a separate schedule."}</Text>}
               {!safety.paperReady && <Text>{messages.autopilot.paperOnly}</Text>}
               {!supported && <Text>{ko ? "간편 시작은 단일 종목 규칙만 지원해요. 미국 주식은 지정가가 필요해요." : "Quick start requires one stock and a limit order for US shares."}</Text>}
