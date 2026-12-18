@@ -4,7 +4,7 @@ import { AppShell } from "@astryxdesign/core/AppShell";
 import { Layout } from "@astryxdesign/core/Layout";
 import { SideNav, SideNavItem } from "@astryxdesign/core/SideNav";
 import { TopNav } from "@astryxdesign/core/TopNav";
-import { ChartNoAxesCombined, LayoutDashboard, Workflow } from "lucide-react";
+import { ChartNoAxesCombined, LayoutDashboard, Users, Workflow } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { KillSwitchControl } from "@/components/KillSwitchControl";
@@ -103,16 +103,17 @@ export function useTradingStatus(
 }
 
 interface WorkspaceProps {
-  page: "/" | "/studio" | "/design-system";
+  page: "/" | "/studio" | "/gurus" | "/design-system";
   safety: ReturnType<typeof useTradingStatus>;
   children: ReactNode;
 }
 
 export function Workspace({ page, safety, children }: WorkspaceProps) {
-  const { messages: { header, workspace } } = useI18n();
+  const { locale, messages: { header, workspace } } = useI18n();
   const links = [
     { href: "/", icon: <LayoutDashboard size={19} />, label: workspace.dashboard },
     { href: "/studio", icon: <Workflow size={19} />, label: header.studioLink },
+    { href: "/gurus", icon: <Users size={19} />, label: locale === "ko" ? "유명인 추적" : "Guru tracker" },
   ];
 
   return (

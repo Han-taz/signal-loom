@@ -27,6 +27,7 @@ from app.domain.errors import (
 from app.domain.models import TradingMode
 from app.engine.execution import ExecutionEngine
 from app.engine.risk import RiskManager
+from app.market.gurus import GuruTracker, SecEdgarGuruTracker
 from app.notifications.base import Notifier
 from app.notifications.factory import build_notifier
 from app.scheduler import LiveBrokerMarketDataProvider, StrategyScheduler
@@ -64,6 +65,7 @@ def create_app(
     broker: BrokerAdapter | None = None,
     notifier: Notifier | None = None,
     llm: LLMClient | None = None,
+    guru_tracker: GuruTracker | None = None,
     start_scheduler: bool = True,
 ) -> FastAPI:
     """Create the SignalLoom FastAPI application with explicit lifespan management (B.3)."""
@@ -98,6 +100,9 @@ def create_app(
                 timeout_seconds=cfg.llm_timeout_seconds,
             )
 
+        owns_guru = guru_tracker is None
+        active_guru: GuruTracker = guru_tracker or SecEdgarGuruTracker()
+
         market_data = LiveBrokerMarketDataProvider(active_broker, active_store)
         scheduler = StrategyScheduler(
             store=active_store,
@@ -117,6 +122,7 @@ def create_app(
             market_data=market_data,
             llm=active_llm,
             llm_default_model=cfg.llm_model,
+            guru_tracker=active_guru,
         )
         if start_scheduler:
             await scheduler.start()
@@ -124,6 +130,8 @@ def create_app(
             yield
         finally:
             await scheduler.stop()
+            if owns_guru:
+                await active_guru.close()
             if owns_llm and active_llm is not None:
                 await active_llm.close()
             if owns_broker:

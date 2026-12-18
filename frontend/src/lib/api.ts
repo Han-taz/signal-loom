@@ -26,6 +26,8 @@ import {
 } from "@/lib/schemas";
 import {
   BacktestResultSchema,
+  GuruPortfolioSnapshotSchema,
+  GuruProfileListSchema,
   LlmModelsResponseSchema,
   MarketBarsResponseSchema,
   NodeTypeDescriptorListSchema,
@@ -38,6 +40,8 @@ import {
   WorkflowGraphSchema,
   type BacktestResult,
   type BacktestRunRequest,
+  type GuruPortfolioSnapshot,
+  type GuruProfile,
   type LlmModelsResponse,
   type MarketBarsResponse,
   type NodeTypeDescriptor,
@@ -204,6 +208,28 @@ export class SignalLoomApiClient {
     return this.request(
       `/api/v1/market/symbols/search?${qs.toString()}`,
       SymbolSearchResponseSchema,
+      { method: "GET", signal: options?.signal },
+    );
+  }
+
+  listGurus(signal?: AbortSignal): Promise<GuruProfile[]> {
+    return this.request("/api/v1/gurus", GuruProfileListSchema, {
+      method: "GET",
+      signal,
+    });
+  }
+
+  getGuruHoldings(
+    guruId: string,
+    options?: { refresh?: boolean; limit?: number; signal?: AbortSignal },
+  ): Promise<GuruPortfolioSnapshot> {
+    const qs = new URLSearchParams({
+      limit: String(options?.limit ?? 40),
+      ...(options?.refresh ? { refresh: "true" } : {}),
+    });
+    return this.request(
+      `/api/v1/gurus/${encodeURIComponent(guruId)}/holdings?${qs.toString()}`,
+      GuruPortfolioSnapshotSchema,
       { method: "GET", signal: options?.signal },
     );
   }
