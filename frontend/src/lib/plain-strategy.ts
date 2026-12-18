@@ -16,14 +16,29 @@ export function stockName(symbol: SymbolId, locale: Locale) {
 }
 
 const indicatorSchema = z.object({
-  indicator: z.enum(["sma", "ema", "momentum_pct", "rsi"]),
+  indicator: z.enum([
+    "sma",
+    "ema",
+    "momentum_pct",
+    "rsi",
+    "bollinger_upper",
+    "bollinger_lower",
+    "bollinger_pct_b",
+    "macd_hist",
+    "donchian_high",
+    "donchian_low",
+    "drawdown_pct",
+    "disparity_pct",
+    "atr_pct",
+  ]),
   period: z.number().int().min(1).max(500),
   source_node_id: z.string().nullish(),
 });
 const direction = z.enum(["bullish", "bearish", "neutral"]);
 const conditionSchema = z.object({
   left_node_id: z.string(), right_node_id: z.string().nullish(),
-  left_field: z.literal("value").optional(), right_field: z.literal("value").optional(),
+  left_field: z.enum(["value", "latest_close"]).optional(),
+  right_field: z.enum(["value", "latest_close"]).optional(),
   operator: z.enum(["gt", "gte", "lt", "lte", "crosses_above", "crosses_below"]),
   threshold: DecimalStringSchema.nullish(),
   emit_direction: direction.default("bullish"), else_direction: direction.default("neutral"),
@@ -87,8 +102,36 @@ function rebalance(node: WorkflowNodeSpec, locale: Locale): PlainRules | null {
 
 function indicatorName({ indicator, period }: z.infer<typeof indicatorSchema>, ko: boolean) {
   const words = ko
-    ? { sma: "평균", ema: "최근 가격에 무게를 둔 평균", rsi: "상승 강도", momentum_pct: "수익률" }
-    : { sma: "average", ema: "exponential average", rsi: "relative strength index", momentum_pct: "return" };
+    ? {
+        sma: "평균",
+        ema: "최근 가격에 무게를 둔 평균",
+        rsi: "상승 강도(RSI)",
+        momentum_pct: "수익률",
+        bollinger_upper: "볼린저 상단",
+        bollinger_lower: "볼린저 하단",
+        bollinger_pct_b: "볼린저 밴드 위치(%B)",
+        macd_hist: "MACD 추세 강도",
+        donchian_high: "최고가(돈치안 상단)",
+        donchian_low: "최저가(돈치안 하단)",
+        drawdown_pct: "고점 대비 낙폭",
+        disparity_pct: "이격도",
+        atr_pct: "평균 변동폭(ATR)",
+      }
+    : {
+        sma: "average",
+        ema: "exponential average",
+        rsi: "relative strength index",
+        momentum_pct: "return",
+        bollinger_upper: "Bollinger upper band",
+        bollinger_lower: "Bollinger lower band",
+        bollinger_pct_b: "Bollinger %B",
+        macd_hist: "MACD histogram",
+        donchian_high: "Donchian high",
+        donchian_low: "Donchian low",
+        drawdown_pct: "drawdown from high",
+        disparity_pct: "SMA disparity",
+        atr_pct: "ATR volatility",
+      };
   return `${period}${ko ? "일" : "-day"} ${words[indicator]}`;
 }
 
@@ -142,28 +185,46 @@ export function translateStrategy(graph: WorkflowGraph | null, locale: Locale): 
     const node = nodes.find((candidate) => candidate.id === id && candidate.type === "indicator");
     const spec = indicatorSchema.safeParse(node?.config);
     if (!node || !spec.success || !connected(data, node, spec.data.source_node_id) || !connected(node, signal)) return null;
-    const extra = spec.data.indicator === "momentum_pct" || spec.data.indicator === "rsi" ? 1 : 0;
-    if (spec.data.period + extra + (rule.operator.startsWith("crosses") ? 1 : 0) > lookback.data) return null;
+    const ind = spec.data.indicator;
+    const minBars =
+      ind === "macd_hist"
+        ? Math.max(spec.data.period + 1, Math.floor((spec.data.period * 26 + 6) / 12)) +
+          Math.max(2, Math.floor((spec.data.period * 9 + 6) / 12)) -
+          1
+        : spec.data.period +
+          (ind === "momentum_pct" || ind === "rsi" || ind === "donchian_high" || ind === "donchian_low" || ind === "atr_pct"
+            ? 1
+            : 0);
+    if (minBars + (rule.operator.startsWith("crosses") ? 1 : 0) > lookback.data) return null;
     return spec.data;
   };
-  const left = readIndicator(rule.left_node_id);
+  const leftIsClose = rule.left_node_id === data.id && rule.left_field === "latest_close";
+  const left = leftIsClose ? null : readIndicator(rule.left_node_id);
   const right = rule.right_node_id != null ? readIndicator(rule.right_node_id) : null;
-  const expectedNodes = (right ? 6 : 5) + (ai ? 1 : 0);
-  const expectedEdges = (right ? 6 : 4) + (ai ? 1 : 0);
-  if (!left || (rule.right_node_id != null && !right) || (right !== null) === (rule.threshold != null)
+  const indicatorCount = (left ? 1 : 0) + (right ? 1 : 0);
+  const expectedNodes = 4 + indicatorCount + (ai ? 1 : 0);
+  const expectedEdges = (leftIsClose ? 1 : 0) + indicatorCount * 2 + 2 + (ai ? 1 : 0);
+  if ((!left && !leftIsClose) || (leftIsClose && !connected(data, signal))
+    || (rule.right_node_id != null && !right) || (right !== null) === (rule.threshold != null)
     || nodes.length !== expectedNodes || edges.length !== expectedEdges || rule.left_node_id === rule.right_node_id) return unknown;
   const target = sizeConfig.sizing_mode === "percent_of_equity" ? sizeConfig.equity_fraction : null;
   if (!target && (sizeConfig.sizing_mode !== "fixed_qty" || !sizeConfig.fixed_quantity)) return unknown;
   const size = target ? (ko ? `계좌 평가액의 ${percent(target)}까지` : `up to ${percent(target)} of account equity`)
     : (ko ? `총 ${sizeConfig.fixed_quantity}주까지` : `up to ${sizeConfig.fixed_quantity} shares`);
   const name = stockName(symbol.data, locale);
-  const rhs = right ? indicatorName(right, ko) : left.indicator === "momentum_pct" ? percent(rule.threshold!) : compactDecimal(rule.threshold!);
+  const pctIndicators = new Set(["momentum_pct", "drawdown_pct", "disparity_pct", "atr_pct"]);
+  const leftLabel = leftIsClose ? (ko ? "종가" : "closing price") : indicatorName(left!, ko);
+  const rhs = right
+    ? indicatorName(right, ko)
+    : left && pctIndicators.has(left.indicator)
+      ? percent(rule.threshold!)
+      : compactDecimal(rule.threshold!);
   function when(action: "bullish" | "bearish") {
     const pass = rule.emit_direction === action;
     const fail = rule.else_direction === action;
     if (!pass && !fail) return null;
     if (pass && fail) return ko ? "가격 자료가 충분할 때마다" : "enough prices are available";
-    return comparison(indicatorName(left!, ko), rhs, rule.operator, ko, pass);
+    return comparison(leftLabel, rhs, rule.operator, ko, pass);
   }
   const entry = when("bullish");
   const exit = sizeConfig.exit_on_bearish && when("bearish");
@@ -175,15 +236,32 @@ export function translateStrategy(graph: WorkflowGraph | null, locale: Locale): 
       : (ko ? `${entry} 사요.` : `Buy when the ${entry}.`)
     : (ko ? "자동으로 사지 않아요." : "No automatic purchase.");
   const sell = exit ? (ko ? `${exit} 보유분을 모두 팔아요.` : `Sell all when the ${exit}.`) : (ko ? "자동으로 팔지 않아요." : "No automatic sale.");
-  const indicators = right ? [left, right] : [left];
+  const indicators = [...(left ? [left] : []), ...(right ? [right] : [])];
+  const primaryInd = left?.indicator ?? right?.indicator;
   const horizon = Math.max(...indicators.map(({ period }) => period));
   const tag = ai
     ? (ko ? "AI 하이브리드" : "AI Hybrid")
-    : horizon >= (right ? 10 : 6) ? (ko ? "입문용 · 천천히" : "Beginner · Slow")
-    : horizon <= (right ? 3 : 1) ? (ko ? "적극 추세형" : "Fast trend") : (ko ? "균형형" : "Balanced");
+    : primaryInd === "rsi"
+      ? (ko ? "RSI 역추세" : "RSI Mean Reversion")
+      : primaryInd === "bollinger_pct_b" || primaryInd === "bollinger_lower" || primaryInd === "bollinger_upper"
+        ? (ko ? "볼린저 밴드" : "Bollinger Bands")
+        : primaryInd === "macd_hist"
+          ? (ko ? "MACD 모멘텀" : "MACD Trend")
+          : primaryInd === "donchian_high" || primaryInd === "donchian_low"
+            ? (ko ? "터틀 돌파" : "Turtle Breakout")
+            : primaryInd === "drawdown_pct"
+              ? (ko ? "눌림목 매수" : "Buy the Dip")
+              : primaryInd === "disparity_pct"
+                ? (ko ? "이격도 반등" : "Disparity Reversion")
+                : horizon >= (right ? 10 : 6)
+                  ? (ko ? "입문용 · 천천히" : "Beginner · Slow")
+                  : horizon <= (right ? 3 : 1)
+                    ? (ko ? "적극 추세형" : "Fast trend")
+                    : (ko ? "균형형" : "Balanced");
   return {
     supported: true, symbol: symbol.data, tag, buy, size, sell, fraction: target ?? undefined,
-    windows: { left: rule.left_node_id, right: rule.right_node_id ?? undefined, indicators },
+    windows: left ? { left: rule.left_node_id, right: rule.right_node_id ?? undefined, indicators }
+      : right ? { left: rule.right_node_id!, indicators } : undefined,
     orderKind: kind.data,
     aiEnabled: Boolean(ai),
     aiModel: ai ? aiModel : undefined,

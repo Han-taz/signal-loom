@@ -95,6 +95,56 @@ export const SymbolSearchResponseSchema = z.object({
 });
 export type SymbolSearchResponse = z.infer<typeof SymbolSearchResponseSchema>;
 
+export const GuruProfileSchema = z.object({
+  id: z.string(),
+  name_ko: z.string(),
+  name_en: z.string(),
+  fund_ko: z.string(),
+  fund_en: z.string(),
+  style_ko: z.string(),
+  style_en: z.string(),
+  cik: z.string(),
+});
+export type GuruProfile = z.infer<typeof GuruProfileSchema>;
+export const GuruProfileListSchema = z.array(GuruProfileSchema);
+
+export const GuruActionSchema = z.enum(["NEW", "ADD", "TRIM", "EXIT", "HOLD"]);
+export type GuruAction = z.infer<typeof GuruActionSchema>;
+
+export const GuruHoldingChangeSchema = z.object({
+  symbol: SymbolSchema.nullable().default(null),
+  cusip: z.string(),
+  issuer_name: z.string(),
+  name_ko: z.string(),
+  shares: z.number().int(),
+  prev_shares: z.number().int(),
+  share_delta: z.number().int(),
+  change_pct: DecimalStringSchema.nullable().default(null),
+  value_usd: DecimalStringSchema,
+  weight_pct: DecimalStringSchema,
+  action: GuruActionSchema,
+  option_type: z.enum(["", "PUT", "CALL"]).default(""),
+});
+export type GuruHoldingChange = z.infer<typeof GuruHoldingChangeSchema>;
+
+export const GuruPortfolioSnapshotSchema = z.object({
+  guru: GuruProfileSchema,
+  source: z.enum(["sec_edgar_live", "curated_snapshot"]),
+  report_date: z.string(),
+  prev_report_date: z.string().nullable().default(null),
+  filing_date: z.string(),
+  filing_url: z.string(),
+  total_value_usd: DecimalStringSchema,
+  holdings_count: z.number().int().nonnegative(),
+  new_count: z.number().int().nonnegative(),
+  add_count: z.number().int().nonnegative(),
+  trim_count: z.number().int().nonnegative(),
+  exit_count: z.number().int().nonnegative(),
+  holdings: z.array(GuruHoldingChangeSchema),
+  fetched_at_utc: z.string(),
+});
+export type GuruPortfolioSnapshot = z.infer<typeof GuruPortfolioSnapshotSchema>;
+
 export const OHLCVBarSchema = z.object({
   symbol: SymbolSchema,
   timestamp_utc: z.string(),

@@ -1,5 +1,13 @@
-"""Market symbol catalog and natural-language search helpers."""
+"""Market symbol catalog, natural-language search, and SEC 13F guru tracking."""
 
+from app.market.gurus import (
+    GURU_PROFILES,
+    GuruHoldingChange,
+    GuruPortfolioSnapshot,
+    GuruProfile,
+    GuruTracker,
+    SecEdgarGuruTracker,
+)
 from app.market.symbols import (
     SYMBOL_CATALOG,
     SymbolSearchItem,
@@ -12,7 +20,13 @@ from app.market.symbols import (
 )
 
 __all__ = [
+    "GURU_PROFILES",
     "SYMBOL_CATALOG",
+    "GuruHoldingChange",
+    "GuruPortfolioSnapshot",
+    "GuruProfile",
+    "GuruTracker",
+    "SecEdgarGuruTracker",
     "SymbolSearchItem",
     "SymbolSearchResponse",
     "extract_chosung",

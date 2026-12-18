@@ -739,3 +739,111 @@ async def test_openai_compatible_llm_client_discovers_chat_models_and_falls_back
             assert await cold_client.list_models() == ["solar-pro4"]
         finally:
             await cold_client.close()
+
+
+def test_extended_pure_decimal_quant_indicators_and_zero_lookahead() -> None:
+    from app.workflow.nodes import (
+        compute_atr_pct_series,
+        compute_bollinger_series,
+        compute_disparity_pct_series,
+        compute_donchian_high_series,
+        compute_donchian_low_series,
+        compute_drawdown_pct_series,
+        compute_macd_hist_series,
+    )
+
+    # Bollinger Bands: exact Decimal mean/std and %B < 0 on sharp drop
+    closes = [Decimal(x) for x in ["100", "100", "100", "100", "80"]]
+    upper, lower, pct_b = compute_bollinger_series(closes, period=5)
+    assert len(upper) == 1
+    assert upper[0] > Decimal("100")
+    assert lower[0] < Decimal("96")
+    assert pct_b[0] < Decimal("0.20")
+
+    # Donchian High excludes current bar so breakout bar can exceed prior N-bar high
+    highs = [Decimal(x) for x in ["100", "102", "105", "103", "110"]]
+    lows = [Decimal(x) for x in ["95", "98", "99", "97", "101"]]
+    dc_high = compute_donchian_high_series(highs, period=4)
+    dc_low = compute_donchian_low_series(lows, period=4)
+    assert dc_high == [Decimal("105.00000000")]
+    assert dc_low == [Decimal("95.00000000")]
+    assert highs[-1] > dc_high[-1]
+
+    # Drawdown from rolling peak (-10% dip from 100 to 90)
+    dd = compute_drawdown_pct_series(
+        [Decimal("95"), Decimal("100"), Decimal("98"), Decimal("90")],
+        [Decimal("96"), Decimal("100"), Decimal("99"), Decimal("92")],
+        period=4,
+    )
+    assert dd == [Decimal("-0.10000000")]
+
+    # Disparity %: close=90 vs SMA(4)=100 -> -10%
+    disp = compute_disparity_pct_series(
+        [Decimal("110"), Decimal("100"), Decimal("100"), Decimal("90")],
+        period=4,
+    )
+    assert disp == [Decimal("-0.10000000")]
+
+    # MACD histogram turns positive on sustained uptrend
+    uptrend = [Decimal(100 + i * 2) for i in range(40)]
+    macd_hist = compute_macd_hist_series(uptrend, fast_period=12)
+    assert len(macd_hist) > 0
+    assert all(isinstance(v, Decimal) for v in macd_hist)
+
+    # ATR % returns positive Decimal fraction
+    atr_pct = compute_atr_pct_series(highs, lows, [Decimal(x) for x in ["98", "100", "104", "100", "108"]], period=3)
+    assert len(atr_pct) == 2
+    assert all(v > Decimal("0") for v in atr_pct)
+
+
+@pytest.mark.asyncio
+async def test_turtle_donchian_breakout_and_bollinger_dag_execution() -> None:
+    sym = Symbol(exchange=Exchange.NASDAQ, ticker="NVDA")
+    ts = datetime(2026, 12, 18, 15, 0, tzinfo=UTC)
+    bars = _make_bars(sym, ["100", "101", "102", "101", "100", "115"], ts)
+    market = HistoricalMarketDataProvider({sym: bars})
+    portfolio = _StaticPortfolio(_sample_snapshot(usd_cash=Decimal("10000")))
+
+    turtle_graph = WorkflowGraph(
+        id="wf-turtle-test",
+        name="Turtle Breakout Test",
+        nodes=(
+            WorkflowNodeSpec(id="data", type="ohlcv_data", config={"symbol": {"exchange": "NASDAQ", "ticker": "NVDA"}, "lookback": 10}),
+            WorkflowNodeSpec(id="dc_high", type="indicator", config={"source_node_id": "data", "indicator": "donchian_high", "period": 4}),
+            WorkflowNodeSpec(
+                id="signal",
+                type="condition_filter",
+                config={
+                    "left_node_id": "data",
+                    "left_field": "latest_close",
+                    "operator": "gt",
+                    "right_node_id": "dc_high",
+                    "right_field": "value",
+                    "emit_direction": "bullish",
+                    "else_direction": "bearish",
+                },
+            ),
+            WorkflowNodeSpec(id="sizer", type="position_sizer", config={"signal_node_id": "signal", "sizing_mode": "fixed_qty", "fixed_quantity": "3"}),
+            WorkflowNodeSpec(id="intent", type="order_intent", config={"source_node_id": "sizer", "order_kind": "limit"}),
+        ),
+        edges=(
+            WorkflowEdgeSpec(id="e1", source="data", target="dc_high"),
+            WorkflowEdgeSpec(id="e2", source="data", target="signal"),
+            WorkflowEdgeSpec(id="e3", source="dc_high", target="signal"),
+            WorkflowEdgeSpec(id="e4", source="signal", target="sizer"),
+            WorkflowEdgeSpec(id="e5", source="sizer", target="intent"),
+        ),
+    )
+
+    runner = WorkflowRunner()
+    res = await runner.run(
+        turtle_graph,
+        run_id="turtle-1",
+        mode=TradingMode.BACKTEST,
+        as_of_utc=bars[-1].timestamp_utc,
+        market=market,
+        portfolio=portfolio,
+    )
+    assert len(res.intents) == 1
+    assert res.intents[0].symbol == sym
+    assert res.intents[0].quantity == Decimal("3")

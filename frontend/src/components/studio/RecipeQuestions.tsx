@@ -16,7 +16,13 @@ import { useI18n } from "@/design-system/i18n";
 import type { SignalLoomApiClient } from "@/lib/api";
 import { compactDecimal, formatMoney, parseScaled, percent, productMoney } from "@/lib/format";
 import { STOCKS, type PlainRules } from "@/lib/plain-strategy";
-import { currentPace, PACES } from "@/lib/recipes";
+import {
+  currentPace,
+  detectTechnique,
+  PACES,
+  STRATEGY_TECHNIQUES,
+  type StrategyTechniqueKey,
+} from "@/lib/recipes";
 import type { Currency } from "@/lib/schemas";
 import {
   ExecutionPolicySchema,
@@ -33,6 +39,7 @@ interface QuestionsProps {
   selectedStockLabel?: string | null;
   onStock: (ticker: string) => void;
   onSymbol?: (item: SymbolSearchItem) => void;
+  onTechnique?: (technique: StrategyTechniqueKey) => void;
   onPace: (key: string) => void;
   onAllocation: (fraction: string) => void;
   onPolicy: (policy: ExecutionPolicy) => void;
@@ -51,6 +58,7 @@ export function RecipeQuestions({
   selectedStockLabel = null,
   onStock,
   onSymbol,
+  onTechnique,
   onPace,
   onAllocation,
   onPolicy,
@@ -59,6 +67,8 @@ export function RecipeQuestions({
   const { locale, messages: { autopilot } } = useI18n();
   const ko = locale === "ko";
   const pace = currentPace(rules);
+  const technique = detectTechnique(rules);
+  const techniqueMeta = STRATEGY_TECHNIQUES.find((item) => item.key === technique) ?? null;
   const isPresetStock = Boolean(
     rules.symbol &&
       STOCKS.some(
@@ -97,13 +107,39 @@ export function RecipeQuestions({
           {!rules.windows && <Text color="secondary">{ko ? "종목을 고르면 지금 규칙이 새 기본 규칙으로 바뀌어요." : "Choosing a stock replaces the current rules with a new recipe."}</Text>}
         </VStack>
         {rules.windows && <VStack gap={3}>
-          <Question number="02" label={ko ? "어떤 속도로 따라갈까요?" : "How quickly should it react?"} />
-          <SelectableCardGroup value={pace} label={ko ? "반응 속도" : "Pace"} isLabelHidden onChange={onPace}>
-            {PACES.map(({ key }) => <SelectableCard key={key} value={key} label={speeds[key].join(" · ")} padding={3} className="flex-1 basis-32">
-              <VStack gap={1}><Text weight="semibold">{speeds[key][0]}</Text><Text size="sm" color="secondary">{speeds[key][1]}</Text></VStack>
-            </SelectableCard>)}
-          </SelectableCardGroup>
-          {!pace && <Text color="secondary">{ko ? "직접 설정한 기간을 사용해요." : "Using custom periods."}</Text>}
+          <Question number="02" label={ko ? "어떤 투자 기법과 속도를 쓸까요?" : "Which strategy & pace should it use?"} />
+          {onTechnique && (
+            <label className="grid min-w-0 gap-1.5 text-sm">
+              <span>{ko ? "투자 기법" : "Investment technique"}</span>
+              <Select
+                data-testid="easy-technique-select"
+                value={technique ?? ""}
+                onChange={({ target }) => {
+                  if (target.value) onTechnique(target.value as StrategyTechniqueKey);
+                }}
+              >
+                {!technique && <option value="">{ko ? "직접 설정한 규칙" : "Custom rule"}</option>}
+                {STRATEGY_TECHNIQUES.map((item) => (
+                  <option key={item.key} value={item.key}>
+                    {ko ? item.labelKo : item.labelEn}
+                  </option>
+                ))}
+              </Select>
+              {techniqueMeta && (
+                <Text size="sm" color="secondary">
+                  {ko ? techniqueMeta.hintKo : techniqueMeta.hintEn}
+                </Text>
+              )}
+            </label>
+          )}
+          {(!techniqueMeta || techniqueMeta.supportsPace) && <>
+            <SelectableCardGroup value={pace} label={ko ? "반응 속도" : "Pace"} isLabelHidden onChange={onPace}>
+              {PACES.map(({ key }) => <SelectableCard key={key} value={key} label={speeds[key].join(" · ")} padding={3} className="flex-1 basis-32">
+                <VStack gap={1}><Text weight="semibold">{speeds[key][0]}</Text><Text size="sm" color="secondary">{speeds[key][1]}</Text></VStack>
+              </SelectableCard>)}
+            </SelectableCardGroup>
+            {!pace && <Text color="secondary">{ko ? "직접 설정한 기간을 사용해요." : "Using custom periods."}</Text>}
+          </>}
         </VStack>}
         <VStack gap={3}>
           <Question number="03" label={ko ? "얼마를, 어떻게 맡길까요?" : "How much, and who places orders?"} />

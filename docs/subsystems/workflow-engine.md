@@ -29,9 +29,9 @@ The Studio's [sample resolver](../../frontend/src/lib/workflow-graph.ts) matches
 
 ## Supported strategy families
 
-- **Quantitative / Indicator:** `ohlcv_data` -> `indicator` -> `condition_filter` -> `position_sizer` -> `order_intent`.
+- **Quantitative / Indicator:** `ohlcv_data` -> `indicator` (pure-`Decimal` SMA, EMA, RSI, momentum, Bollinger upper/lower/%B, MACD histogram, prior-bar Donchian high/low, rolling drawdown %, SMA disparity %, and ATR %) -> `condition_filter` -> `position_sizer` -> `order_intent`.
 - **AI Research & Hybrid:** `ohlcv_data` -> (`indicator` -> `condition_filter` ->) `ai_signal` (OpenAI/LiteLLM-compatible `LLMClient`, deterministic in `BACKTEST`, fail-closed `neutral` on errors/low confidence, emits `NodeSignal` only per [B.1](../core-guidelines/backend.md#b1)) -> deterministic `position_sizer` -> `order_intent`. Selectable proxy models are discovered dynamically via `GET /api/v1/llm/models` (60s TTL cache, non-chat models filtered, fail-soft fallback) and exposed in both Easy Mode and the Expert `NodeInspector`. Natural-language stock/ETF discovery (`GET /api/v1/market/symbols/search`) combines a curated KR/US catalog with Korean chosung/theme matching and an optional fail-soft AI resolver strictly validated against `Symbol` schemas.
-- **DCA / Portfolio Rebalancing:** `ohlcv_data` (multi-symbol) -> `rebalance_allocator` (sell-before-buy target-weight drift rebalancing).
+- **DCA / Portfolio Rebalancing:** `ohlcv_data` (multi-symbol) -> `rebalance_allocator` (sell-before-buy target-weight drift rebalancing). Institutional SEC 13F-HR holdings tracking (`GET /api/v1/gurus`, `GET /api/v1/gurus/{guru_id}/holdings`) feeds `/gurus` copy-buys through standard `OrderIntent` submission and Top-5 portfolio copies through `rebalance_allocator` workflows ([13F Guru Tracker Agent Note](../../.agents/notes/implemented/feature/2026-12-18-sec-13f-guru-tracker.md)).
 - **Hybrid & Custom:** Any combination above, optionally extended via future sandboxed `python_code` (`CodeNode`).
 
 ## Backtest replay parity (`backend/app/backtest/`)

@@ -102,6 +102,129 @@ def compute_momentum_series(closes: list[Decimal], period: int) -> list[Decimal]
     return out
 
 
+def compute_bollinger_series(
+    closes: list[Decimal],
+    period: int,
+    num_std: Decimal = DECIMAL_TWO,
+) -> tuple[list[Decimal], list[Decimal], list[Decimal]]:
+    """Compute exact Decimal Bollinger upper, lower, and %B series using Decimal.sqrt()."""
+    if period < 2 or len(closes) < period:
+        return ([], [], [])
+    period_dec = Decimal(period)
+    uppers: list[Decimal] = []
+    lowers: list[Decimal] = []
+    pct_bs: list[Decimal] = []
+    half = Decimal("0.5")
+    for idx in range(period - 1, len(closes)):
+        window = closes[idx - period + 1 : idx + 1]
+        mean = sum(window, DECIMAL_ZERO) / period_dec
+        variance = sum(((p - mean) * (p - mean) for p in window), DECIMAL_ZERO) / period_dec
+        std = variance.sqrt() if variance > DECIMAL_ZERO else DECIMAL_ZERO
+        upper = _q(mean + num_std * std)
+        lower = _q(mean - num_std * std)
+        width = upper - lower
+        pct_b = _q((closes[idx] - lower) / width) if width > DECIMAL_ZERO else half
+        uppers.append(upper)
+        lowers.append(lower)
+        pct_bs.append(pct_b)
+    return (uppers, lowers, pct_bs)
+
+
+def compute_macd_hist_series(closes: list[Decimal], fast_period: int = 12) -> list[Decimal]:
+    """Compute exact Decimal MACD histogram (fast/slow/signal scaled from fast_period; 12->12/26/9)."""
+    slow_period = max(fast_period + 1, (fast_period * 26 + 6) // 12)
+    signal_period = max(2, (fast_period * 9 + 6) // 12)
+    if len(closes) < slow_period + signal_period - 1:
+        return []
+    fast_ema = compute_ema_series(closes, fast_period)
+    slow_ema = compute_ema_series(closes, slow_period)
+    offset = slow_period - fast_period
+    macd_line = [fast_ema[idx + offset] - slow_ema[idx] for idx in range(len(slow_ema))]
+    signal_line = compute_ema_series(macd_line, signal_period)
+    sig_offset = signal_period - 1
+    return [
+        _q(macd_line[idx + sig_offset] - signal_line[idx])
+        for idx in range(len(signal_line))
+    ]
+
+
+def compute_donchian_high_series(highs: list[Decimal], period: int) -> list[Decimal]:
+    """Compute prior-N-bar highest high (excludes current bar to prevent look-ahead bias)."""
+    if len(highs) <= period:
+        return []
+    return [_q(max(highs[idx - period : idx])) for idx in range(period, len(highs))]
+
+
+def compute_donchian_low_series(lows: list[Decimal], period: int) -> list[Decimal]:
+    """Compute prior-N-bar lowest low (excludes current bar to prevent look-ahead bias)."""
+    if len(lows) <= period:
+        return []
+    return [_q(min(lows[idx - period : idx])) for idx in range(period, len(lows))]
+
+
+def compute_drawdown_pct_series(
+    closes: list[Decimal],
+    highs: list[Decimal],
+    period: int,
+) -> list[Decimal]:
+    """Compute drawdown percentage from N-bar rolling peak (<= 0; e.g. -0.07 is -7% dip)."""
+    if len(closes) < period or len(highs) != len(closes):
+        return []
+    out: list[Decimal] = []
+    for idx in range(period - 1, len(closes)):
+        peak = max(highs[idx - period + 1 : idx + 1])
+        if peak <= DECIMAL_ZERO:
+            out.append(DECIMAL_ZERO)
+        else:
+            out.append(_q((closes[idx] - peak) / peak))
+    return out
+
+
+def compute_disparity_pct_series(closes: list[Decimal], period: int) -> list[Decimal]:
+    """Compute exact Decimal disparity percentage: (close - SMA(period)) / SMA(period)."""
+    sma = compute_sma_series(closes, period)
+    if not sma:
+        return []
+    out: list[Decimal] = []
+    offset = period - 1
+    for idx, avg in enumerate(sma):
+        if avg <= DECIMAL_ZERO:
+            out.append(DECIMAL_ZERO)
+        else:
+            out.append(_q((closes[idx + offset] - avg) / avg))
+    return out
+
+
+def compute_atr_pct_series(
+    highs: list[Decimal],
+    lows: list[Decimal],
+    closes: list[Decimal],
+    period: int,
+) -> list[Decimal]:
+    """Compute exact Decimal Average True Range as a fraction of current close."""
+    n = len(closes)
+    if n <= period or len(highs) != n or len(lows) != n:
+        return []
+    trs: list[Decimal] = []
+    for idx in range(1, n):
+        tr = max(
+            highs[idx] - lows[idx],
+            abs(highs[idx] - closes[idx - 1]),
+            abs(lows[idx] - closes[idx - 1]),
+        )
+        trs.append(tr)
+    period_dec = Decimal(period)
+    running = sum(trs[:period], DECIMAL_ZERO)
+    out: list[Decimal] = []
+    for idx in range(period, len(trs) + 1):
+        if idx > period:
+            running = running + trs[idx - 1] - trs[idx - 1 - period]
+        atr = running / period_dec
+        close_px = closes[idx]
+        out.append(_q(atr / close_px) if close_px > DECIMAL_ZERO else DECIMAL_ZERO)
+    return out
+
+
 # ---------------------------------------------------------------------------
 # 1. OHLCV Data Node
 # ---------------------------------------------------------------------------
@@ -134,13 +257,21 @@ class OhlcvDataNode:
             limit=self._cfg.lookback,
         )
         closes = [str(bar.close) for bar in bars]
+        highs = [str(bar.high) for bar in bars]
+        lows = [str(bar.low) for bar in bars]
+        volumes = [bar.volume for bar in bars]
         latest_close = str(bars[-1].close) if bars else None
+        previous_close = str(bars[-2].close) if len(bars) >= 2 else None
         return NodeOutput(
             data={
                 "symbol": self._cfg.symbol.canonical,
                 "bar_count": len(bars),
                 "closes": closes,
+                "highs": highs,
+                "lows": lows,
+                "volumes": volumes,
                 "latest_close": latest_close,
+                "previous_close": previous_close,
             },
             telemetry={"bars_loaded": str(len(bars))},
         )
@@ -151,22 +282,42 @@ class OhlcvDataNode:
 # ---------------------------------------------------------------------------
 
 
+IndicatorKind = Literal[
+    "sma",
+    "ema",
+    "rsi",
+    "momentum_pct",
+    "bollinger_upper",
+    "bollinger_lower",
+    "bollinger_pct_b",
+    "macd_hist",
+    "donchian_high",
+    "donchian_low",
+    "drawdown_pct",
+    "disparity_pct",
+    "atr_pct",
+]
+
+
 class IndicatorConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     source_node_id: str | None = Field(default=None, min_length=1, max_length=64)
-    indicator: Literal["sma", "ema", "rsi", "momentum_pct"]
+    indicator: IndicatorKind
     period: int = Field(ge=1, le=500)
 
 
 @register_node("indicator")
 class IndicatorNode:
-    """Computes pure-Decimal SMA, EMA, RSI, or momentum from upstream closes."""
+    """Computes pure-Decimal technical indicators (SMA, EMA, RSI, Bollinger, MACD, Donchian, etc.)."""
 
     node_type: ClassVar[str] = "indicator"
     title: ClassVar[str] = "Technical Indicator"
     category: ClassVar[NodeCategory] = "indicator"
-    description: ClassVar[str] = "Computes deterministic Decimal SMA, EMA, RSI, or momentum."
+    description: ClassVar[str] = (
+        "Computes deterministic Decimal SMA, EMA, RSI, Momentum, Bollinger Bands, "
+        "MACD, Donchian Channel, Drawdown, Disparity, or ATR%."
+    )
     config_model: ClassVar[type[BaseModel]] = IndicatorConfig
 
     def __init__(self, config: IndicatorConfig) -> None:
@@ -184,19 +335,52 @@ class IndicatorNode:
                     "value": None,
                     "previous_value": None,
                     "latest_close": upstream.data.get("latest_close"),
+                    "previous_close": upstream.data.get("previous_close"),
                 },
                 telemetry={"ready": "false"},
             )
 
         closes = [Decimal(str(v)) for v in raw_closes]
-        if self._cfg.indicator == "sma":
+        raw_highs = upstream.data.get("highs")
+        raw_lows = upstream.data.get("lows")
+        highs = (
+            [Decimal(str(v)) for v in raw_highs]
+            if isinstance(raw_highs, list) and len(raw_highs) == len(closes)
+            else closes
+        )
+        lows = (
+            [Decimal(str(v)) for v in raw_lows]
+            if isinstance(raw_lows, list) and len(raw_lows) == len(closes)
+            else closes
+        )
+
+        kind = self._cfg.indicator
+        if kind == "sma":
             series = compute_sma_series(closes, self._cfg.period)
-        elif self._cfg.indicator == "ema":
+        elif kind == "ema":
             series = compute_ema_series(closes, self._cfg.period)
-        elif self._cfg.indicator == "rsi":
+        elif kind == "rsi":
             series = compute_rsi_series(closes, self._cfg.period)
-        else:
+        elif kind == "momentum_pct":
             series = compute_momentum_series(closes, self._cfg.period)
+        elif kind == "bollinger_upper":
+            series, _, _ = compute_bollinger_series(closes, self._cfg.period)
+        elif kind == "bollinger_lower":
+            _, series, _ = compute_bollinger_series(closes, self._cfg.period)
+        elif kind == "bollinger_pct_b":
+            _, _, series = compute_bollinger_series(closes, self._cfg.period)
+        elif kind == "macd_hist":
+            series = compute_macd_hist_series(closes, self._cfg.period)
+        elif kind == "donchian_high":
+            series = compute_donchian_high_series(highs, self._cfg.period)
+        elif kind == "donchian_low":
+            series = compute_donchian_low_series(lows, self._cfg.period)
+        elif kind == "drawdown_pct":
+            series = compute_drawdown_pct_series(closes, highs, self._cfg.period)
+        elif kind == "disparity_pct":
+            series = compute_disparity_pct_series(closes, self._cfg.period)
+        else:  # atr_pct
+            series = compute_atr_pct_series(highs, lows, closes, self._cfg.period)
 
         value = str(series[-1]) if series else None
         prev_value = str(series[-2]) if len(series) >= 2 else None
@@ -208,6 +392,7 @@ class IndicatorNode:
                 "value": value,
                 "previous_value": prev_value,
                 "latest_close": upstream.data.get("latest_close"),
+                "previous_close": upstream.data.get("previous_close"),
             },
             telemetry={"ready": "true" if value is not None else "false"},
         )
@@ -265,7 +450,10 @@ class ConditionFilterNode:
             )
 
         left_val = Decimal(str(left_raw))
-        left_prev_raw = left_out.data.get("previous_value")
+        left_prev_key = (
+            "previous_close" if self._cfg.left_field == "latest_close" else "previous_value"
+        )
+        left_prev_raw = left_out.data.get(left_prev_key)
         left_prev = Decimal(str(left_prev_raw)) if left_prev_raw is not None else None
 
         if self._cfg.right_node_id is not None:
@@ -280,7 +468,10 @@ class ConditionFilterNode:
                     }
                 )
             right_val = Decimal(str(right_out.data[self._cfg.right_field]))
-            right_prev_raw = right_out.data.get("previous_value")
+            right_prev_key = (
+                "previous_close" if self._cfg.right_field == "latest_close" else "previous_value"
+            )
+            right_prev_raw = right_out.data.get(right_prev_key)
             right_prev = Decimal(str(right_prev_raw)) if right_prev_raw is not None else None
         else:
             assert self._cfg.threshold is not None
