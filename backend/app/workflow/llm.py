@@ -11,6 +11,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.domain.models import Symbol
+from app.market.symbols import SymbolSearchItem, parse_ai_symbol_candidates
 from app.workflow.models import SignalDirection
 
 
@@ -40,6 +41,18 @@ class LLMClient(Protocol):
     async def list_models(self, *, refresh: bool = False) -> list[str]: ...
 
     async def close(self) -> None: ...
+
+
+@runtime_checkable
+class SymbolNLResolver(Protocol):
+    """Optional read-only capability to map natural-language queries to stock symbols."""
+
+    async def resolve_symbols(
+        self,
+        *,
+        query: str,
+        limit: int = 5,
+    ) -> list[SymbolSearchItem]: ...
 
 
 _NON_CHAT_MODEL_MARKERS: tuple[str, ...] = (
@@ -231,3 +244,57 @@ class OpenAICompatibleLLMClient:
         if not isinstance(content, str) or not content.strip():
             raise ValueError("LLM response missing text content.")
         return parse_llm_decision(content)
+
+    async def resolve_symbols(
+        self,
+        *,
+        query: str,
+        limit: int = 5,
+    ) -> list[SymbolSearchItem]:
+        """Resolve a natural-language stock query into strictly validated SymbolSearchItems."""
+        cleaned = query.strip()
+        if not cleaned:
+            return []
+        bounded = max(1, min(limit, 8))
+        system_msg = (
+            "You are a Korean & US stock ticker lookup assistant. "
+            "Given a user query (company name, product, theme, or natural-language description), "
+            f"return up to {bounded} real publicly traded stocks or ETFs on KRX, NASDAQ, NYSE, or AMEX. "
+            "Respond ONLY with strict JSON: "
+            '{"items":[{"exchange":"KRX"|"NASDAQ"|"NYSE"|"AMEX","ticker":"005930 or AAPL",'
+            '"name_ko":"한국어 종목명","name_en":"English Name","sector_ko":"업종",'
+            '"asset_type":"stock"|"etf","reason":"짧은 매칭 이유(30자 이내)"}]}. '
+            "KRX tickers MUST be exact 6-digit codes. Never invent uncertain tickers."
+        )
+        headers: dict[str, str] = {"content-type": "application/json"}
+        if self._api_key:
+            headers["authorization"] = f"Bearer {self._api_key}"
+
+        try:
+            resp = await self._client.post(
+                f"{self._base_url}/v1/chat/completions",
+                headers=headers,
+                json={
+                    "model": self._default_model,
+                    "temperature": 0,
+                    "response_format": {"type": "json_object"},
+                    "messages": [
+                        {"role": "system", "content": system_msg},
+                        {"role": "user", "content": cleaned},
+                    ],
+                },
+                timeout=8.0,
+            )
+            resp.raise_for_status()
+            data: Any = resp.json()
+        except (httpx.HTTPError, ValueError):
+            return []
+
+        choices = data.get("choices") if isinstance(data, dict) else None
+        if not isinstance(choices, list) or not choices:
+            return []
+        message = choices[0].get("message") if isinstance(choices[0], dict) else None
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, str) or not content.strip():
+            return []
+        return parse_ai_symbol_candidates(content, limit=bounded)

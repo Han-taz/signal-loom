@@ -6,13 +6,16 @@ import { TextInput } from "@astryxdesign/core/TextInput";
 import { Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { useState } from "react";
 
+import { SymbolSearchBox } from "@/components/SymbolSearchBox";
 import { Input, Select } from "@/components/ui";
 import { useI18n } from "@/design-system/i18n";
+import type { SignalLoomApiClient } from "@/lib/api";
 import { ExchangeSchema } from "@/lib/schemas";
 import type { StrategyFlowNode } from "@/lib/workflow-graph";
 import type { LlmModelsResponse } from "@/lib/workflow-schemas";
 
 interface NodeInspectorProps {
+  client?: SignalLoomApiClient;
   node: StrategyFlowNode | null;
   inputs?: string[];
   llmModels?: LlmModelsResponse | null;
@@ -28,6 +31,7 @@ function fieldsOf(value: unknown): Record<string, unknown> {
 }
 
 export function NodeInspector({
+  client,
   node,
   inputs = [],
   llmModels = null,
@@ -97,6 +101,15 @@ export function NodeInspector({
       </div>
       <div className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
         {nodeType === "ohlcv_data" && <>
+          {client && (
+            <div className="col-span-full">
+              <SymbolSearchBox
+                compact
+                client={client}
+                onSelect={(item) => update({ symbol: item.symbol })}
+              />
+            </div>
+          )}
           <label className="grid gap-1.5">{orderForm.exchange}
             <Select value={String(symbol.exchange ?? "")} onChange={({ target }) => update({ symbol: { ...symbol, exchange: target.value } })}>
               {!symbol.exchange && <option value="">—</option>}
