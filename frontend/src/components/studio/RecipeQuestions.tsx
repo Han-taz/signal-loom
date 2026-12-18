@@ -10,7 +10,7 @@ import { BookOpen, CircleDollarSign, TrendingDown, TrendingUp } from "lucide-rea
 
 import { StockPicker } from "@/components/StockPicker";
 import { SymbolSearchBox } from "@/components/SymbolSearchBox";
-import { Alert, Select } from "@/components/ui";
+import { Alert, Input, Select } from "@/components/ui";
 import { MiniSparkline, sampleSeriesForTicker } from "@/components/ui/sparkline";
 import { useI18n } from "@/design-system/i18n";
 import type { SignalLoomApiClient } from "@/lib/api";
@@ -77,9 +77,22 @@ export function RecipeQuestions({
   );
   const speeds = ko ? { slow: ["신중하게", "큰 흐름만"], standard: ["표준", "추천"], fast: ["민감하게", "빠른 반응"] }
     : { slow: ["Slow", "Bigger moves"], standard: ["Standard", "Suggested"], fast: ["Fast", "Quicker response"] };
-  const amounts = ko ? ["소액 연습", "적당히", "추천"] : ["Practice", "Moderate", "Suggested"];
-  const weights = ["0.20", "0.40", "0.60"];
+  const amounts = ko
+    ? ["안전 추천", "소액 연습", "적당히", "집중"]
+    : ["Safe default", "Practice", "Moderate", "Focused"];
+  const weights = ["0.10", "0.20", "0.40", "0.60"];
   const weight = weights.find((choice) => rules.fraction && compactDecimal(choice) === compactDecimal(rules.fraction));
+  const currentPct = (() => {
+    if (!rules.fraction) return 10;
+    const scaled = parseScaled(rules.fraction);
+    const pct = Number((scaled.value * 100n) / 10n ** BigInt(scaled.scale));
+    return Math.max(1, Math.min(100, Number.isFinite(pct) && pct > 0 ? pct : 10));
+  })();
+  function applyPercent(rawPct: number) {
+    const clamped = Math.max(1, Math.min(100, Math.round(rawPct)));
+    const nextFraction = clamped === 100 ? "1.00" : `0.${String(clamped).padStart(2, "0")}`;
+    onAllocation(nextFraction);
+  }
   const hints = ko ? { DRY_RUN: "주문 없이 알림만", APPROVAL_REQUIRED: "승인 요청만 보내요", AUTO: "가상 자금으로 주문" }
     : { DRY_RUN: "Alerts, no orders", APPROVAL_REQUIRED: "Request only", AUTO: "Virtual funds" };
   return (
@@ -143,11 +156,77 @@ export function RecipeQuestions({
         </VStack>}
         <VStack gap={3}>
           <Question number="03" label={ko ? "얼마를, 어떻게 맡길까요?" : "How much, and who places orders?"} />
-          {rules.fraction && <SelectableCardGroup value={weight ?? null} label={ko ? "계좌에서 이 종목에 쓸 비중" : "Target share of account"} onChange={onAllocation}>
-            {weights.map((choice, index) => <SelectableCard key={choice} value={choice} label={`${amounts[index]} ${percent(choice)}`} padding={3} className="flex-1 basis-32">
-              <VStack gap={1}><Text size="lg" weight="semibold">{percent(choice)}</Text><Text size="sm" color="secondary">{amounts[index]}</Text></VStack>
-            </SelectableCard>)}
-          </SelectableCardGroup>}
+          {rules.fraction && (
+            <VStack gap={3}>
+              <SelectableCardGroup value={weight ?? null} label={ko ? "계좌에서 이 종목에 쓸 비중" : "Target share of account"} onChange={onAllocation}>
+                {weights.map((choice, index) => <SelectableCard key={choice} value={choice} label={`${amounts[index]} ${percent(choice)}`} padding={3} className="flex-1 basis-28">
+                  <VStack gap={1}><Text size="lg" weight="semibold">{percent(choice)}</Text><Text size="sm" color="secondary">{amounts[index]}</Text></VStack>
+                </SelectableCard>)}
+              </SelectableCardGroup>
+              <div className="rounded-lg border border-border bg-canvas/60 p-3">
+                <VStack gap={2}>
+                  <HStack justify="between" align="center" gap={2} wrap="wrap">
+                    <label htmlFor="allocation-slider" className="text-xs font-semibold text-foreground">
+                      {ko ? "세부 비중 직접 조절 (1% ~ 100%)" : "Fine-tune allocation (1% - 100%)"}
+                    </label>
+                    <HStack align="center" gap={1.5}>
+                      {[5, 10, 15, 25].map((presetPct) => (
+                        <button
+                          key={presetPct}
+                          type="button"
+                          onClick={() => applyPercent(presetPct)}
+                          className={`rounded-md border px-2 py-0.5 text-xs font-medium transition-colors ${
+                            currentPct === presetPct
+                              ? "border-accent bg-accent text-accent-foreground"
+                              : "border-border-strong bg-surface text-muted-foreground hover:bg-surface-elevated hover:text-foreground"
+                          }`}
+                        >
+                          {presetPct}%
+                        </button>
+                      ))}
+                      <div className="flex items-center gap-1">
+                        <Input
+                          type="number"
+                          min={1}
+                          max={100}
+                          step={1}
+                          aria-label={ko ? "세부 비중 퍼센트" : "Allocation percent"}
+                          data-testid="allocation-percent-input"
+                          className="h-8 w-16 px-2 text-right font-mono text-xs"
+                          value={String(currentPct)}
+                          onChange={({ target }) => {
+                            const n = Number.parseInt(target.value, 10);
+                            if (Number.isFinite(n)) applyPercent(n);
+                          }}
+                        />
+                        <span className="text-xs font-semibold text-muted-foreground">%</span>
+                      </div>
+                    </HStack>
+                  </HStack>
+                  <input
+                    id="allocation-slider"
+                    data-testid="allocation-slider"
+                    type="range"
+                    min={1}
+                    max={100}
+                    step={1}
+                    value={currentPct}
+                    onChange={({ target }) => applyPercent(Number(target.value))}
+                    className="w-full cursor-pointer accent-accent"
+                  />
+                  <Text size="sm" color="secondary">
+                    {currentPct <= 20
+                      ? (ko
+                          ? `현재 ${currentPct}% · 기본 종목당 한도(20%) 이내예요. (1,000만원 계좌 기준 10% 이하면 1회 100만원 한도도 바로 통과)`
+                          : `Currently ${currentPct}% — within the default 20% per-symbol risk limit.`)
+                      : (ko
+                          ? `현재 ${currentPct}% · 기본 안전 한도(종목 최대 20%)보다 높아 자동 주문 시 차단될 수 있어요.`
+                          : `Currently ${currentPct}% — exceeds the default 20% single-symbol risk cap.`)}
+                  </Text>
+                </VStack>
+              </div>
+            </VStack>
+          )}
           <SelectableCardGroup value={policy} label={ko ? "주문 방식" : "Order permissions"} onChange={(value) => onPolicy(ExecutionPolicySchema.parse(value))}>
             {(["DRY_RUN", "APPROVAL_REQUIRED", "AUTO"] as const).map((key) => (
               <SelectableCard key={key} value={key} label={autopilot.policies[key]} padding={3} className="flex-1 basis-32">

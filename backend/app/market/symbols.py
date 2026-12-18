@@ -57,12 +57,15 @@ class SymbolSearchItem(BaseModel):
 
 
 class SymbolSearchResponse(BaseModel):
-    """Response payload for natural-language symbol search."""
+    """Response payload for natural-language symbol search with pagination metadata."""
 
     model_config = ConfigDict(extra="forbid")
 
     query: str
     items: list[SymbolSearchItem]
+    total: int = 0
+    offset: int = 0
+    has_more: bool = False
     ai_used: bool = False
 
 
@@ -414,25 +417,73 @@ def _score_entry(entry: _CatalogEntry, raw_query: str) -> int:
     return score
 
 
-def search_symbol_catalog(query: str, *, limit: int = 10) -> list[SymbolSearchItem]:
-    """Deterministically search curated KR/US symbols by name, ticker, chosung, or theme."""
-    bounded = max(1, min(limit, 25))
+def matches_symbol_filters(
+    *,
+    exchange: Exchange,
+    asset_type: Literal["stock", "etf"],
+    market_filter: Literal["all", "kr", "us"] = "all",
+    asset_filter: Literal["all", "stock", "etf"] = "all",
+) -> bool:
+    """Return True if an item satisfies the requested market (KR/US) and asset type filters."""
+    if market_filter == "kr" and exchange not in (Exchange.KRX, Exchange.NXT):
+        return False
+    if market_filter == "us" and exchange not in (Exchange.NASDAQ, Exchange.NYSE, Exchange.AMEX):
+        return False
+    return not (asset_filter != "all" and asset_type != asset_filter)
+
+
+def search_symbol_catalog_page(
+    query: str,
+    *,
+    limit: int = 20,
+    offset: int = 0,
+    market: Literal["all", "kr", "us"] = "all",
+    asset_type: Literal["all", "stock", "etf"] = "all",
+) -> tuple[list[SymbolSearchItem], int, bool]:
+    """Deterministically search and paginate curated KR/US symbols with market/asset filters."""
+    bounded_limit = max(1, min(limit, 50))
+    bounded_offset = max(0, offset)
     cleaned = query.strip()
-    if not cleaned:
-        popular = sorted(
-            (e for e in SYMBOL_CATALOG if e.popular_rank < 999),
-            key=lambda item: item.popular_rank,
+
+    filtered = [
+        entry
+        for entry in SYMBOL_CATALOG
+        if matches_symbol_filters(
+            exchange=entry.exchange,
+            asset_type=entry.asset_type,
+            market_filter=market,
+            asset_filter=asset_type,
         )
-        return [e.to_item() for e in popular[:bounded]]
+    ]
+
+    if not cleaned:
+        ordered = sorted(
+            filtered,
+            key=lambda item: (item.popular_rank, 0 if item.exchange == Exchange.KRX else 1, item.ticker),
+        )
+        total = len(ordered)
+        page = [e.to_item() for e in ordered[bounded_offset : bounded_offset + bounded_limit]]
+        return (page, total, bounded_offset + len(page) < total)
 
     scored: list[tuple[int, int, _CatalogEntry]] = []
-    for entry in SYMBOL_CATALOG:
+    for entry in filtered:
         s = _score_entry(entry, cleaned)
         if s > 0:
             scored.append((s, -entry.popular_rank, entry))
 
     scored.sort(key=lambda row: (row[0], row[1], row[2].ticker), reverse=True)
-    return [entry.to_item() for _, _, entry in scored[:bounded]]
+    total = len(scored)
+    page = [
+        entry.to_item()
+        for _, _, entry in scored[bounded_offset : bounded_offset + bounded_limit]
+    ]
+    return (page, total, bounded_offset + len(page) < total)
+
+
+def search_symbol_catalog(query: str, *, limit: int = 10) -> list[SymbolSearchItem]:
+    """Deterministically search curated KR/US symbols by name, ticker, chosung, or theme."""
+    items, _, _ = search_symbol_catalog_page(query, limit=limit, offset=0)
+    return items
 
 
 def parse_ai_symbol_candidates(raw_content: str, *, limit: int = 5) -> list[SymbolSearchItem]:

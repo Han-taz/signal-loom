@@ -316,7 +316,7 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
     const basePreset = recipeFor(ticker, executionPolicy, rules.fraction, activeAiModel);
     const baseSym = translateStrategy(basePreset, locale).symbol;
     const preset = keepNonDefaultTech && baseSym
-      ? buildTechniqueGraph(currentTech, baseSym, executionPolicy, rules.fraction ?? "0.60", activeAiModel)
+      ? buildTechniqueGraph(currentTech, baseSym, executionPolicy, rules.fraction ?? "0.10", activeAiModel)
       : basePreset;
     setSelectedStockLabel(null);
     applySavedWorkflow(preset);
@@ -330,8 +330,8 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
     const displayName = ko ? item.name_ko : item.name_en;
     const currentTech = detectTechnique(rules);
     const preset = currentTech
-      ? buildTechniqueGraph(currentTech, item.symbol, executionPolicy, rules.fraction ?? "0.60", activeAiModel, displayName)
-      : recipeForSymbol(item.symbol, executionPolicy, rules.fraction ?? "0.60", activeAiModel, displayName);
+      ? buildTechniqueGraph(currentTech, item.symbol, executionPolicy, rules.fraction ?? "0.10", activeAiModel, displayName)
+      : recipeForSymbol(item.symbol, executionPolicy, rules.fraction ?? "0.10", activeAiModel, displayName);
     setSelectedStockLabel(displayName);
     applySavedWorkflow(preset);
     if (!currentTech || currentTech === "sma_cross" || currentTech === "momentum") {
@@ -349,7 +349,7 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
       technique,
       rules.symbol,
       executionPolicy,
-      rules.fraction ?? "0.60",
+      rules.fraction ?? "0.10",
       activeAiModel,
       selectedStockLabel ?? undefined,
     );

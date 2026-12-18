@@ -36,7 +36,8 @@ from app.market.gurus import (
 from app.market.symbols import (
     SymbolSearchItem,
     SymbolSearchResponse,
-    search_symbol_catalog,
+    matches_symbol_filters,
+    search_symbol_catalog_page,
 )
 from app.notifications.base import AlertEvent, AlertSeverity, Notifier
 from app.scheduler import (
@@ -217,27 +218,55 @@ async def get_market_bars(
 @router.get("/market/symbols/search", response_model=SymbolSearchResponse)
 async def search_market_symbols(
     q: str = "",
-    limit: int = 10,
+    limit: int = 20,
+    offset: int = 0,
+    market: Literal["all", "kr", "us"] = "all",
+    asset_type: Literal["all", "stock", "etf"] = "all",
     use_ai: bool = False,
     container: AppContainer = Depends(get_container),  # noqa: B008
 ) -> SymbolSearchResponse:
     cleaned = q.strip()[:120]
-    bounded = max(1, min(limit, 25))
-    catalog_hits = search_symbol_catalog(cleaned, limit=bounded)
+    bounded_limit = max(1, min(limit, 50))
+    bounded_offset = max(0, offset)
+    catalog_hits, total, has_more = search_symbol_catalog_page(
+        cleaned,
+        limit=bounded_limit,
+        offset=bounded_offset,
+        market=market,
+        asset_type=asset_type,
+    )
     items: list[SymbolSearchItem] = list(catalog_hits)
     ai_used = False
 
-    if use_ai and cleaned and isinstance(container.llm, SymbolNLResolver):
-        ai_hits = await container.llm.resolve_symbols(query=cleaned, limit=min(5, bounded))
-        if ai_hits:
+    if use_ai and bounded_offset == 0 and cleaned and isinstance(container.llm, SymbolNLResolver):
+        ai_hits = await container.llm.resolve_symbols(query=cleaned, limit=min(5, bounded_limit))
+        filtered_ai = [
+            candidate
+            for candidate in ai_hits
+            if matches_symbol_filters(
+                exchange=candidate.symbol.exchange,
+                asset_type=candidate.asset_type,
+                market_filter=market,
+                asset_filter=asset_type,
+            )
+        ]
+        if filtered_ai:
             ai_used = True
             seen = {item.symbol.canonical for item in items}
-            for candidate in ai_hits:
-                if candidate.symbol.canonical not in seen and len(items) < bounded:
+            for candidate in filtered_ai:
+                if candidate.symbol.canonical not in seen and len(items) < bounded_limit:
                     seen.add(candidate.symbol.canonical)
                     items.append(candidate)
+                    total += 1
 
-    return SymbolSearchResponse(query=cleaned, items=items, ai_used=ai_used)
+    return SymbolSearchResponse(
+        query=cleaned,
+        items=items,
+        total=total,
+        offset=bounded_offset,
+        has_more=has_more,
+        ai_used=ai_used,
+    )
 
 
 @router.get("/gurus", response_model=list[GuruProfile])

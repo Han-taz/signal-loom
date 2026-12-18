@@ -775,4 +775,28 @@ describe("StudioClient visual workflow editor & backtest runner", () => {
       ),
     ).toBe(true);
   });
+
+  it("defaults Easy Mode allocation to risk-safe 10% and lets users dial exact fine-grained percentages", async () => {
+    const user = userEvent.setup();
+    renderStudio(
+      new SignalLoomApiClient("http://test", async (input) => {
+        if (String(input).endsWith("/system/status")) {
+          return jsonResponse({
+            trading_mode: "paper",
+            broker: "kis",
+            kill_switch: { active: false, reason: "", updated_at_utc: "2026-12-18T01:00:00Z" },
+          });
+        }
+        return jsonResponse([]);
+      }),
+    );
+
+    const pctInput = screen.getByTestId("allocation-percent-input");
+    expect(pctInput).toHaveValue(10);
+    expect(screen.getByTestId("plain-rules")).toHaveTextContent(/10%/);
+
+    await user.click(screen.getByRole("button", { name: "15%" }));
+    expect(pctInput).toHaveValue(15);
+    expect(screen.getByTestId("plain-rules")).toHaveTextContent(/15%/);
+  });
 });
