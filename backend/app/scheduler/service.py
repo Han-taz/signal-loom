@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -55,6 +56,7 @@ class StrategyScheduler:
         runner: WorkflowRunner | None = None,
         market_data: LiveBrokerMarketDataProvider | None = None,
         tick_seconds: float = 5.0,
+        reconcile_interval_seconds: float = 30.0,
     ) -> None:
         self._store = store
         self._broker = broker
@@ -63,6 +65,8 @@ class StrategyScheduler:
         self._runner = runner or WorkflowRunner(node_timeout_seconds=Decimal("20"))
         self._market_data = market_data or LiveBrokerMarketDataProvider(broker, store)
         self._tick_seconds = max(0.05, tick_seconds)
+        self._reconcile_interval = max(1.0, reconcile_interval_seconds)
+        self._last_reconcile_mono = 0.0
         self._stop_event: asyncio.Event | None = None
         self._task: asyncio.Task[None] | None = None
         self._locks: dict[str, asyncio.Lock] = {}
@@ -97,6 +101,15 @@ class StrategyScheduler:
                 raise
             except Exception:
                 logger.exception("Unhandled error in StrategyScheduler tick loop")
+            now_mono = time.monotonic()
+            if now_mono - self._last_reconcile_mono >= self._reconcile_interval:
+                self._last_reconcile_mono = now_mono
+                try:
+                    await self._execution.reconcile_open_orders()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception("Unhandled error during background fill reconciliation")
             try:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=self._tick_seconds)
             except TimeoutError:

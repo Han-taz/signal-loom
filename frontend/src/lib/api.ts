@@ -8,6 +8,7 @@ import {
   OrderListSchema,
   OrderRecordSchema,
   QuoteSchema,
+  ReconciliationSummarySchema,
   SystemStatusSchema,
   type AccountSnapshot,
   type Exchange,
@@ -15,6 +16,7 @@ import {
   type OrderIntentRequest,
   type OrderRecord,
   type Quote,
+  type ReconciliationSummary,
   type SystemStatus,
 } from "@/lib/schemas";
 import {
@@ -207,6 +209,14 @@ export class SignalLoomApiClient {
     return this.request(
       `/api/v1/orders/${encodeURIComponent(idempotencyKey)}/cancel`,
       OrderRecordSchema,
+      { method: "POST", signal },
+    );
+  }
+
+  reconcileOrders(signal?: AbortSignal): Promise<ReconciliationSummary> {
+    return this.request(
+      "/api/v1/orders/reconcile",
+      ReconciliationSummarySchema,
       { method: "POST", signal },
     );
   }

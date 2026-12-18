@@ -95,6 +95,8 @@ export const OrderRecordSchema = z.object({
   limit_price: DecimalStringSchema.nullable(),
   status: OrderStatusSchema,
   broker_order_id: z.string().nullable(),
+  filled_qty: DecimalStringSchema.default("0"),
+  avg_fill_price: DecimalStringSchema.nullable().default(null),
   rejection_reason: z.string().nullable(),
   rationale: z.string(),
   created_at_utc: z.string().datetime({ offset: true }),
@@ -103,6 +105,18 @@ export const OrderRecordSchema = z.object({
 export type OrderRecord = z.infer<typeof OrderRecordSchema>;
 
 export const OrderListSchema = z.array(OrderRecordSchema);
+
+export const ReconciliationSummarySchema = z.object({
+  checked: z.number().int().nonnegative(),
+  updated: z.number().int().nonnegative(),
+  filled: z.number().int().nonnegative(),
+  partially_filled: z.number().int().nonnegative(),
+  cancelled: z.number().int().nonnegative(),
+  rejected: z.number().int().nonnegative(),
+  unchanged: z.number().int().nonnegative(),
+  as_of_utc: z.string().datetime({ offset: true }),
+});
+export type ReconciliationSummary = z.infer<typeof ReconciliationSummarySchema>;
 
 export const OrderSpecSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("market") }),

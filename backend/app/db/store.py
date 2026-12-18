@@ -37,6 +37,8 @@ CREATE TABLE IF NOT EXISTS orders (
     limit_price TEXT,
     status TEXT NOT NULL,
     broker_order_id TEXT,
+    filled_qty TEXT NOT NULL DEFAULT '0',
+    avg_fill_price TEXT,
     rejection_reason TEXT,
     rationale TEXT NOT NULL,
     created_at_utc TEXT NOT NULL,
@@ -140,6 +142,13 @@ class StateStore:
         await conn.execute("PRAGMA journal_mode=WAL;")
         await conn.execute("PRAGMA synchronous=FULL;")
         await conn.executescript(SCHEMA_SQL)
+        # Idempotent additive schema migrations for pre-existing SQLite databases
+        async with conn.execute("PRAGMA table_info(orders)") as cur:
+            order_cols = {str(r["name"]) for r in await cur.fetchall()}
+        if "filled_qty" not in order_cols:
+            await conn.execute("ALTER TABLE orders ADD COLUMN filled_qty TEXT NOT NULL DEFAULT '0'")
+        if "avg_fill_price" not in order_cols:
+            await conn.execute("ALTER TABLE orders ADD COLUMN avg_fill_price TEXT")
         now_iso = datetime.now(UTC).isoformat()
         await conn.execute(
             """
@@ -209,6 +218,26 @@ class StateStore:
             rows = await cur.fetchall()
         return [_row_to_order(r) for r in rows]
 
+    async def list_reconcilable_orders(self, limit: int = 100) -> list[OrderRecord]:
+        """Return orders in non-terminal statuses eligible for broker fill reconciliation."""
+        conn = self._require_conn()
+        async with conn.execute(
+            """
+            SELECT * FROM orders
+            WHERE status IN (?, ?, ?)
+            ORDER BY created_at_utc DESC
+            LIMIT ?
+            """,
+            (
+                OrderStatus.SUBMITTED.value,
+                OrderStatus.PARTIALLY_FILLED.value,
+                OrderStatus.UNKNOWN_SUBMIT.value,
+                limit,
+            ),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [_row_to_order(r) for r in rows]
+
     async def insert_order(self, record: OrderRecord) -> bool:
         """Insert a new OrderRecord. Returns False if idempotency_key already exists."""
         conn = self._require_conn()
@@ -216,9 +245,9 @@ class StateStore:
             """
             INSERT OR IGNORE INTO orders (
                 idempotency_key, strategy_id, run_id, symbol, side, quantity,
-                order_kind, limit_price, status, broker_order_id, rejection_reason,
-                rationale, created_at_utc, updated_at_utc
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                order_kind, limit_price, status, broker_order_id, filled_qty,
+                avg_fill_price, rejection_reason, rationale, created_at_utc, updated_at_utc
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 record.idempotency_key,
@@ -231,6 +260,8 @@ class StateStore:
                 str(record.limit_price) if record.limit_price is not None else None,
                 record.status.value,
                 record.broker_order_id,
+                str(record.filled_qty),
+                str(record.avg_fill_price) if record.avg_fill_price is not None else None,
                 record.rejection_reason,
                 record.rationale,
                 record.created_at_utc.isoformat(),
@@ -246,6 +277,8 @@ class StateStore:
         *,
         status: OrderStatus,
         broker_order_id: str | None = None,
+        filled_qty: Decimal | None = None,
+        avg_fill_price: Decimal | None = None,
         rejection_reason: str | None = None,
     ) -> OrderRecord:
         conn = self._require_conn()
@@ -255,6 +288,8 @@ class StateStore:
             UPDATE orders
             SET status = ?,
                 broker_order_id = COALESCE(?, broker_order_id),
+                filled_qty = COALESCE(?, filled_qty),
+                avg_fill_price = COALESCE(?, avg_fill_price),
                 rejection_reason = COALESCE(?, rejection_reason),
                 updated_at_utc = ?
             WHERE idempotency_key = ?
@@ -262,6 +297,8 @@ class StateStore:
             (
                 status.value,
                 broker_order_id,
+                str(filled_qty) if filled_qty is not None else None,
+                str(avg_fill_price) if avg_fill_price is not None else None,
                 rejection_reason,
                 now.isoformat(),
                 idempotency_key,
@@ -745,6 +782,8 @@ def _row_to_schedule_dict(row: aiosqlite.Row) -> dict[str, object]:
 def _row_to_order(row: aiosqlite.Row) -> OrderRecord:
     order_kind = cast(Literal["market", "limit"], str(row["order_kind"]))
     raw_limit = row["limit_price"]
+    raw_filled = row["filled_qty"]
+    raw_avg = row["avg_fill_price"]
     return OrderRecord(
         idempotency_key=str(row["idempotency_key"]),
         strategy_id=str(row["strategy_id"]),
@@ -758,6 +797,8 @@ def _row_to_order(row: aiosqlite.Row) -> OrderRecord:
         broker_order_id=(
             str(row["broker_order_id"]) if row["broker_order_id"] is not None else None
         ),
+        filled_qty=Decimal(str(raw_filled)) if raw_filled is not None else Decimal("0"),
+        avg_fill_price=Decimal(str(raw_avg)) if raw_avg is not None else None,
         rejection_reason=(
             str(row["rejection_reason"]) if row["rejection_reason"] is not None else None
         ),

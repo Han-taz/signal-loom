@@ -20,6 +20,7 @@ from app.domain.models import (
     OrderIntent,
     OrderRecord,
     Quote,
+    ReconciliationSummary,
     Symbol,
     TradingMode,
 )
@@ -200,6 +201,13 @@ async def cancel_order(
     container: AppContainer = Depends(get_container),  # noqa: B008
 ) -> OrderRecord:
     return await container.execution.request_cancel(idempotency_key)
+
+
+@router.post("/orders/reconcile", response_model=ReconciliationSummary)
+async def reconcile_orders(
+    container: AppContainer = Depends(get_container),  # noqa: B008
+) -> ReconciliationSummary:
+    return await container.execution.reconcile_open_orders()
 
 
 @router.get("/workflows/node-types", response_model=list[NodeTypeDescriptor])
