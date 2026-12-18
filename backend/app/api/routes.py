@@ -27,6 +27,12 @@ from app.domain.models import (
     TradingMode,
 )
 from app.engine.execution import ExecutionEngine
+from app.market.gurus import (
+    GURU_PROFILES,
+    GuruPortfolioSnapshot,
+    GuruProfile,
+    GuruTracker,
+)
 from app.market.symbols import (
     SymbolSearchItem,
     SymbolSearchResponse,
@@ -66,6 +72,7 @@ class AppContainer:
     market_data: LiveBrokerMarketDataProvider
     llm: LLMClient | None = None
     llm_default_model: str = ""
+    guru_tracker: GuruTracker | None = None
 
 
 class LLMModelsResponse(BaseModel):
@@ -231,6 +238,28 @@ async def search_market_symbols(
                     items.append(candidate)
 
     return SymbolSearchResponse(query=cleaned, items=items, ai_used=ai_used)
+
+
+@router.get("/gurus", response_model=list[GuruProfile])
+async def list_gurus(
+    container: AppContainer = Depends(get_container),  # noqa: B008
+) -> list[GuruProfile]:
+    if container.guru_tracker is not None:
+        return container.guru_tracker.list_gurus()
+    return list(GURU_PROFILES)
+
+
+@router.get("/gurus/{guru_id}/holdings", response_model=GuruPortfolioSnapshot)
+async def get_guru_holdings(
+    guru_id: str,
+    refresh: bool = False,
+    limit: int = 40,
+    container: AppContainer = Depends(get_container),  # noqa: B008
+) -> GuruPortfolioSnapshot:
+    if container.guru_tracker is None:
+        raise KeyError(f"Guru tracker unavailable for: {guru_id!r}")
+    bounded = max(1, min(limit, 100))
+    return await container.guru_tracker.get_holdings(guru_id, refresh=refresh, limit=bounded)
 
 
 @router.get("/orders", response_model=list[OrderRecord])
