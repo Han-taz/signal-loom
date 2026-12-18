@@ -31,6 +31,8 @@ export const NODE_CATEGORY_BY_TYPE: Record<string, NodeCategory> = {
   ohlcv_data: "data",
   indicator: "indicator",
   condition_filter: "signal",
+  logic_gate: "signal",
+  position_guard: "signal",
   ai_signal: "signal",
   position_sizer: "sizing",
   order_intent: "execution",

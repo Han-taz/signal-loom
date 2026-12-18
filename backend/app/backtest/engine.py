@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
@@ -57,6 +58,22 @@ class HistoricalMarketDataProvider:
         return tuple(visible[-limit:])
 
 
+def _referenced_graph_symbols(graph: WorkflowGraph) -> set[Symbol]:
+    found: set[Symbol] = set()
+    for node in graph.nodes:
+        raw_sym = node.config.get("symbol")
+        if isinstance(raw_sym, dict):
+            with contextlib.suppress(Exception):
+                found.add(Symbol.model_validate(raw_sym))
+        raw_weights = node.config.get("target_weights")
+        if isinstance(raw_weights, dict):
+            for key in raw_weights:
+                if isinstance(key, str):
+                    with contextlib.suppress(Exception):
+                        found.add(Symbol.parse(key))
+    return found
+
+
 class BacktestEngine:
     """Event-driven deterministic backtest runner sharing RiskManager + ExecutionEngine."""
 
@@ -108,33 +125,54 @@ class BacktestEngine:
             max_dd_krw = ZERO
             max_dd_usd = ZERO
 
+            graph_symbols = _referenced_graph_symbols(graph)
+            eval_start = (
+                cfg.evaluation_start_utc.astimezone(UTC)
+                if cfg.evaluation_start_utc is not None
+                else None
+            )
+
             for step_idx, ts in enumerate(ordered_timestamps):
                 bars_at_ts = timeline_map[ts]
                 broker.advance_bar(bars_at_ts, ts)
 
-                step_run_id = f"{effective_run_id}-bar-{step_idx:06d}"
-                wf_result = await self._runner.run(
-                    graph,
-                    run_id=step_run_id,
-                    mode=TradingMode.BACKTEST,
-                    as_of_utc=ts,
-                    market=market,
-                    portfolio=broker,
-                )
+                if eval_start is not None and ts < eval_start:
+                    continue
 
-                for intent in wf_result.intents:
-                    try:
-                        await execution.process_intent(intent, now_utc=ts)
-                    except (RiskRejectedError, KillSwitchActiveError, BrokerRejectedError) as exc:
-                        rejected_orders.append(
-                            RejectedOrderRecord(
-                                timestamp_utc=ts,
-                                symbol=intent.symbol,
-                                side=intent.side,
-                                quantity=intent.quantity,
-                                reason=str(exc),
+                # Avoid re-triggering a strategy on timestamps where none of its symbols had a new bar
+                has_relevant_bar = (
+                    not graph_symbols or any(sym in bars_at_ts for sym in graph_symbols)
+                )
+                if has_relevant_bar:
+                    # Keep step_run_id strictly <= 64 chars so OrderIntent.run_id never fails validation
+                    prefix = effective_run_id[:52]
+                    step_run_id = f"{prefix}-b{step_idx:06d}"
+                    wf_result = await self._runner.run(
+                        graph,
+                        run_id=step_run_id,
+                        mode=TradingMode.BACKTEST,
+                        as_of_utc=ts,
+                        market=market,
+                        portfolio=broker,
+                    )
+
+                    for intent in wf_result.intents:
+                        try:
+                            await execution.process_intent(intent, now_utc=ts)
+                        except (
+                            RiskRejectedError,
+                            KillSwitchActiveError,
+                            BrokerRejectedError,
+                        ) as exc:
+                            rejected_orders.append(
+                                RejectedOrderRecord(
+                                    timestamp_utc=ts,
+                                    symbol=intent.symbol,
+                                    side=intent.side,
+                                    quantity=intent.quantity,
+                                    reason=str(exc),
+                                )
                             )
-                        )
 
                 snap = await broker.get_account_snapshot()
                 bal_krw = snap.balances[Currency.KRW]

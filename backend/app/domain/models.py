@@ -146,6 +146,7 @@ class Position(BaseModel):
     avg_cost: Decimal = Field(ge=Decimal("0"))
     last_price: Decimal = Field(ge=Decimal("0"))
     currency: Currency
+    high_watermark: Decimal | None = Field(default=None, ge=Decimal("0"))
 
     @property
     def market_value(self) -> Decimal:
@@ -215,6 +216,15 @@ class OrderIntent(BaseModel):
     reference_price: Decimal = Field(gt=Decimal("0"))
     rationale: str = Field(default="", max_length=1000)
     created_at_utc: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @field_validator("quantity")
+    @classmethod
+    def _require_whole_shares(cls, v: Decimal) -> Decimal:
+        if v != v.to_integral_value():
+            raise ValueError(
+                f"Spot equity order quantity must be a whole-share integer, got {v}."
+            )
+        return v
 
     @field_validator("created_at_utc")
     @classmethod
@@ -357,6 +367,7 @@ class OrderRecord(BaseModel):
     quantity: Decimal
     order_kind: Literal["market", "limit"]
     limit_price: Decimal | None = None
+    reference_price: Decimal | None = None
     status: OrderStatus
     broker_order_id: str | None = None
     filled_qty: Decimal = Decimal("0")

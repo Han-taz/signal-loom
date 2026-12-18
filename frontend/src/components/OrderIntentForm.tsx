@@ -12,6 +12,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { StockPicker } from "@/components/StockPicker";
 import { SymbolSearchBox } from "@/components/SymbolSearchBox";
+import { OrderRiskPreviewPill } from "@/components/risk/OrderRiskPreviewPill";
 import { Alert, Label, Select } from "@/components/ui";
 import { useI18n } from "@/design-system/i18n";
 import { ApiRequestError, type SignalLoomApiClient } from "@/lib/api";
@@ -254,6 +255,17 @@ export function OrderIntentForm({ client, blocked, mode, onSubmitIntent }: Order
             </VStack>
             <TextInput id="order-rationale" label={t.rationale} value={rationale} onChange={setRationale} placeholder={t.defaultRationale} />
           </Grid>
+          {ticker.trim() && (
+            <OrderRiskPreviewPill
+              symbol={{ exchange, ticker: ticker.trim().toUpperCase() }}
+              side={side}
+              quantity={quantity}
+              referencePrice={orderKind === "limit" ? limitPrice : referencePrice}
+              orderKind={orderKind}
+              limitPrice={orderKind === "limit" ? limitPrice : null}
+              locale={locale}
+            />
+          )}
           <HStack wrap="wrap" align="center" gap={3} justify="between">
             <Text weight="semibold" data-testid="order-preview" aria-live="polite" className="sl-tabular">
               {ko ? `${name} ${quantity || "—"}주 · ${messages.tradingMode[mode ?? "connecting"]} ${messages.orderSide[side]}`

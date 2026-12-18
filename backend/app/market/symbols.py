@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from app.domain.models import Exchange, Symbol
+from app.domain.models import Currency, Exchange, Symbol
 
 _CHOSUNG_LIST: tuple[str, ...] = (
     "ㄱ",
@@ -570,3 +571,116 @@ def parse_ai_symbol_candidates(raw_content: str, *, limit: int = 5) -> list[Symb
             )
         )
     return results
+
+
+# ---------------------------------------------------------------------------
+# Cross-Border Risk & Theme Metadata (Shared by Risk X-Ray & Market Radar)
+# ---------------------------------------------------------------------------
+
+ThemeId = Literal[
+    "semiconductors_ai",
+    "big_tech_cloud",
+    "ev_battery_auto",
+    "bio_healthcare",
+    "finance_dividend",
+    "defense_shipbuilding",
+    "power_nuclear",
+    "crypto_high_beta",
+    "broad_index_us",
+    "broad_index_kr",
+    "safe_haven_gold_bond",
+    "consumer_media",
+    "unclassified",
+]
+
+
+@dataclass(frozen=True)
+class CatalogRiskMeta:
+    """Deterministic cross-border risk classification for a stock or ETF."""
+
+    theme_id: ThemeId
+    leverage_factor: Decimal
+    underlying_currency: Currency | None
+    name_ko: str
+    name_en: str
+
+
+_LEVERAGE_OVERRIDES: dict[str, Decimal] = {
+    "NASDAQ:TQQQ": Decimal("3"),
+    "AMEX:SOXL": Decimal("3"),
+    "AMEX:UPRO": Decimal("3"),
+    "NASDAQ:SQQQ": Decimal("-3"),
+    "AMEX:SOXS": Decimal("-3"),
+    "KRX:122630": Decimal("2"),
+    "KRX:233740": Decimal("2"),
+    "KRX:252670": Decimal("-2"),
+    "KRX:114800": Decimal("-1"),
+}
+
+_KR_UNHEDGED_US_TICKERS: frozenset[str] = frozenset(
+    {
+        "360750",  # TIGER 미국S&P500
+        "379800",  # KODEX 미국S&P500TR
+        "133690",  # TIGER 미국나스닥100
+        "379810",  # KODEX 미국나스닥100TR
+        "381180",  # TIGER 미국필라델피아반도체나스닥
+        "458730",  # TIGER 미국배당다우존스
+        "390390",  # KODEX 미국반도체MV
+        "465580",  # ACE 미국빅테크TOP7 Plus
+    }
+)
+
+
+def _classify_theme(entry: _CatalogEntry) -> ThemeId:
+    text = f"{entry.name_ko} {entry.name_en} {entry.sector_ko} {entry.sector_en}".lower()
+    if any(k in text for k in ("반도체", "semiconductor", "hbm", "필라델피아", "soxx", "soxl", "nvda", "tsm", "amd", "asml")):
+        return "semiconductors_ai"
+    if any(k in text for k in ("방산", "조선", "우주", "defense", "aerospace", "shipbuilding")):
+        return "defense_shipbuilding"
+    if any(k in text for k in ("전력", "원전", "에너지", "utility", "nuclear", "power", "oil")):
+        return "power_nuclear"
+    if any(k in text for k in ("배터리", "2차전지", "전기차", "자동차", "모빌리티", "ev", "battery", "auto")):
+        return "ev_battery_auto"
+    if any(k in text for k in ("바이오", "제약", "헬스케어", "의료", "bio", "pharma", "health")):
+        return "bio_healthcare"
+    if any(k in text for k in ("암호화폐", "비트코인", "코인", "crypto", "bitcoin", "coinbase")):
+        return "crypto_high_beta"
+    if any(k in text for k in ("금", "채권", "국채", "gold", "bond", "treasury", "safe haven")):
+        return "safe_haven_gold_bond"
+    if any(k in text for k in ("금융", "은행", "보험", "배당", "증권", "finance", "bank", "dividend", "reit")):
+        return "finance_dividend"
+    if entry.asset_type == "etf" and any(k in text for k in ("s&p", "나스닥", "nasdaq", "미국", "us market", "dow", "russell")):
+        return "broad_index_us"
+    if entry.asset_type == "etf" and any(k in text for k in ("코스피", "코스닥", "kospi", "kosdaq", "200", "인버스", "레버리지")):
+        return "broad_index_kr"
+    if any(k in text for k in ("ai", "빅테크", "클라우드", "소프트웨어", "인터넷", "플랫폼", "tech", "cloud", "software")):
+        return "big_tech_cloud"
+    if any(k in text for k in ("엔터", "게임", "소비", "식품", "화장품", "유통", "미디어", "consumer", "retail", "media")):
+        return "consumer_media"
+    return "unclassified"
+
+
+def lookup_catalog_meta(symbol: Symbol) -> CatalogRiskMeta:
+    """Resolve deterministic cross-border theme, leverage, and FX exposure for a Symbol."""
+    entry = _BY_CANONICAL.get(symbol.canonical)
+    leverage = _LEVERAGE_OVERRIDES.get(symbol.canonical, Decimal("1"))
+    if entry is None:
+        return CatalogRiskMeta(
+            theme_id="unclassified",
+            leverage_factor=leverage,
+            underlying_currency=symbol.exchange.currency,
+            name_ko=symbol.ticker,
+            name_en=symbol.ticker,
+        )
+    underlying_ccy: Currency | None = (
+        Currency.USD
+        if (entry.exchange == Exchange.KRX and entry.ticker in _KR_UNHEDGED_US_TICKERS)
+        else entry.exchange.currency
+    )
+    return CatalogRiskMeta(
+        theme_id=_classify_theme(entry),
+        leverage_factor=leverage,
+        underlying_currency=underlying_ccy,
+        name_ko=entry.name_ko,
+        name_en=entry.name_en,
+    )

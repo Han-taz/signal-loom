@@ -27,6 +27,7 @@ from app.domain.models import (
     TradingMode,
 )
 from app.engine.execution import ExecutionEngine
+from app.engine.risk_state import AccountRiskHydrator
 from app.market.gurus import (
     GURU_PROFILES,
     GuruPortfolioSnapshot,
@@ -180,7 +181,8 @@ async def set_kill_switch(
 async def get_account_summary(
     container: AppContainer = Depends(get_container),  # noqa: B008
 ) -> AccountSnapshot:
-    return await container.broker.get_account_snapshot()
+    raw = await container.broker.get_account_snapshot()
+    return await AccountRiskHydrator(container.store).hydrate(raw, mode=container.mode)
 
 
 @router.get("/quotes/{exchange}/{ticker}", response_model=Quote)

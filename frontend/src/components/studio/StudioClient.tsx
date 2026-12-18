@@ -31,7 +31,9 @@ import { BacktestPanel, FillsPanel } from "@/components/studio/BacktestPanel";
 import { BacktestStory } from "@/components/studio/BacktestStory";
 import { NodeInspector } from "@/components/studio/NodeInspector";
 import { RecipeQuestions, RulePreview } from "@/components/studio/RecipeQuestions";
+import { RobustnessCard } from "@/components/studio/RobustnessCard";
 import { SchedulerPanel } from "@/components/studio/SchedulerPanel";
+import { StrategyDnaBar } from "@/components/studio/StrategyDnaBar";
 import { StrategyNodeCard, summarizeConfig } from "@/components/studio/StrategyNodeCard";
 import { Alert, Label, Select } from "@/components/ui";
 import { useI18n } from "@/design-system/i18n";
@@ -49,6 +51,13 @@ import {
   type StrategyTechniqueKey,
 } from "@/lib/recipes";
 import { DecimalStringSchema } from "@/lib/schemas";
+import { refineStrategyDna, verifyStrategyDna } from "@/lib/strategy-dna-api";
+import type {
+  RobustnessReport,
+  StrategyDnaCompileResponse,
+  StrategyDnaDiffItem,
+  StrategySpec,
+} from "@/lib/strategy-dna-schemas";
 import {
   createDefaultConfigForNodeType,
   flowToWorkflowGraph,
@@ -128,6 +137,13 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(
     initialFlow.nodes[0]?.id ?? null,
   );
+  const [dnaSpec, setDnaSpec] = useState<StrategySpec | null>(null);
+  const [dnaDiff, setDnaDiff] = useState<readonly StrategyDnaDiffItem[]>([]);
+  const [dnaSource, setDnaSource] = useState<"llm" | "rule_fallback" | null>(null);
+  const [dnaSummaryKo, setDnaSummaryKo] = useState("");
+  const [dnaWarnings, setDnaWarnings] = useState<readonly string[]>([]);
+  const [robustnessReport, setRobustnessReport] = useState<RobustnessReport | null>(null);
+  const [verifyingDna, setVerifyingDna] = useState(false);
 
   const [nodeCatalog, setNodeCatalog] = useState<NodeTypeDescriptor[]>([]);
   const [llmModels, setLlmModels] = useState<LlmModelsResponse | null>(null);
@@ -265,6 +281,35 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
     setBacktestError(null);
     setLastSave(null);
     setErrorMessage(null);
+  }
+
+  function handleDnaCompiled(resp: StrategyDnaCompileResponse) {
+    if (resp.spec) setDnaSpec(resp.spec);
+    setDnaDiff(resp.diff);
+    setDnaSource(resp.source === "llm" || resp.source === "rule_fallback" ? resp.source : null);
+    setDnaSummaryKo(resp.summary_ko);
+    setDnaWarnings(resp.warnings);
+    if (resp.graph) {
+      applySavedWorkflow(resp.graph);
+    }
+    if (resp.spec) {
+      setVerifyingDna(true);
+      void verifyStrategyDna({ spec: resp.spec })
+        .then((report) => setRobustnessReport(report))
+        .catch(() => setRobustnessReport(null))
+        .finally(() => setVerifyingDna(false));
+    }
+  }
+
+  async function handleQuickRefine(instruction: string) {
+    if (!dnaSpec) return;
+    setVerifyingDna(true);
+    try {
+      const refined = await refineStrategyDna({ current_spec: dnaSpec, instruction });
+      handleDnaCompiled(refined);
+    } catch {
+      setVerifyingDna(false);
+    }
   }
 
   function handleAddNode(nodeType: string) {
@@ -605,6 +650,21 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
               label={ko ? "전문가 모드" : "Expert mode"} onClick={() => setEasy(false)} />
           </HStack>
         </HStack>
+        <StrategyDnaBar
+          activeSpec={dnaSpec}
+          latestDiff={dnaDiff}
+          compileSource={dnaSource}
+          summaryKo={dnaSummaryKo}
+          warnings={dnaWarnings}
+          onCompiled={handleDnaCompiled}
+        />
+        {robustnessReport && (
+          <RobustnessCard
+            report={robustnessReport}
+            busy={verifyingDna}
+            onApplyRefinement={(instruction) => void handleQuickRefine(instruction)}
+          />
+        )}
         <Grid columns={{ minWidth: 475, max: 2 }} gap={5}>
           <fieldset disabled={activating} className="min-w-0">
             <RecipeQuestions client={client} rules={rules} policy={executionPolicy} llmModels={llmModels}

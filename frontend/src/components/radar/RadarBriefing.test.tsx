@@ -1,0 +1,398 @@
+import { cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+
+import { RadarBriefingStrip } from "@/components/radar/RadarBriefingStrip";
+import { RadarDrawer } from "@/components/radar/RadarDrawer";
+import { I18nProvider } from "@/design-system/i18n";
+import { ThemeProvider } from "@/design-system/theme-provider";
+import type {
+  EvidenceSnapshot,
+  RadarBriefingResponse,
+} from "@/lib/radar-schemas";
+import type { OrderIntentRequest, OrderRecord } from "@/lib/schemas";
+
+beforeAll(() => {
+  if (typeof HTMLDialogElement !== "undefined") {
+    if (!HTMLDialogElement.prototype.showModal) {
+      HTMLDialogElement.prototype.showModal = function showModal() {
+        this.setAttribute("open", "");
+      };
+    }
+    if (!HTMLDialogElement.prototype.close) {
+      HTMLDialogElement.prototype.close = function close() {
+        this.removeAttribute("open");
+      };
+    }
+  }
+});
+
+afterEach(cleanup);
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+const SAMPLE_BRIEFING: RadarBriefingResponse = {
+  generated_at_utc: "2026-12-18T00:00:00Z",
+  is_scanning: false,
+  scan: {
+    scan_id: "radar-20261218T000000Z-abc12345",
+    scope: "tier1",
+    status: "completed",
+    started_at_utc: "2026-12-18T00:00:00Z",
+    completed_at_utc: "2026-12-18T00:00:05Z",
+    symbols_targeted: 20,
+    symbols_scored: 20,
+    symbols_skipped: 0,
+    signals_found: 4,
+    cache_hits: 18,
+    broker_fetches: 2,
+    rate_limited: false,
+    error_message: "",
+  },
+  bellwethers: [
+    {
+      symbol: { exchange: "NASDAQ", ticker: "NVDA" },
+      name_ko: "엔비디아",
+      name_en: "NVIDIA",
+      latest_close: "142.50",
+      change_1d_pct: "0.0520",
+      bar_timestamp_utc: "2026-12-17T21:00:00Z",
+      theme_ko: "AI · 반도체",
+    },
+  ],
+  signals: [
+    {
+      evidence_hash: "1111111111111111111111111111111111111111111111111111111111111111",
+      symbol: { exchange: "KRX", ticker: "000660" },
+      name_ko: "SK하이닉스",
+      name_en: "SK Hynix",
+      sector_ko: "반도체 · HBM",
+      market: "kr",
+      signal_kind: "us_kr_spillover",
+      direction: "bullish",
+      score: "82.50",
+      latest_close: "185000",
+      change_1d_pct: "0.0120",
+      headline_ko: "미국 엔비디아 +5.20% 급등 → SK하이닉스 연동 강세 주목",
+      explanation_ko: "간밤 엔비디아 강세로 국내 AI 반도체 대표주에 매수세가 유입될 수 있어요.",
+      recommended_technique: "momentum",
+      spillover_source_symbol: { exchange: "NASDAQ", ticker: "NVDA" },
+      is_stale: false,
+      latest_bar_date: "2026-12-17",
+    },
+    {
+      evidence_hash: "2222222222222222222222222222222222222222222222222222222222222222",
+      symbol: { exchange: "KRX", ticker: "000660" },
+      name_ko: "SK하이닉스",
+      name_en: "SK Hynix",
+      sector_ko: "반도체 · HBM",
+      market: "kr",
+      signal_kind: "rsi_oversold",
+      direction: "bullish",
+      score: "76.00",
+      latest_close: "185000",
+      change_1d_pct: "0.0120",
+      headline_ko: "SK하이닉스, 14일 RSI 28.50로 과매도 구간 진입",
+      explanation_ko: "단기 과매도 구간 진입으로 분할 매수 검토 구간입니다.",
+      recommended_technique: "rsi_reversion",
+      spillover_source_symbol: null,
+      is_stale: false,
+      latest_bar_date: "2026-12-17",
+    },
+    {
+      evidence_hash: "3333333333333333333333333333333333333333333333333333333333333333",
+      symbol: { exchange: "KRX", ticker: "005930" },
+      name_ko: "삼성전자",
+      name_en: "Samsung Electronics",
+      sector_ko: "반도체 · IT",
+      market: "kr",
+      signal_kind: "dip_pullback",
+      direction: "bullish",
+      score: "71.50",
+      latest_close: "72000",
+      change_1d_pct: "-0.0210",
+      headline_ko: "삼성전자, 20일 고점 대비 -8.50% 눌림목",
+      explanation_ko: "20일 고점 대비 조정 구간에 도달했습니다.",
+      recommended_technique: "dip_buy",
+      spillover_source_symbol: null,
+      is_stale: false,
+      latest_bar_date: "2026-12-17",
+    },
+    {
+      evidence_hash: "4444444444444444444444444444444444444444444444444444444444444444",
+      symbol: { exchange: "NASDAQ", ticker: "NVDA" },
+      name_ko: "엔비디아",
+      name_en: "NVIDIA",
+      sector_ko: "AI · 반도체",
+      market: "us",
+      signal_kind: "turtle_breakout",
+      direction: "bullish",
+      score: "79.00",
+      latest_close: "142.50",
+      change_1d_pct: "0.0520",
+      headline_ko: "엔비디아, 20일 신고가 돌파 (터틀 시그널)",
+      explanation_ko: "직전 20거래일 최고가를 종가로 돌파했습니다.",
+      recommended_technique: "turtle_breakout",
+      spillover_source_symbol: null,
+      is_stale: false,
+      latest_bar_date: "2026-12-17",
+    },
+  ],
+  total_signals: 4,
+};
+
+const SAMPLE_EVIDENCE: EvidenceSnapshot = {
+  schema_version: 1,
+  evidence_hash: "1111111111111111111111111111111111111111111111111111111111111111",
+  source_kind: "radar_scan",
+  symbol: { exchange: "KRX", ticker: "000660" },
+  latest_close: "185000",
+  bar_timestamp_utc: "2026-12-17T06:30:00Z",
+  latest_bar_date: "2026-12-17",
+  is_stale: false,
+  stale_reason: "",
+  indicators: [
+    {
+      node_id: "radar_us_bellwether_1d",
+      indicator: "us_bellwether_1d_pct",
+      period: 1,
+      value: "0.05200000",
+      previous_value: null,
+    },
+  ],
+  conditions: [
+    {
+      node_id: "radar_us_kr_spillover",
+      left_label: "|NVDA 1일 등락률|",
+      operator: "gte",
+      right_label: "3.00%",
+      left_value: "0.05200000",
+      right_value: "0.03",
+      passed: true,
+      emitted_direction: "bullish",
+    },
+  ],
+  ai_evaluation: null,
+  sizing_target_qty: null,
+  sizing_delta_qty: null,
+  portfolio_state: null,
+  risk_checks: [],
+  market_context: {
+    signal_kind: "us_kr_spillover",
+    spillover_source: "NASDAQ:NVDA",
+  },
+};
+
+function renderWithProviders(ui: React.ReactNode) {
+  return render(
+    <I18nProvider>
+      <ThemeProvider>{ui}</ThemeProvider>
+    </I18nProvider>,
+  );
+}
+
+describe("Market Radar UI components", () => {
+  it("renders Top-3 distinct cards, bellwether ribbon, and exact Studio handoff URLs", async () => {
+    const user = userEvent.setup();
+    const onOpenDrawer = vi.fn();
+
+    renderWithProviders(
+      <RadarBriefingStrip
+        briefing={SAMPLE_BRIEFING}
+        onOpenDrawer={onOpenDrawer}
+      />,
+    );
+
+    expect(screen.getByText("오늘의 기회 레이더")).toBeVisible();
+    expect(screen.getByTestId("radar-freshness-badge")).toHaveTextContent(
+      "최신 스캔 완료",
+    );
+    expect(screen.getByTestId("radar-bellwether-ribbon")).toHaveTextContent(
+      "엔비디아",
+    );
+
+    // Deduplicated to 3 distinct symbols (000660, 005930, NVDA)
+    expect(screen.getByTestId("radar-top-card-000660")).toBeVisible();
+    expect(screen.getByTestId("radar-top-card-005930")).toBeVisible();
+    expect(screen.getByTestId("radar-top-card-NVDA")).toBeVisible();
+
+    const hynixLink = screen.getByTestId("radar-studio-link-000660");
+    expect(hynixLink).toHaveAttribute(
+      "href",
+      "/studio?exchange=KRX&ticker=000660&technique=momentum",
+    );
+    const nvdaLink = screen.getByTestId("radar-studio-link-NVDA");
+    expect(nvdaLink).toHaveAttribute(
+      "href",
+      "/studio?exchange=NASDAQ&ticker=NVDA&technique=turtle_breakout",
+    );
+
+    await user.click(screen.getByTestId("radar-open-drawer-btn"));
+    expect(onOpenDrawer).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders quiet-market empty state and triggers scan action", async () => {
+    const user = userEvent.setup();
+    const onTriggerScan = vi.fn();
+    const emptyBriefing: RadarBriefingResponse = {
+      ...SAMPLE_BRIEFING,
+      bellwethers: [],
+      signals: [],
+      total_signals: 0,
+    };
+
+    renderWithProviders(
+      <RadarBriefingStrip
+        briefing={emptyBriefing}
+        onTriggerScan={onTriggerScan}
+      />,
+    );
+
+    expect(screen.getByTestId("radar-quiet-market-empty")).toHaveTextContent(
+      "오늘은 조용한 장이에요",
+    );
+    await user.click(screen.getByTestId("radar-trigger-scan-btn"));
+    expect(onTriggerScan).toHaveBeenCalledTimes(1);
+  });
+
+  it("filters by market SegmentedControl & signal chips and loads EvidenceSnapshot in Drawer", async () => {
+    const user = userEvent.setup();
+    const fetchedUrls: string[] = [];
+
+    renderWithProviders(
+      <RadarDrawer
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        briefing={SAMPLE_BRIEFING}
+        safetyBlocked={false}
+        baseUrl="http://test"
+        fetchImpl={async (input) => {
+          const url = String(input);
+          fetchedUrls.push(url);
+          if (url.includes("/api/v1/radar/evidence/")) {
+            return jsonResponse(SAMPLE_EVIDENCE);
+          }
+          return jsonResponse({}, 404);
+        }}
+      />,
+    );
+
+    expect(screen.getByTestId("radar-drawer-item-000660-us_kr_spillover")).toBeVisible();
+    expect(screen.getByTestId("radar-drawer-item-NVDA-turtle_breakout")).toBeVisible();
+
+    // Filter to US market via SegmentedControl
+    await user.click(screen.getByRole("radio", { name: "미국" }));
+    expect(
+      screen.queryByTestId("radar-drawer-item-000660-us_kr_spillover"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("radar-drawer-item-NVDA-turtle_breakout")).toBeVisible();
+
+    // Verify Studio handoff link inside drawer
+    expect(screen.getByTestId("radar-drawer-studio-NVDA")).toHaveAttribute(
+      "href",
+      "/studio?exchange=NASDAQ&ticker=NVDA&technique=turtle_breakout",
+    );
+
+    // Filter to spillover via SegmentedControl
+    await user.click(screen.getByRole("radio", { name: "미국→한국 연동" }));
+    expect(screen.getByTestId("radar-drawer-item-000660-us_kr_spillover")).toBeVisible();
+    expect(
+      screen.queryByTestId("radar-drawer-item-NVDA-turtle_breakout"),
+    ).not.toBeInTheDocument();
+
+    // Expand EvidenceSnapshot table
+    await user.click(screen.getByTestId("radar-evidence-toggle-000660"));
+    const detail = await screen.findByTestId("radar-evidence-detail-000660");
+    expect(detail).toHaveTextContent("|NVDA 1일 등락률|");
+    expect(detail).toHaveTextContent("us_bellwether_1d_pct");
+    expect(fetchedUrls[0]).toContain(
+      `/api/v1/radar/evidence/${SAMPLE_EVIDENCE.evidence_hash}`,
+    );
+
+    // Signal kind filter chip: switch back to all market, pick dip_pullback
+    await user.click(screen.getByRole("radio", { name: "전체" }));
+    await user.click(screen.getByTestId("radar-filter-chip-dip_pullback"));
+    expect(screen.getByTestId("radar-drawer-item-005930-dip_pullback")).toBeVisible();
+    expect(
+      screen.queryByTestId("radar-drawer-item-000660-us_kr_spillover"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("enforces Kill Switch fail-closed guard on 1-share practice order and submits non-optimistically when safe", async () => {
+    const user = userEvent.setup();
+    const submittedIntents: OrderIntentRequest[] = [];
+    const onSubmit = vi.fn(async (intent: OrderIntentRequest): Promise<OrderRecord> => {
+      submittedIntents.push(intent);
+      return {
+        idempotency_key: "idem-radar-practice-0001",
+        strategy_id: intent.strategy_id,
+        run_id: intent.run_id,
+        symbol: intent.symbol,
+        side: intent.side,
+        quantity: intent.quantity,
+        order_kind: intent.spec.kind,
+        limit_price: intent.spec.kind === "limit" ? intent.spec.limit_price : null,
+        status: "submitted",
+        broker_order_id: "KIS-RADAR-01",
+        filled_qty: "0",
+        avg_fill_price: null,
+        rejection_reason: null,
+        rationale: intent.rationale,
+        created_at_utc: "2026-12-18T00:05:00Z",
+        updated_at_utc: "2026-12-18T00:05:00Z",
+      };
+    });
+
+    // Case 1: safetyBlocked = true -> button disabled, never calls onSubmit
+    const { unmount } = renderWithProviders(
+      <RadarDrawer
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        briefing={SAMPLE_BRIEFING}
+        safetyBlocked={true}
+        safetyReason="긴급 정지 활성화됨"
+        onSubmitPracticeOrder={onSubmit}
+      />,
+    );
+
+    expect(screen.getByTestId("radar-safety-blocked-banner")).toHaveTextContent(
+      "긴급 정지 활성화됨",
+    );
+    await user.click(screen.getAllByTestId("radar-practice-toggle-000660")[0]!);
+    const blockedSubmit = screen.getByTestId("radar-practice-order-submit");
+    expect(blockedSubmit).toHaveAttribute("aria-disabled", "true");
+    await user.click(blockedSubmit);
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    unmount();
+
+    // Case 2: safetyBlocked = false -> submits 1-share OrderIntent and shows backend status
+    renderWithProviders(
+      <RadarDrawer
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        briefing={SAMPLE_BRIEFING}
+        safetyBlocked={false}
+        onSubmitPracticeOrder={onSubmit}
+      />,
+    );
+
+    await user.click(screen.getAllByTestId("radar-practice-toggle-000660")[0]!);
+    const submitBtn = screen.getByTestId("radar-practice-order-submit");
+    expect(submitBtn).toBeEnabled();
+    await user.click(submitBtn);
+
+    const resultBanner = await screen.findByTestId("radar-practice-order-result");
+    expect(resultBanner).toHaveTextContent("submitted");
+    expect(resultBanner).toHaveTextContent("KRX:000660");
+    expect(submittedIntents).toHaveLength(1);
+    expect(submittedIntents[0]!.quantity).toBe("1");
+    expect(submittedIntents[0]!.side).toBe("buy");
+    expect(submittedIntents[0]!.spec).toEqual({ kind: "market" });
+  });
+});

@@ -1,0 +1,63 @@
+"""Shadow Arena: isolated virtual strategy competition and deterministic graduation gates."""
+
+from app.shadow.gates import evaluate_graduation_gates
+from app.shadow.hashing import compute_workflow_version_hash
+from app.shadow.models import (
+    BENCHMARK_WORKFLOW_ID,
+    MAX_ACTIVE_STRATEGIES_PER_ARENA,
+    CreateShadowArenaRequest,
+    EnrollShadowEntryRequest,
+    GateCheckResult,
+    GraduationEvaluation,
+    GraduationGatePolicy,
+    PromoteShadowEntryRequest,
+    PromoteShadowEntryResponse,
+    ShadowArena,
+    ShadowArenaStatus,
+    ShadowEntryStatus,
+    ShadowEntryView,
+    ShadowEquityPoint,
+    ShadowEvidenceSnapshot,
+    ShadowFillRecord,
+    ShadowLeaderboardResponse,
+    TickShadowArenaRequest,
+    TickShadowArenaResponse,
+)
+from app.shadow.service import (
+    ReadOnlyMarketDataSource,
+    ShadowArenaService,
+    ShadowConflictError,
+    ShadowNotFoundError,
+    ShadowValidationError,
+    ensure_shadow_schema,
+)
+
+__all__ = [
+    "BENCHMARK_WORKFLOW_ID",
+    "MAX_ACTIVE_STRATEGIES_PER_ARENA",
+    "CreateShadowArenaRequest",
+    "EnrollShadowEntryRequest",
+    "GateCheckResult",
+    "GraduationEvaluation",
+    "GraduationGatePolicy",
+    "PromoteShadowEntryRequest",
+    "PromoteShadowEntryResponse",
+    "ReadOnlyMarketDataSource",
+    "ShadowArena",
+    "ShadowArenaService",
+    "ShadowArenaStatus",
+    "ShadowConflictError",
+    "ShadowEntryStatus",
+    "ShadowEntryView",
+    "ShadowEquityPoint",
+    "ShadowEvidenceSnapshot",
+    "ShadowFillRecord",
+    "ShadowLeaderboardResponse",
+    "ShadowNotFoundError",
+    "ShadowValidationError",
+    "TickShadowArenaRequest",
+    "TickShadowArenaResponse",
+    "compute_workflow_version_hash",
+    "ensure_shadow_schema",
+    "evaluate_graduation_gates",
+]

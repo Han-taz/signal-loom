@@ -68,6 +68,12 @@ class BacktestConfig(BaseModel):
     risk_config: RiskConfig = Field(default_factory=default_backtest_risk_config)
     fill_timing: Literal["next_open", "same_close"] = "next_open"
     kill_switch_active: bool = False
+    evaluation_start_utc: datetime | None = None
+
+    @field_validator("evaluation_start_utc")
+    @classmethod
+    def _check_eval_start_tz(cls, v: datetime | None) -> datetime | None:
+        return _require_utc(v) if v is not None else None
 
     def fee_model_for(self, currency: Currency) -> FeeModel:
         return self.kr_fees if currency == Currency.KRW else self.us_fees
