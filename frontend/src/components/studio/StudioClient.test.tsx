@@ -721,4 +721,58 @@ describe("StudioClient visual workflow editor & backtest runner", () => {
     expect(dataNode!.config.symbol).toEqual({ exchange: "NASDAQ", ticker: "NVDA" });
     expect(intentNode!.config.order_kind).toBe("limit");
   });
+
+  it("lets beginners switch investment techniques (Bollinger, Turtle) in Easy Mode and saves the chosen graph", async () => {
+    const user = userEvent.setup();
+    const savedWorkflows: WorkflowGraph[] = [];
+    renderStudio(
+      new SignalLoomApiClient("http://test", async (input, init) => {
+        const url = String(input);
+        if (url.endsWith("/system/status")) {
+          return jsonResponse({
+            trading_mode: "paper",
+            broker: "kis",
+            kill_switch: { active: false, reason: "", updated_at_utc: "2026-12-18T01:00:00Z" },
+          });
+        }
+        if (url.endsWith("/workflows") && init?.method === "POST") {
+          const parsed = JSON.parse(String(init.body)) as WorkflowGraph;
+          savedWorkflows.push(parsed);
+          return jsonResponse(parsed, 201);
+        }
+        if (url.endsWith("/schedules") && init?.method === "POST") {
+          const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+          return jsonResponse(
+            {
+              ...body,
+              last_run_at_utc: null,
+              last_status: null,
+              last_error: null,
+              created_at_utc: "2026-12-18T01:00:00Z",
+              updated_at_utc: "2026-12-18T01:00:00Z",
+            },
+            201,
+          );
+        }
+        return jsonResponse([]);
+      }),
+    );
+
+    await screen.findByText("모의투자");
+    const techSelect = screen.getByTestId("easy-technique-select");
+    await user.selectOptions(techSelect, "bollinger_reversion");
+    expect(screen.getByTestId("plain-rules")).toHaveTextContent(/볼린저 밴드/);
+
+    await user.selectOptions(techSelect, "turtle_breakout");
+    expect(screen.getByTestId("plain-rules")).toHaveTextContent(/터틀 돌파/);
+    expect(screen.getByTestId("plain-rules")).toHaveTextContent(/종가/);
+
+    await user.click(screen.getByTestId("start-autopilot"));
+    await waitFor(() => expect(savedWorkflows).toHaveLength(1));
+    expect(
+      savedWorkflows[0]!.nodes.some(
+        (n) => n.type === "indicator" && n.config.indicator === "donchian_high",
+      ),
+    ).toBe(true);
+  });
 });

@@ -122,7 +122,21 @@ export function NodeInspector({
         </>}
         {nodeType === "indicator" && <>
           {source("source_node_id")}
-          {choice("indicator", workspace.indicator, { sma: `${workspace.sma} (SMA)`, ema: `${workspace.ema} (EMA)`, rsi: "RSI", momentum_pct: workspace.momentum })}
+          {choice("indicator", workspace.indicator, {
+            sma: `${workspace.sma} (SMA)`,
+            ema: `${workspace.ema} (EMA)`,
+            rsi: "RSI",
+            momentum_pct: workspace.momentum,
+            bollinger_pct_b: ko ? "볼린저 밴드 %B" : "Bollinger %B",
+            bollinger_upper: ko ? "볼린저 상단 (+2σ)" : "Bollinger Upper",
+            bollinger_lower: ko ? "볼린저 하단 (-2σ)" : "Bollinger Lower",
+            macd_hist: ko ? "MACD 히스토그램" : "MACD Histogram",
+            donchian_high: ko ? "돈치안 최고가 (터틀)" : "Donchian High (Turtle)",
+            donchian_low: ko ? "돈치안 최저가" : "Donchian Low",
+            drawdown_pct: ko ? "고점 대비 낙폭 (%)" : "Drawdown from High (%)",
+            disparity_pct: ko ? "이동평균 이격도 (%)" : "SMA Disparity (%)",
+            atr_pct: ko ? "변동폭 ATR (%)" : "ATR Volatility (%)",
+          })}
           {field("period", workspace.period, "", true)}
         </>}
         {nodeType === "condition_filter" && <>
