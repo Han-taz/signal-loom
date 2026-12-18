@@ -137,11 +137,13 @@ async def test_next_open_fill_timing_and_exact_kr_fee_tax_slippage_math() -> Non
     assert sell_fill.commission == Decimal("1.2987")
     assert sell_fill.tax == Decimal("2.5974")
 
-    # Exact realized PnL: (129.87 - 120.12)*10 - 1.2987 - 2.5974 = 97.50 - 3.8961 = 93.6039
-    assert sell_fill.realized_pnl == Decimal("93.6039")
+    # Exact net realized PnL (including buy commission 1.2012):
+    # (129.87 - 120.12)*10 - 1.2012 - 1.2987 - 2.5974 = 97.50 - 5.0973 = 92.4027
+    assert sell_fill.realized_pnl == Decimal("92.4027")
 
     # Final cash = 10000 - (1201.20 + 1.2012) + (1298.70 - 1.2987 - 2.5974) = 10092.4027
     assert result.metrics.final_equity_krw == Decimal("10092.4027")
+    assert sell_fill.realized_pnl == result.metrics.final_equity_krw - cfg.initial_cash_krw
     assert result.metrics.winning_trades == 1
     assert result.metrics.losing_trades == 0
     assert result.metrics.win_rate_pct == Decimal("100.0000")

@@ -198,6 +198,8 @@ class NodeRunRecord(BaseModel):
     status: Literal["ok", "error", "skipped"]
     latency_ms: int = Field(ge=0)
     error: str | None = None
+    output_summary: dict[str, str] = Field(default_factory=dict)
+    signals: tuple[NodeSignal, ...] = ()
     signal_count: int = Field(default=0, ge=0)
     intent_count: int = Field(default=0, ge=0)
 

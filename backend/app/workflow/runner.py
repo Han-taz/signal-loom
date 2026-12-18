@@ -34,6 +34,19 @@ def _hash_inputs(inputs: dict[str, NodeOutput]) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+def _summarize_output(node_out: NodeOutput) -> dict[str, str]:
+    """Capture bounded scalar fields for DecisionReceipt evidence (excluding bar arrays)."""
+    summary: dict[str, str] = {}
+    for key, val in node_out.data.items():
+        if key in {"bars", "closes", "highs", "lows", "volumes"}:
+            continue
+        if isinstance(val, (str, int, bool, Decimal)):
+            summary[str(key)] = str(val)[:200]
+    for key, val in node_out.telemetry.items():
+        summary[f"tel:{key}"] = str(val)[:200]
+    return summary
+
+
 class WorkflowRunner:
     """Executes a validated WorkflowGraph in deterministic topological order."""
 
@@ -138,6 +151,8 @@ class WorkflowRunner:
                     latency_ms=elapsed_ms,
                     signal_count=len(node_out.signals),
                     intent_count=len(node_out.intents),
+                    output_summary=_summarize_output(node_out),
+                    signals=node_out.signals,
                 )
             )
 

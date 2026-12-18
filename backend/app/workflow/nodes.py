@@ -532,9 +532,16 @@ class PositionSizerConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     signal_node_id: str | None = Field(default=None, min_length=1, max_length=64)
-    sizing_mode: Literal["fixed_qty", "percent_of_equity"] = "percent_of_equity"
+    sizing_mode: Literal["fixed_qty", "percent_of_equity", "tranche_of_equity"] = (
+        "percent_of_equity"
+    )
     fixed_quantity: Decimal | None = Field(default=None, gt=DECIMAL_ZERO)
     equity_fraction: Decimal | None = Field(default=None, gt=DECIMAL_ZERO, le=DECIMAL_ONE)
+    tranche_fraction: Decimal | None = Field(default=None, gt=DECIMAL_ZERO, le=Decimal("0.50"))
+    max_equity_fraction: Decimal | None = Field(default=None, gt=DECIMAL_ZERO, le=DECIMAL_ONE)
+    min_drop_from_avg_cost_pct: Decimal = Field(
+        default=Decimal("0.05"), ge=DECIMAL_ZERO, le=Decimal("0.50")
+    )
     exit_on_bearish: bool = True
 
     @model_validator(mode="after")
@@ -543,6 +550,13 @@ class PositionSizerConfig(BaseModel):
             raise ValueError("fixed_quantity is required when sizing_mode='fixed_qty'.")
         if self.sizing_mode == "percent_of_equity" and self.equity_fraction is None:
             raise ValueError("equity_fraction is required when sizing_mode='percent_of_equity'.")
+        if self.sizing_mode == "tranche_of_equity":
+            if self.tranche_fraction is None or self.max_equity_fraction is None:
+                raise ValueError(
+                    "tranche_fraction and max_equity_fraction are required when sizing_mode='tranche_of_equity'."
+                )
+            if self.tranche_fraction > self.max_equity_fraction:
+                raise ValueError("tranche_fraction must be <= max_equity_fraction.")
         return self
 
 
@@ -581,21 +595,66 @@ class PositionSizerNode:
             if self._cfg.sizing_mode == "fixed_qty":
                 assert self._cfg.fixed_quantity is not None
                 target_qty = self._cfg.fixed_quantity
+                delta = target_qty - held_qty
+            elif self._cfg.sizing_mode == "tranche_of_equity":
+                assert self._cfg.tranche_fraction is not None
+                assert self._cfg.max_equity_fraction is not None
+                bal = account.balances.get(signal.symbol.exchange.currency)
+                if bal is None or bal.total_equity <= DECIMAL_ZERO:
+                    return NodeOutput(
+                        data={
+                            "action": "hold",
+                            "hold_reason": "non_positive_equity",
+                            "symbol": signal.symbol.canonical,
+                        }
+                    )
+                max_notional = bal.total_equity * self._cfg.max_equity_fraction
+                max_qty = (max_notional / latest_close).to_integral_value(rounding=ROUND_DOWN)
+                if held_qty > DECIMAL_ZERO and held_pos is not None and held_pos.avg_cost > DECIMAL_ZERO:
+                    required_price = held_pos.avg_cost * (
+                        DECIMAL_ONE - self._cfg.min_drop_from_avg_cost_pct
+                    )
+                    if latest_close > required_price:
+                        return NodeOutput(
+                            data={
+                                "action": "hold",
+                                "hold_reason": "tranche_drop_not_reached",
+                                "symbol": signal.symbol.canonical,
+                                "latest_close": str(latest_close),
+                                "held_qty": str(held_qty),
+                            }
+                        )
+                tranche_notional = bal.total_equity * self._cfg.tranche_fraction
+                tranche_qty = (tranche_notional / latest_close).to_integral_value(
+                    rounding=ROUND_DOWN
+                )
+                target_qty = min(max_qty, held_qty + tranche_qty)
+                delta = target_qty - held_qty
             else:
                 assert self._cfg.equity_fraction is not None
                 bal = account.balances.get(signal.symbol.exchange.currency)
                 if bal is None or bal.total_equity <= DECIMAL_ZERO:
-                    return NodeOutput(data={"action": "hold", "symbol": signal.symbol.canonical})
+                    return NodeOutput(
+                        data={
+                            "action": "hold",
+                            "hold_reason": "non_positive_equity",
+                            "symbol": signal.symbol.canonical,
+                        }
+                    )
                 target_notional = bal.total_equity * self._cfg.equity_fraction
                 target_qty = (target_notional / latest_close).to_integral_value(rounding=ROUND_DOWN)
+                delta = target_qty - held_qty
 
-            delta = target_qty - held_qty
             if delta <= DECIMAL_ZERO:
+                hold_reason = "zero_target_qty" if target_qty <= DECIMAL_ZERO else "already_at_target"
                 return NodeOutput(
                     data={
                         "action": "hold",
+                        "hold_reason": hold_reason,
                         "symbol": signal.symbol.canonical,
                         "latest_close": str(latest_close),
+                        "held_qty": str(held_qty),
+                        "target_qty": str(target_qty),
                     }
                 )
             return NodeOutput(
@@ -604,6 +663,8 @@ class PositionSizerNode:
                     "symbol": signal.symbol.canonical,
                     "side": OrderSide.BUY.value,
                     "quantity": str(delta),
+                    "held_qty": str(held_qty),
+                    "target_qty": str(target_qty),
                     "reference_price": str(latest_close),
                     "rationale": signal.rationale,
                 },
@@ -615,8 +676,10 @@ class PositionSizerNode:
                 return NodeOutput(
                     data={
                         "action": "hold",
+                        "hold_reason": "no_position_to_sell",
                         "symbol": signal.symbol.canonical,
                         "latest_close": str(latest_close),
+                        "held_qty": "0",
                     }
                 )
             return NodeOutput(
@@ -625,13 +688,23 @@ class PositionSizerNode:
                     "symbol": signal.symbol.canonical,
                     "side": OrderSide.SELL.value,
                     "quantity": str(held_qty),
+                    "held_qty": str(held_qty),
+                    "target_qty": "0",
                     "reference_price": str(latest_close),
                     "rationale": signal.rationale,
                 },
                 signals=(signal,),
             )
 
-        return NodeOutput(data={"action": "hold", "symbol": signal.symbol.canonical})
+        return NodeOutput(
+            data={
+                "action": "hold",
+                "hold_reason": "condition_not_met",
+                "symbol": signal.symbol.canonical,
+                "latest_close": str(latest_close),
+                "held_qty": str(held_qty),
+            }
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -816,6 +889,7 @@ class AISignalConfig(BaseModel):
         default=Decimal("0.60"), ge=Decimal("0"), le=Decimal("1")
     )
     require_upstream_bullish: bool = False
+    non_inverting: bool = True
     backtest_behavior: Literal["pass_through", "neutral"] = "pass_through"
 
 
@@ -978,11 +1052,30 @@ class AISignalNode:
                 telemetry={"llm_error": exc.__class__.__name__},
             )
 
-        effective_dir = (
-            decision.direction
-            if decision.confidence >= self._cfg.min_confidence
-            else SignalDirection.NEUTRAL
-        )
+        guard_outcome = "confirmed"
+        if decision.confidence < self._cfg.min_confidence:
+            effective_dir = SignalDirection.NEUTRAL
+            guard_outcome = "vetoed_low_confidence"
+        elif (
+            self._cfg.non_inverting
+            and upstream_signal is not None
+            and upstream_signal.direction == SignalDirection.BULLISH
+            and decision.direction == SignalDirection.BEARISH
+        ):
+            # P0 guard: disagreeing AI vetoes entry (NEUTRAL) rather than liquidating held shares
+            effective_dir = SignalDirection.NEUTRAL
+            guard_outcome = "vetoed_non_inverting"
+        elif (
+            self._cfg.non_inverting
+            and upstream_signal is not None
+            and upstream_signal.direction == SignalDirection.BEARISH
+            and decision.direction == SignalDirection.BULLISH
+        ):
+            effective_dir = SignalDirection.NEUTRAL
+            guard_outcome = "vetoed_non_inverting"
+        else:
+            effective_dir = decision.direction
+
         sig = NodeSignal(
             symbol=symbol,
             direction=effective_dir,
@@ -994,6 +1087,12 @@ class AISignalNode:
                 "symbol": symbol.canonical,
                 "direction": effective_dir.value,
                 "confidence": str(decision.confidence),
+                "min_confidence": str(self._cfg.min_confidence),
+                "ai_model": self._cfg.model,
+                "ai_guard_outcome": guard_outcome,
+                "upstream_direction": (
+                    upstream_signal.direction.value if upstream_signal is not None else "neutral"
+                ),
                 "latest_close": latest_close,
                 "ready": True,
             },
@@ -1001,7 +1100,219 @@ class AISignalNode:
             telemetry={
                 "ai_raw_direction": decision.direction.value,
                 "ai_confidence": str(decision.confidence),
+                "ai_guard_outcome": guard_outcome,
             },
+        )
+
+
+# ---------------------------------------------------------------------------
+# 8. Deterministic Multi-Condition Logic Gate Node (AND / OR + Regime)
+# ---------------------------------------------------------------------------
+
+
+class LogicGateConfig(BaseModel):
+    """Combines 2..8 upstream signal nodes with deterministic 3-valued AND/OR semantics."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    source_node_ids: tuple[str, ...] = Field(min_length=2, max_length=8)
+    primary_node_id: str = Field(min_length=1, max_length=64)
+    operator: Literal["and", "or"] = "and"
+    bearish_policy: Literal["any", "all", "primary_only", "none"] = "any"
+
+    @model_validator(mode="after")
+    def _validate_primary(self) -> LogicGateConfig:
+        if self.primary_node_id not in self.source_node_ids:
+            raise ValueError("primary_node_id must be included in source_node_ids.")
+        return self
+
+
+@register_node("logic_gate")
+class LogicGateNode:
+    """Combines multiple technical/regime signals while preserving primary symbol metadata."""
+
+    node_type: ClassVar[str] = "logic_gate"
+    title: ClassVar[str] = "Logic Gate (AND / OR)"
+    category: ClassVar[NodeCategory] = "signal"
+    description: ClassVar[str] = (
+        "Combines multiple upstream condition or regime signals deterministically."
+    )
+    config_model: ClassVar[type[BaseModel]] = LogicGateConfig
+
+    def __init__(self, config: LogicGateConfig) -> None:
+        self._cfg = config
+
+    async def run(self, ctx: NodeContext) -> NodeOutput:
+        primary_out = ctx.inputs.get(self._cfg.primary_node_id)
+        if primary_out is None or not primary_out.signals:
+            return NodeOutput(data={"ready": False})
+        primary_sig = primary_out.signals[0]
+        latest_close = primary_out.data.get("latest_close")
+
+        directions: list[SignalDirection] = []
+        all_ready = True
+        for node_id in self._cfg.source_node_ids:
+            up = ctx.inputs.get(node_id)
+            if up is None or not up.signals:
+                all_ready = False
+                continue
+            directions.append(up.signals[0].direction)
+
+        # Evaluate bearish exit priority first (capital preservation dominates entry)
+        is_bearish = False
+        if self._cfg.bearish_policy == "any":
+            is_bearish = any(d == SignalDirection.BEARISH for d in directions)
+        elif self._cfg.bearish_policy == "all":
+            is_bearish = all_ready and bool(directions) and all(
+                d == SignalDirection.BEARISH for d in directions
+            )
+        elif self._cfg.bearish_policy == "primary_only":
+            is_bearish = primary_sig.direction == SignalDirection.BEARISH
+
+        if is_bearish:
+            direction = SignalDirection.BEARISH
+            reason = f"logic_gate({self._cfg.operator}): bearish ({self._cfg.bearish_policy})"
+        elif self._cfg.operator == "and":
+            if all_ready and bool(directions) and all(d == SignalDirection.BULLISH for d in directions):
+                direction = SignalDirection.BULLISH
+                reason = f"logic_gate(and): all {len(directions)} conditions bullish"
+            else:
+                direction = SignalDirection.NEUTRAL
+                reason = "logic_gate(and): waiting for all conditions"
+        else:
+            if any(d == SignalDirection.BULLISH for d in directions):
+                direction = SignalDirection.BULLISH
+                reason = "logic_gate(or): at least one condition bullish"
+            else:
+                direction = SignalDirection.NEUTRAL
+                reason = "logic_gate(or): no condition bullish"
+
+        sig = NodeSignal(
+            symbol=primary_sig.symbol,
+            direction=direction,
+            strength=DECIMAL_ONE if direction != SignalDirection.NEUTRAL else DECIMAL_ZERO,
+            rationale=reason,
+        )
+        return NodeOutput(
+            data={
+                "symbol": primary_sig.symbol.canonical,
+                "latest_close": latest_close,
+                "direction": direction.value,
+                "ready": True,
+            },
+            signals=(sig,),
+            telemetry={"logic_operator": self._cfg.operator},
+        )
+
+
+# ---------------------------------------------------------------------------
+# 9. Deterministic Position Guard Node (Stop-Loss / Take-Profit / Trailing Stop)
+# ---------------------------------------------------------------------------
+
+
+class PositionGuardConfig(BaseModel):
+    """Enforces deterministic stop-loss, take-profit, and trailing-stop exits on held positions."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    source_node_id: str | None = Field(default=None, min_length=1, max_length=64)
+    stop_loss_pct: Decimal | None = Field(default=None, gt=DECIMAL_ZERO, le=Decimal("0.50"))
+    take_profit_pct: Decimal | None = Field(default=None, gt=DECIMAL_ZERO, le=Decimal("5.00"))
+    trailing_stop_pct: Decimal | None = Field(default=None, gt=DECIMAL_ZERO, le=Decimal("0.50"))
+    reentry_cooldown_bars: int = Field(default=0, ge=0, le=60)
+
+    @model_validator(mode="after")
+    def _validate_any_guard(self) -> PositionGuardConfig:
+        if (
+            self.stop_loss_pct is None
+            and self.take_profit_pct is None
+            and self.trailing_stop_pct is None
+        ):
+            raise ValueError(
+                "PositionGuardConfig requires stop_loss_pct, take_profit_pct, or trailing_stop_pct."
+            )
+        return self
+
+
+@register_node("position_guard")
+class PositionGuardNode:
+    """Overrides upstream signal to BEARISH when stop-loss, trailing-stop, or take-profit fires."""
+
+    node_type: ClassVar[str] = "position_guard"
+    title: ClassVar[str] = "Position Guard (SL / TP / Trailing)"
+    category: ClassVar[NodeCategory] = "signal"
+    description: ClassVar[str] = (
+        "Monitors held position avg_cost and high_watermark to emit deterministic protective exits."
+    )
+    config_model: ClassVar[type[BaseModel]] = PositionGuardConfig
+
+    def __init__(self, config: PositionGuardConfig) -> None:
+        self._cfg = config
+
+    async def run(self, ctx: NodeContext) -> NodeOutput:
+        upstream = _select_upstream(ctx, self._cfg.source_node_id)
+        if not upstream.signals:
+            return NodeOutput(data={"ready": False})
+        upstream_sig = upstream.signals[0]
+        latest_close_raw = upstream.data.get("latest_close")
+        if latest_close_raw is None:
+            return NodeOutput(data={"ready": False, "symbol": upstream_sig.symbol.canonical})
+
+        latest_close = Decimal(str(latest_close_raw))
+        account = await ctx.portfolio.get_account_snapshot()
+        held_pos = account.position_for(upstream_sig.symbol)
+
+        guard_trigger = "none"
+        out_sig = upstream_sig
+
+        if held_pos is not None and held_pos.quantity > DECIMAL_ZERO and held_pos.avg_cost > DECIMAL_ZERO:
+            pnl_pct = (latest_close - held_pos.avg_cost) / held_pos.avg_cost
+            peak = max(
+                held_pos.avg_cost,
+                held_pos.high_watermark if held_pos.high_watermark is not None else latest_close,
+                latest_close,
+            )
+            trail_dd = (latest_close - peak) / peak if peak > DECIMAL_ZERO else DECIMAL_ZERO
+
+            # Capital preservation priority: Stop-Loss > Trailing Stop > Take-Profit
+            if self._cfg.stop_loss_pct is not None and pnl_pct <= -self._cfg.stop_loss_pct:
+                guard_trigger = "stop_loss"
+                out_sig = NodeSignal(
+                    symbol=upstream_sig.symbol,
+                    direction=SignalDirection.BEARISH,
+                    strength=DECIMAL_ONE,
+                    rationale=f"position_guard stop_loss triggered ({_q(pnl_pct)} <= -{_q(self._cfg.stop_loss_pct)})",
+                )
+            elif (
+                self._cfg.trailing_stop_pct is not None
+                and trail_dd <= -self._cfg.trailing_stop_pct
+            ):
+                guard_trigger = "trailing_stop"
+                out_sig = NodeSignal(
+                    symbol=upstream_sig.symbol,
+                    direction=SignalDirection.BEARISH,
+                    strength=DECIMAL_ONE,
+                    rationale=f"position_guard trailing_stop triggered ({_q(trail_dd)} <= -{_q(self._cfg.trailing_stop_pct)})",
+                )
+            elif self._cfg.take_profit_pct is not None and pnl_pct >= self._cfg.take_profit_pct:
+                guard_trigger = "take_profit"
+                out_sig = NodeSignal(
+                    symbol=upstream_sig.symbol,
+                    direction=SignalDirection.BEARISH,
+                    strength=DECIMAL_ONE,
+                    rationale=f"position_guard take_profit triggered ({_q(pnl_pct)} >= {_q(self._cfg.take_profit_pct)})",
+                )
+
+        return NodeOutput(
+            data={
+                "symbol": out_sig.symbol.canonical,
+                "latest_close": str(latest_close),
+                "direction": out_sig.direction.value,
+                "guard_trigger": guard_trigger,
+                "ready": True,
+            },
+            signals=(out_sig,),
+            telemetry={"guard_trigger": guard_trigger},
         )
 
 

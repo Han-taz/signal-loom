@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import json
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Literal, cast
@@ -11,6 +12,7 @@ import aiosqlite
 
 from app.domain.models import (
     ApprovalStatus,
+    Currency,
     KillSwitchState,
     OrderIntent,
     OrderRecord,
@@ -20,6 +22,15 @@ from app.domain.models import (
     Symbol,
     TradingMode,
 )
+from app.domain.receipts import (
+    DecisionOutcome,
+    DecisionReceipt,
+    EvidenceSnapshot,
+    ExecutionChannel,
+    InterventionEvent,
+    ReasonCode,
+)
+from app.workflow.models import ExecutionPolicy
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS kill_switch (
@@ -144,6 +155,91 @@ CREATE TABLE IF NOT EXISTS pending_approvals (
 
 CREATE INDEX IF NOT EXISTS idx_pending_approvals_status_created
     ON pending_approvals (status, created_at_utc DESC);
+
+CREATE TABLE IF NOT EXISTS equity_high_water_marks (
+    mode TEXT NOT NULL,
+    currency TEXT NOT NULL,
+    trading_date TEXT NOT NULL,
+    opening_equity TEXT NOT NULL,
+    peak_equity TEXT NOT NULL,
+    last_equity TEXT NOT NULL,
+    updated_at_utc TEXT NOT NULL,
+    PRIMARY KEY (mode, currency)
+);
+
+CREATE TABLE IF NOT EXISTS position_watermarks (
+    mode TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    high_watermark TEXT NOT NULL,
+    updated_at_utc TEXT NOT NULL,
+    PRIMARY KEY (mode, symbol)
+);
+
+CREATE TABLE IF NOT EXISTS evidence_snapshots (
+    evidence_hash TEXT PRIMARY KEY,
+    schema_version INTEGER NOT NULL DEFAULT 1,
+    source_kind TEXT NOT NULL DEFAULT 'workflow_run',
+    symbol TEXT,
+    latest_bar_date TEXT NOT NULL DEFAULT '',
+    is_stale INTEGER NOT NULL DEFAULT 0,
+    payload_json TEXT NOT NULL,
+    created_at_utc TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_evidence_symbol_created
+    ON evidence_snapshots (symbol, created_at_utc DESC);
+
+CREATE TABLE IF NOT EXISTS decision_receipts (
+    receipt_id TEXT PRIMARY KEY,
+    schema_version INTEGER NOT NULL DEFAULT 1,
+    run_id TEXT,
+    schedule_id TEXT,
+    workflow_id TEXT,
+    order_idempotency_key TEXT,
+    approval_id TEXT,
+    mode TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    execution_policy TEXT,
+    symbol TEXT,
+    side TEXT,
+    quantity TEXT,
+    reference_price TEXT,
+    outcome TEXT NOT NULL,
+    primary_reason_code TEXT NOT NULL,
+    reason_params_json TEXT NOT NULL DEFAULT '{}',
+    evidence_hash TEXT,
+    repeat_count INTEGER NOT NULL DEFAULT 1,
+    decided_at_utc TEXT NOT NULL,
+    last_observed_at_utc TEXT NOT NULL,
+    tags_json TEXT NOT NULL DEFAULT '[]'
+);
+
+CREATE INDEX IF NOT EXISTS idx_receipts_schedule_time
+    ON decision_receipts (schedule_id, decided_at_utc DESC);
+CREATE INDEX IF NOT EXISTS idx_receipts_workflow_time
+    ON decision_receipts (workflow_id, decided_at_utc DESC);
+CREATE INDEX IF NOT EXISTS idx_receipts_order_key
+    ON decision_receipts (order_idempotency_key);
+CREATE INDEX IF NOT EXISTS idx_receipts_approval_id
+    ON decision_receipts (approval_id);
+CREATE INDEX IF NOT EXISTS idx_receipts_outcome_time
+    ON decision_receipts (outcome, decided_at_utc DESC);
+
+CREATE TABLE IF NOT EXISTS intervention_events (
+    event_id TEXT PRIMARY KEY,
+    schedule_id TEXT,
+    workflow_id TEXT,
+    symbol TEXT,
+    kind TEXT NOT NULL,
+    linked_receipt_id TEXT,
+    order_idempotency_key TEXT,
+    approval_id TEXT,
+    reason TEXT NOT NULL DEFAULT '',
+    occurred_at_utc TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_interventions_sched_time
+    ON intervention_events (schedule_id, occurred_at_utc DESC);
 """
 
 
@@ -169,6 +265,8 @@ class StateStore:
             await conn.execute("ALTER TABLE orders ADD COLUMN filled_qty TEXT NOT NULL DEFAULT '0'")
         if "avg_fill_price" not in order_cols:
             await conn.execute("ALTER TABLE orders ADD COLUMN avg_fill_price TEXT")
+        if "reference_price" not in order_cols:
+            await conn.execute("ALTER TABLE orders ADD COLUMN reference_price TEXT")
         now_iso = datetime.now(UTC).isoformat()
         await conn.execute(
             """
@@ -244,11 +342,12 @@ class StateStore:
         async with conn.execute(
             """
             SELECT * FROM orders
-            WHERE status IN (?, ?, ?)
+            WHERE status IN (?, ?, ?, ?)
             ORDER BY created_at_utc DESC
             LIMIT ?
             """,
             (
+                OrderStatus.PENDING_SUBMIT.value,
                 OrderStatus.SUBMITTED.value,
                 OrderStatus.PARTIALLY_FILLED.value,
                 OrderStatus.UNKNOWN_SUBMIT.value,
@@ -258,6 +357,10 @@ class StateStore:
             rows = await cur.fetchall()
         return [_row_to_order(r) for r in rows]
 
+    async def list_open_orders_for_risk(self, limit: int = 500) -> list[OrderRecord]:
+        """Return non-terminal orders whose unfilled exposure must be reserved by RiskManager."""
+        return await self.list_reconcilable_orders(limit=limit)
+
     async def insert_order(self, record: OrderRecord) -> bool:
         """Insert a new OrderRecord. Returns False if idempotency_key already exists."""
         conn = self._require_conn()
@@ -265,9 +368,9 @@ class StateStore:
             """
             INSERT OR IGNORE INTO orders (
                 idempotency_key, strategy_id, run_id, symbol, side, quantity,
-                order_kind, limit_price, status, broker_order_id, filled_qty,
+                order_kind, limit_price, reference_price, status, broker_order_id, filled_qty,
                 avg_fill_price, rejection_reason, rationale, created_at_utc, updated_at_utc
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 record.idempotency_key,
@@ -278,6 +381,7 @@ class StateStore:
                 str(record.quantity),
                 record.order_kind,
                 str(record.limit_price) if record.limit_price is not None else None,
+                str(record.reference_price) if record.reference_price is not None else None,
                 record.status.value,
                 record.broker_order_id,
                 str(record.filled_qty),
@@ -902,6 +1006,440 @@ class StateStore:
         await conn.commit()
         return cur.rowcount
 
+    # ------------------------------------------------------------------
+    # Equity High-Water Marks & Position Watermarks (P0 risk persistence)
+    # ------------------------------------------------------------------
+
+    async def get_equity_hwm(
+        self, *, mode: TradingMode, currency: Currency
+    ) -> dict[str, str] | None:
+        conn = self._require_conn()
+        async with conn.execute(
+            """
+            SELECT mode, currency, trading_date, opening_equity, peak_equity,
+                   last_equity, updated_at_utc
+            FROM equity_high_water_marks
+            WHERE mode = ? AND currency = ?
+            """,
+            (mode.value, currency.value),
+        ) as cur:
+            row = await cur.fetchone()
+        if row is None:
+            return None
+        return {
+            "mode": str(row["mode"]),
+            "currency": str(row["currency"]),
+            "trading_date": str(row["trading_date"]),
+            "opening_equity": str(row["opening_equity"]),
+            "peak_equity": str(row["peak_equity"]),
+            "last_equity": str(row["last_equity"]),
+            "updated_at_utc": str(row["updated_at_utc"]),
+        }
+
+    async def upsert_equity_hwm(
+        self,
+        *,
+        mode: TradingMode,
+        currency: Currency,
+        trading_date: str,
+        opening_equity: Decimal,
+        peak_equity: Decimal,
+        last_equity: Decimal,
+        updated_at_utc: datetime,
+    ) -> None:
+        conn = self._require_conn()
+        await conn.execute(
+            """
+            INSERT INTO equity_high_water_marks (
+                mode, currency, trading_date, opening_equity, peak_equity,
+                last_equity, updated_at_utc
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(mode, currency) DO UPDATE SET
+                trading_date = excluded.trading_date,
+                opening_equity = excluded.opening_equity,
+                peak_equity = excluded.peak_equity,
+                last_equity = excluded.last_equity,
+                updated_at_utc = excluded.updated_at_utc
+            """,
+            (
+                mode.value,
+                currency.value,
+                trading_date,
+                str(opening_equity),
+                str(peak_equity),
+                str(last_equity),
+                updated_at_utc.astimezone(UTC).isoformat(),
+            ),
+        )
+        await conn.commit()
+
+    async def get_position_watermark(
+        self, *, mode: TradingMode, symbol: Symbol
+    ) -> Decimal | None:
+        conn = self._require_conn()
+        async with conn.execute(
+            """
+            SELECT high_watermark FROM position_watermarks
+            WHERE mode = ? AND symbol = ?
+            """,
+            (mode.value, symbol.canonical),
+        ) as cur:
+            row = await cur.fetchone()
+        return Decimal(str(row["high_watermark"])) if row is not None else None
+
+    async def upsert_position_watermark(
+        self,
+        *,
+        mode: TradingMode,
+        symbol: Symbol,
+        high_watermark: Decimal,
+        updated_at_utc: datetime,
+    ) -> None:
+        conn = self._require_conn()
+        await conn.execute(
+            """
+            INSERT INTO position_watermarks (mode, symbol, high_watermark, updated_at_utc)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(mode, symbol) DO UPDATE SET
+                high_watermark = excluded.high_watermark,
+                updated_at_utc = excluded.updated_at_utc
+            """,
+            (
+                mode.value,
+                symbol.canonical,
+                str(high_watermark),
+                updated_at_utc.astimezone(UTC).isoformat(),
+            ),
+        )
+        await conn.commit()
+
+    async def delete_position_watermark(self, *, mode: TradingMode, symbol: Symbol) -> None:
+        conn = self._require_conn()
+        await conn.execute(
+            "DELETE FROM position_watermarks WHERE mode = ? AND symbol = ?",
+            (mode.value, symbol.canonical),
+        )
+        await conn.commit()
+
+    # ------------------------------------------------------------------
+    # Canonical EvidenceSnapshots, DecisionReceipts & Interventions
+    # ------------------------------------------------------------------
+
+    async def save_evidence_snapshot(self, snapshot: EvidenceSnapshot) -> None:
+        conn = self._require_conn()
+        await conn.execute(
+            """
+            INSERT OR IGNORE INTO evidence_snapshots (
+                evidence_hash, schema_version, source_kind, symbol, latest_bar_date,
+                is_stale, payload_json, created_at_utc
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                snapshot.evidence_hash,
+                snapshot.schema_version,
+                snapshot.source_kind,
+                snapshot.symbol.canonical if snapshot.symbol is not None else None,
+                snapshot.latest_bar_date,
+                1 if snapshot.is_stale else 0,
+                snapshot.model_dump_json(),
+                datetime.now(UTC).isoformat(),
+            ),
+        )
+        await conn.commit()
+
+    async def get_evidence_snapshot(self, evidence_hash: str) -> EvidenceSnapshot | None:
+        conn = self._require_conn()
+        async with conn.execute(
+            "SELECT payload_json FROM evidence_snapshots WHERE evidence_hash = ?",
+            (evidence_hash,),
+        ) as cur:
+            row = await cur.fetchone()
+        if row is None:
+            return None
+        return EvidenceSnapshot.model_validate_json(str(row["payload_json"]))
+
+    async def save_receipt_with_coalescing(
+        self,
+        receipt: DecisionReceipt,
+        *,
+        evidence: EvidenceSnapshot | None = None,
+    ) -> DecisionReceipt:
+        """Persist a DecisionReceipt, coalescing identical consecutive HOLD/MARKET_CLOSED ticks."""
+        conn = self._require_conn()
+        if evidence is not None:
+            await self.save_evidence_snapshot(evidence)
+
+        coalescable = {
+            DecisionOutcome.HOLD_NO_SIGNAL,
+            DecisionOutcome.HOLD_POSITION_UNCHANGED,
+            DecisionOutcome.SKIPPED_MARKET_CLOSED,
+        }
+        if receipt.outcome in coalescable and receipt.schedule_id is not None:
+            sym_val = receipt.symbol.canonical if receipt.symbol is not None else None
+            async with conn.execute(
+                """
+                SELECT * FROM decision_receipts
+                WHERE schedule_id = ?
+                  AND COALESCE(workflow_id, '') = COALESCE(?, '')
+                  AND COALESCE(symbol, '') = COALESCE(?, '')
+                ORDER BY decided_at_utc DESC
+                LIMIT 1
+                """,
+                (receipt.schedule_id, receipt.workflow_id, sym_val),
+            ) as cur:
+                prev = await cur.fetchone()
+            if (
+                prev is not None
+                and str(prev["outcome"]) == receipt.outcome.value
+                and str(prev["primary_reason_code"]) == receipt.primary_reason_code.value
+                and (prev["evidence_hash"] or None) == receipt.evidence_hash
+                and str(prev["decided_at_utc"])[:10] == receipt.decided_at_utc.isoformat()[:10]
+            ):
+                new_count = int(prev["repeat_count"]) + 1
+                obs_iso = receipt.last_observed_at_utc.isoformat()
+                await conn.execute(
+                    """
+                    UPDATE decision_receipts
+                    SET repeat_count = ?, last_observed_at_utc = ?
+                    WHERE receipt_id = ?
+                    """,
+                    (new_count, obs_iso, str(prev["receipt_id"])),
+                )
+                await conn.commit()
+                updated = await self.get_receipt(str(prev["receipt_id"]))
+                assert updated is not None
+                return updated
+
+        await conn.execute(
+            """
+            INSERT OR REPLACE INTO decision_receipts (
+                receipt_id, schema_version, run_id, schedule_id, workflow_id,
+                order_idempotency_key, approval_id, mode, channel, execution_policy,
+                symbol, side, quantity, reference_price, outcome, primary_reason_code,
+                reason_params_json, evidence_hash, repeat_count, decided_at_utc,
+                last_observed_at_utc, tags_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                receipt.receipt_id,
+                receipt.schema_version,
+                receipt.run_id,
+                receipt.schedule_id,
+                receipt.workflow_id,
+                receipt.order_idempotency_key,
+                receipt.approval_id,
+                receipt.mode.value,
+                receipt.channel.value,
+                receipt.execution_policy.value if receipt.execution_policy is not None else None,
+                receipt.symbol.canonical if receipt.symbol is not None else None,
+                receipt.side.value if receipt.side is not None else None,
+                str(receipt.quantity) if receipt.quantity is not None else None,
+                str(receipt.reference_price) if receipt.reference_price is not None else None,
+                receipt.outcome.value,
+                receipt.primary_reason_code.value,
+                json.dumps(receipt.reason_params, sort_keys=True),
+                receipt.evidence_hash,
+                receipt.repeat_count,
+                receipt.decided_at_utc.isoformat(),
+                receipt.last_observed_at_utc.isoformat(),
+                json.dumps(list(receipt.tags)),
+            ),
+        )
+        await conn.commit()
+        return receipt
+
+    async def get_receipt(self, receipt_id: str) -> DecisionReceipt | None:
+        conn = self._require_conn()
+        async with conn.execute(
+            "SELECT * FROM decision_receipts WHERE receipt_id = ?", (receipt_id,)
+        ) as cur:
+            row = await cur.fetchone()
+        return _row_to_receipt(row) if row is not None else None
+
+    async def list_receipts(
+        self,
+        *,
+        schedule_id: str | None = None,
+        workflow_id: str | None = None,
+        symbol: str | None = None,
+        order_idempotency_key: str | None = None,
+        outcomes: tuple[DecisionOutcome, ...] | None = None,
+        since_utc: datetime | None = None,
+        limit: int = 50,
+    ) -> list[DecisionReceipt]:
+        conn = self._require_conn()
+        clauses: list[str] = []
+        params: list[object] = []
+        if schedule_id is not None:
+            clauses.append("schedule_id = ?")
+            params.append(schedule_id)
+        if workflow_id is not None:
+            clauses.append("workflow_id = ?")
+            params.append(workflow_id)
+        if symbol is not None:
+            clauses.append("symbol = ?")
+            params.append(symbol)
+        if order_idempotency_key is not None:
+            clauses.append("order_idempotency_key = ?")
+            params.append(order_idempotency_key)
+        if outcomes:
+            placeholders = ", ".join("?" for _ in outcomes)
+            clauses.append(f"outcome IN ({placeholders})")
+            params.extend(o.value for o in outcomes)
+        if since_utc is not None:
+            clauses.append("decided_at_utc >= ?")
+            params.append(since_utc.astimezone(UTC).isoformat())
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(limit)
+        async with conn.execute(
+            f"""
+            SELECT * FROM decision_receipts
+            {where_sql}
+            ORDER BY decided_at_utc DESC
+            LIMIT ?
+            """,
+            params,
+        ) as cur:
+            rows = await cur.fetchall()
+        return [_row_to_receipt(r) for r in rows]
+
+    async def update_receipt_for_order(
+        self,
+        order_idempotency_key: str,
+        *,
+        outcome: DecisionOutcome,
+        reason_params_update: dict[str, str] | None = None,
+        observed_at_utc: datetime | None = None,
+    ) -> None:
+        conn = self._require_conn()
+        async with conn.execute(
+            "SELECT receipt_id, reason_params_json FROM decision_receipts WHERE order_idempotency_key = ?",
+            (order_idempotency_key,),
+        ) as cur:
+            rows = await cur.fetchall()
+        if not rows:
+            return
+        obs = (observed_at_utc or datetime.now(UTC)).astimezone(UTC).isoformat()
+        for r in rows:
+            params_dict: dict[str, str] = json.loads(str(r["reason_params_json"]))
+            if reason_params_update:
+                params_dict.update(reason_params_update)
+            await conn.execute(
+                """
+                UPDATE decision_receipts
+                SET outcome = ?, reason_params_json = ?, last_observed_at_utc = ?
+                WHERE receipt_id = ?
+                """,
+                (outcome.value, json.dumps(params_dict, sort_keys=True), obs, str(r["receipt_id"])),
+            )
+        await conn.commit()
+
+    async def record_intervention(self, event: InterventionEvent) -> None:
+        conn = self._require_conn()
+        await conn.execute(
+            """
+            INSERT OR IGNORE INTO intervention_events (
+                event_id, schedule_id, workflow_id, symbol, kind,
+                linked_receipt_id, order_idempotency_key, approval_id,
+                reason, occurred_at_utc
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                event.event_id,
+                event.schedule_id,
+                event.workflow_id,
+                event.symbol.canonical if event.symbol is not None else None,
+                event.kind,
+                event.linked_receipt_id,
+                event.order_idempotency_key,
+                event.approval_id,
+                event.reason,
+                event.occurred_at_utc.isoformat(),
+            ),
+        )
+        await conn.commit()
+
+    async def list_interventions(
+        self,
+        *,
+        schedule_id: str | None = None,
+        workflow_id: str | None = None,
+        since_utc: datetime | None = None,
+        limit: int = 200,
+    ) -> list[InterventionEvent]:
+        conn = self._require_conn()
+        clauses: list[str] = []
+        params: list[object] = []
+        if schedule_id is not None:
+            clauses.append("schedule_id = ?")
+            params.append(schedule_id)
+        if workflow_id is not None:
+            clauses.append("workflow_id = ?")
+            params.append(workflow_id)
+        if since_utc is not None:
+            clauses.append("occurred_at_utc >= ?")
+            params.append(since_utc.astimezone(UTC).isoformat())
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(limit)
+        async with conn.execute(
+            f"""
+            SELECT * FROM intervention_events
+            {where_sql}
+            ORDER BY occurred_at_utc DESC
+            LIMIT ?
+            """,
+            params,
+        ) as cur:
+            rows = await cur.fetchall()
+        return [_row_to_intervention(r) for r in rows]
+
+    async def prune_receipts(
+        self,
+        *,
+        now_utc: datetime | None = None,
+        retention_days: int = 90,
+    ) -> int:
+        """Delete expired receipts not linked to open orders and GC unreferenced evidence."""
+        conn = self._require_conn()
+        cutoff = (
+            (now_utc or datetime.now(UTC)).astimezone(UTC) - timedelta(days=retention_days)
+        ).isoformat()
+        cur = await conn.execute(
+            """
+            DELETE FROM decision_receipts
+            WHERE decided_at_utc < ?
+              AND (
+                  order_idempotency_key IS NULL
+                  OR order_idempotency_key NOT IN (
+                      SELECT idempotency_key FROM orders
+                      WHERE status IN (?, ?, ?, ?)
+                  )
+              )
+            """,
+            (
+                cutoff,
+                OrderStatus.PENDING_SUBMIT.value,
+                OrderStatus.SUBMITTED.value,
+                OrderStatus.PARTIALLY_FILLED.value,
+                OrderStatus.UNKNOWN_SUBMIT.value,
+            ),
+        )
+        deleted = cur.rowcount
+        await conn.execute(
+            """
+            DELETE FROM evidence_snapshots
+            WHERE evidence_hash NOT IN (
+                SELECT DISTINCT evidence_hash FROM decision_receipts
+                WHERE evidence_hash IS NOT NULL
+            )
+            AND source_kind = 'workflow_run'
+            AND created_at_utc < ?
+            """,
+            (cutoff,),
+        )
+        await conn.commit()
+        return deleted
+
 
 def _row_to_schedule_dict(row: aiosqlite.Row) -> dict[str, object]:
     return {
@@ -925,6 +1463,8 @@ def _row_to_schedule_dict(row: aiosqlite.Row) -> dict[str, object]:
 def _row_to_order(row: aiosqlite.Row) -> OrderRecord:
     order_kind = cast(Literal["market", "limit"], str(row["order_kind"]))
     raw_limit = row["limit_price"]
+    row_cols = set(row.keys())
+    raw_ref = row["reference_price"] if "reference_price" in row_cols else None
     raw_filled = row["filled_qty"]
     raw_avg = row["avg_fill_price"]
     return OrderRecord(
@@ -936,6 +1476,7 @@ def _row_to_order(row: aiosqlite.Row) -> OrderRecord:
         quantity=Decimal(str(row["quantity"])),
         order_kind=order_kind,
         limit_price=Decimal(str(raw_limit)) if raw_limit is not None else None,
+        reference_price=Decimal(str(raw_ref)) if raw_ref is not None else None,
         status=OrderStatus(str(row["status"])),
         broker_order_id=(
             str(row["broker_order_id"]) if row["broker_order_id"] is not None else None
@@ -948,6 +1489,79 @@ def _row_to_order(row: aiosqlite.Row) -> OrderRecord:
         rationale=str(row["rationale"]),
         created_at_utc=datetime.fromisoformat(str(row["created_at_utc"])),
         updated_at_utc=datetime.fromisoformat(str(row["updated_at_utc"])),
+    )
+
+
+def _row_to_receipt(row: aiosqlite.Row) -> DecisionReceipt:
+    raw_sym = row["symbol"]
+    raw_side = row["side"]
+    raw_qty = row["quantity"]
+    raw_ref = row["reference_price"]
+    raw_policy = row["execution_policy"]
+    raw_params = json.loads(str(row["reason_params_json"]))
+    raw_tags = json.loads(str(row["tags_json"]))
+    return DecisionReceipt(
+        schema_version=1,
+        receipt_id=str(row["receipt_id"]),
+        run_id=str(row["run_id"]) if row["run_id"] is not None else None,
+        schedule_id=str(row["schedule_id"]) if row["schedule_id"] is not None else None,
+        workflow_id=str(row["workflow_id"]) if row["workflow_id"] is not None else None,
+        order_idempotency_key=(
+            str(row["order_idempotency_key"])
+            if row["order_idempotency_key"] is not None
+            else None
+        ),
+        approval_id=str(row["approval_id"]) if row["approval_id"] is not None else None,
+        mode=TradingMode(str(row["mode"])),
+        channel=ExecutionChannel(str(row["channel"])),
+        execution_policy=ExecutionPolicy(str(raw_policy)) if raw_policy is not None else None,
+        symbol=Symbol.parse(str(raw_sym)) if raw_sym is not None else None,
+        side=OrderSide(str(raw_side)) if raw_side is not None else None,
+        quantity=Decimal(str(raw_qty)) if raw_qty is not None else None,
+        reference_price=Decimal(str(raw_ref)) if raw_ref is not None else None,
+        outcome=DecisionOutcome(str(row["outcome"])),
+        primary_reason_code=ReasonCode(str(row["primary_reason_code"])),
+        reason_params={str(k): str(v) for k, v in raw_params.items()},
+        evidence_hash=str(row["evidence_hash"]) if row["evidence_hash"] is not None else None,
+        repeat_count=int(row["repeat_count"]),
+        decided_at_utc=datetime.fromisoformat(str(row["decided_at_utc"])),
+        last_observed_at_utc=datetime.fromisoformat(str(row["last_observed_at_utc"])),
+        tags=tuple(str(t) for t in raw_tags),
+    )
+
+
+def _row_to_intervention(row: aiosqlite.Row) -> InterventionEvent:
+    raw_sym = row["symbol"]
+    kind = cast(
+        Literal[
+            "schedule_paused",
+            "schedule_resumed",
+            "kill_switch_on",
+            "kill_switch_off",
+            "approval_declined",
+            "approval_expired",
+            "manual_order",
+            "manual_cancel",
+        ],
+        str(row["kind"]),
+    )
+    return InterventionEvent(
+        event_id=str(row["event_id"]),
+        schedule_id=str(row["schedule_id"]) if row["schedule_id"] is not None else None,
+        workflow_id=str(row["workflow_id"]) if row["workflow_id"] is not None else None,
+        symbol=Symbol.parse(str(raw_sym)) if raw_sym is not None else None,
+        kind=kind,
+        linked_receipt_id=(
+            str(row["linked_receipt_id"]) if row["linked_receipt_id"] is not None else None
+        ),
+        order_idempotency_key=(
+            str(row["order_idempotency_key"])
+            if row["order_idempotency_key"] is not None
+            else None
+        ),
+        approval_id=str(row["approval_id"]) if row["approval_id"] is not None else None,
+        reason=str(row["reason"]),
+        occurred_at_utc=datetime.fromisoformat(str(row["occurred_at_utc"])),
     )
 
 
