@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -241,8 +241,7 @@ describe("AIProvidersPanel pre-save connection test & Codex OAuth flow", () => {
 
     // Save requires connection test first even for local server
     expect(saveBtn).toHaveAttribute("aria-disabled", "true");
-    await user.clear(urlInput);
-    await user.type(urlInput, "http://192.168.1.50:11434");
+    fireEvent.change(urlInput, { target: { value: "http://192.168.1.50:11434" } });
     await user.click(testBtn);
     expect(await screen.findByTestId("test-ok-ollama")).toHaveTextContent("ollama/qwen3:32b");
     expect(saveBtn).not.toHaveAttribute("aria-disabled", "true");

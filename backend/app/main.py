@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 from app.ai.hub import MultiProviderLLMHub
 from app.ai.models import AIProviderError
 from app.api.ai_routes import ai_router
+from app.api.copilot_routes import copilot_router
 from app.api.dna_routes import router as dna_router
 from app.api.radar_routes import router as radar_router
 from app.api.receipt_routes import router as receipt_router
@@ -24,6 +25,8 @@ from app.api.smart_money_routes import router as smart_money_router
 from app.brokers.base import BrokerAdapter
 from app.brokers.kis.adapter import KISAdapter, KISCredentials
 from app.config import Settings
+from app.copilot.proposals import WorkflowPatchProposalStore
+from app.copilot.service import CopilotService
 from app.db.store import StateStore
 from app.domain.errors import (
     BrokerAuthError,
@@ -33,6 +36,8 @@ from app.domain.errors import (
     KillSwitchActiveError,
     LiveTradingDisabledError,
     RiskRejectedError,
+    WorkflowDependencyConflictError,
+    WorkflowRevisionConflictError,
     WorkflowValidationError,
 )
 from app.domain.models import TradingMode
@@ -169,6 +174,12 @@ def create_app(
             sleep_digest=sleep_digest_service,
         )
         app.state.ai_hub = ai_hub
+        app.state.copilot_service = CopilotService(
+            store=active_store,
+            proposals=WorkflowPatchProposalStore(),
+            llm=active_llm,
+            quote_lookup=active_broker.get_quote,
+        )
         app.state.risk_limits_service = risk_limits_service
         app.state.risk_xray_service = risk_xray_service
         app.state.radar = radar_service
@@ -242,6 +253,24 @@ def create_app(
             content={"code": exc.code, "message": str(exc), "detail": exc.reasons},
         )
 
+    @app.exception_handler(WorkflowRevisionConflictError)
+    async def _on_workflow_revision_conflict(
+        _request: Request, exc: WorkflowRevisionConflictError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            content={"code": exc.code, "message": str(exc), "detail": None},
+        )
+
+    @app.exception_handler(WorkflowDependencyConflictError)
+    async def _on_workflow_dependency_conflict(
+        _request: Request, exc: WorkflowDependencyConflictError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            content={"code": exc.code, "message": str(exc), "detail": exc.schedule_ids},
+        )
+
     @app.exception_handler(LiveTradingDisabledError)
     async def _on_live_disabled(_request: Request, exc: LiveTradingDisabledError) -> JSONResponse:
         return JSONResponse(
@@ -297,6 +326,7 @@ def create_app(
 
     app.include_router(router)
     app.include_router(ai_router)
+    app.include_router(copilot_router)
     app.include_router(radar_router)
     app.include_router(receipt_router)
     app.include_router(dna_router)
