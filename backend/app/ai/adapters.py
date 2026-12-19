@@ -61,6 +61,8 @@ CURATED_PROVIDER_MODELS: dict[AIProviderId, tuple[tuple[str, str], ...]] = {
         ("glm-4.5-air", "GLM-4.5 Air"),
         ("glm-4-plus", "GLM-4 Plus"),
     ),
+    "ollama": (),
+    "local_openai": (),
     "litellm": (),
 }
 
@@ -173,8 +175,8 @@ class OpenAICompatibleAdapter:
         return self._provider_id
 
     def _endpoint(self, suffix: str) -> str:
-        # For LiteLLM or bare host URLs lacking version prefix, append `/v1`
-        if self._provider_id == "litellm" and not (
+        # For LiteLLM / self-hosted servers lacking version prefix, append `/v1`
+        if self._provider_id in {"litellm", "local_openai"} and not (
             self._base_url.endswith("/v1") or "/v1/" in self._base_url
         ):
             return f"{self._base_url}/v1{suffix}"
@@ -285,6 +287,152 @@ class OpenAICompatibleAdapter:
             content = "".join(parts)
         if not isinstance(content, str) or not content.strip():
             raise AIProviderError("provider_error", f"{self._provider_id}: Empty completion response.", status_code=502)
+        return content
+
+
+class OllamaAdapter:
+    """Adapter for Ollama local/homelab servers (`/api/tags` + OpenAI-compatible `/v1/chat/completions`)."""
+
+    def __init__(
+        self,
+        *,
+        base_url: str | None = None,
+        api_key: str = "",
+        timeout_seconds: float = 30.0,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> None:
+        raw_url = (base_url or DEFAULT_PROVIDER_BASE_URLS["ollama"]).strip()
+        if not raw_url:
+            raise AIProviderError("invalid_input", "ollama: Base URL is required.")
+        normalized = validate_provider_url(raw_url)
+        if normalized.endswith("/v1"):
+            normalized = normalized[:-3].rstrip("/")
+        self._base_url = normalized
+        self._api_key = api_key.strip()
+        self._owns_client = http_client is None
+        self._client = http_client or httpx.AsyncClient(timeout=max(5.0, timeout_seconds))
+
+    @property
+    def provider_id(self) -> AIProviderId:
+        return "ollama"
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"content-type": "application/json"}
+        if self._api_key:
+            headers["authorization"] = f"Bearer {self._api_key}"
+        return headers
+
+    async def close(self) -> None:
+        if self._owns_client:
+            await self._client.aclose()
+
+    async def list_models(self) -> list[ProviderModelInfo]:
+        try:
+            resp = await self._client.get(f"{self._base_url}/api/tags", headers=self._headers())
+        except httpx.TimeoutException as exc:
+            raise AIProviderError("provider_error", "ollama: Connection timed out.", status_code=504) from exc
+        except httpx.HTTPError as exc:
+            raise AIProviderError(
+                "provider_error",
+                "ollama: Could not reach Ollama server. Check URL and ensure Ollama is running.",
+                status_code=502,
+            ) from exc
+
+        if resp.status_code in {401, 403}:
+            _raise_http_status_error("ollama", resp.status_code)
+        if resp.status_code >= 400:
+            # Fallback to OpenAI-compatible `/v1/models`
+            try:
+                v1_resp = await self._client.get(f"{self._base_url}/v1/models", headers=self._headers())
+            except httpx.HTTPError as exc:
+                raise AIProviderError("provider_error", "ollama: Could not reach Ollama server.", status_code=502) from exc
+            if v1_resp.status_code >= 400:
+                _raise_http_status_error("ollama", v1_resp.status_code)
+            try:
+                v1_payload: Any = v1_resp.json()
+            except ValueError:
+                return []
+            raw_v1 = v1_payload.get("data") if isinstance(v1_payload, dict) else None
+            if not isinstance(raw_v1, list):
+                return []
+            found = [
+                _model_info("ollama", str(item["id"]).strip(), str(item["id"]).strip())
+                for item in raw_v1
+                if isinstance(item, dict)
+                and isinstance(item.get("id"), str)
+                and is_selectable_chat_model(str(item["id"]))
+            ]
+            found.sort(key=lambda m: m.model)
+            return found
+
+        try:
+            payload: Any = resp.json()
+        except ValueError:
+            return []
+
+        raw_models = payload.get("models") if isinstance(payload, dict) else None
+        if not isinstance(raw_models, list):
+            return []
+
+        models: list[ProviderModelInfo] = []
+        seen: set[str] = set()
+        for item in raw_models:
+            if not isinstance(item, dict):
+                continue
+            raw_name = item.get("name") or item.get("model")
+            if not isinstance(raw_name, str):
+                continue
+            mid = raw_name.strip()
+            if not mid or mid in seen or not is_selectable_chat_model(mid):
+                continue
+            seen.add(mid)
+            models.append(_model_info("ollama", mid, mid))
+        models.sort(key=lambda m: m.model)
+        return models
+
+    async def complete_text(
+        self,
+        *,
+        model: str,
+        system_prompt: str,
+        user_prompt: str,
+        json_mode: bool = False,
+        max_tokens: int = 1024,
+    ) -> str:
+        body: dict[str, Any] = {
+            "model": model,
+            "stream": False,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            "options": {"temperature": 0, "num_predict": max_tokens},
+        }
+        if json_mode:
+            body["format"] = "json"
+        try:
+            resp = await self._client.post(
+                f"{self._base_url}/api/chat",
+                headers=self._headers(),
+                json=body,
+            )
+        except httpx.TimeoutException as exc:
+            raise AIProviderError("provider_error", "ollama: Request timed out.", status_code=504) from exc
+        except httpx.HTTPError as exc:
+            raise AIProviderError("provider_error", "ollama: Could not reach Ollama server.", status_code=502) from exc
+
+        if resp.status_code >= 400:
+            _raise_http_status_error("ollama", resp.status_code)
+
+        try:
+            data: Any = resp.json()
+        except ValueError as exc:
+            raise AIProviderError("provider_error", "ollama: Invalid JSON response.", status_code=502) from exc
+
+        msg = data.get("message") if isinstance(data, dict) else None
+        content = msg.get("content") if isinstance(msg, dict) else None
+        if not isinstance(content, str) or not content.strip():
+            raise AIProviderError("provider_error", "ollama: Empty completion response.", status_code=502)
         return content
 
 

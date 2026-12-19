@@ -18,6 +18,7 @@ from app.ai.adapters import (
     AnthropicAdapter,
     CodexAdapter,
     GeminiAdapter,
+    OllamaAdapter,
     OpenAICompatibleAdapter,
 )
 from app.ai.codex_auth import (
@@ -175,6 +176,8 @@ class MultiProviderLLMHub:
             if entry.token_path:
                 return "token_path"
             return None
+        if pid in {"ollama", "local_openai"}:
+            return "stored" if entry.base_url else None
         if pid == "litellm":
             if entry.api_key or entry.base_url:
                 return "stored"
@@ -212,6 +215,29 @@ class MultiProviderLLMHub:
                     http_client=self._shared_http_client,
                 )
             return None
+
+        if pid == "ollama":
+            eff_base = (base_url or "").strip()
+            if not eff_base:
+                return None
+            return OllamaAdapter(
+                base_url=eff_base,
+                api_key=(api_key or "").strip(),
+                timeout_seconds=self._timeout_seconds,
+                http_client=self._shared_http_client,
+            )
+
+        if pid == "local_openai":
+            eff_base = (base_url or "").strip()
+            if not eff_base:
+                return None
+            return OpenAICompatibleAdapter(
+                provider_id="local_openai",
+                api_key=(api_key or "").strip(),
+                base_url=eff_base,
+                timeout_seconds=self._timeout_seconds,
+                http_client=self._shared_http_client,
+            )
 
         if pid == "litellm":
             eff_base = (base_url or "").strip() or (self._env_litellm_base_url if use_env_fallback else "")
@@ -295,6 +321,28 @@ class MultiProviderLLMHub:
                 cleaned_url = patch.base_url.strip()
                 next_base = validate_provider_url(cleaned_url) if cleaned_url else None
             next_providers[pid] = _StoredProviderEntry(token_path=next_token_path, base_url=next_base)
+        elif pid in {"ollama", "local_openai"}:
+            next_base = current_entry.base_url
+            next_key = current_entry.api_key
+            changing_base = False
+            if patch.base_url is not None:
+                cleaned_url = patch.base_url.strip()
+                candidate_base = validate_provider_url(cleaned_url) if cleaned_url else None
+                if candidate_base != current_entry.base_url:
+                    changing_base = True
+                    next_base = candidate_base
+            if changing_base and next_base is not None and current_entry.api_key and patch.api_key is None:
+                raise AIProviderError(
+                    "invalid_input",
+                    "Changing Base URL while an auth token is stored requires re-entering or clearing the token.",
+                    status_code=422,
+                )
+            if patch.api_key is not None:
+                cleaned_key = patch.api_key.strip()
+                next_key = cleaned_key or None
+            if next_base is None:
+                next_key = None
+            next_providers[pid] = _StoredProviderEntry(api_key=next_key, base_url=next_base)
         else:
             next_key = current_entry.api_key
             next_base = current_entry.base_url
@@ -468,6 +516,8 @@ class MultiProviderLLMHub:
                     if candidate.base_url and candidate.base_url.strip()
                     else (entry.base_url if candidate.base_url is None else None)
                 )
+                if pid in {"ollama", "local_openai"} and not eff_base:
+                    eff_base = DEFAULT_PROVIDER_BASE_URLS[pid]
                 ephemeral_adapter = self._build_adapter(
                     pid,
                     api_key=eff_key,

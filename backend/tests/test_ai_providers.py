@@ -14,8 +14,19 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app.ai.adapters import AnthropicAdapter, CodexAdapter, GeminiAdapter, OpenAICompatibleAdapter
-from app.ai.codex_auth import CodexDeviceLoginManager, check_token_path_in_home, write_codex_signin
+from app.ai.adapters import (
+    AnthropicAdapter,
+    CodexAdapter,
+    GeminiAdapter,
+    OllamaAdapter,
+    OpenAICompatibleAdapter,
+)
+from app.ai.codex_auth import (
+    CodexDeviceLoginManager,
+    check_token_path_in_home,
+    validate_provider_url,
+    write_codex_signin,
+)
 from app.ai.hub import MultiProviderLLMHub
 from app.ai.models import AIProviderError, AISettingsPatch, ProviderCredentialsPatch
 from app.brokers.base import BrokerAdapter
@@ -147,6 +158,16 @@ async def test_anti_exfiltration_and_url_security_rejections(tmp_path: Path) -> 
                 ProviderCredentialsPatch(api_key="sk-ds", base_url="http://evil.example.com/v1"),
             )
         assert exc_http.value.code == "invalid_input"
+
+        # Reject cloud metadata / link-local IP even over https or http
+        with pytest.raises(AIProviderError) as exc_meta:
+            validate_provider_url("http://169.254.169.254/latest/meta-data")
+        assert exc_meta.value.code == "invalid_input"
+
+        # Allow private LAN & Tailscale HTTP URLs for homelab/self-hosted servers
+        assert validate_provider_url("http://192.168.1.50:11434/") == "http://192.168.1.50:11434"
+        assert validate_provider_url("http://100.64.10.2:8000/v1") == "http://100.64.10.2:8000/v1"
+        assert validate_provider_url("http://gpu-box.tail123.ts.net:11434") == "http://gpu-box.tail123.ts.net:11434"
 
         # Reject Codex token path outside $HOME
         with pytest.raises(AIProviderError) as exc_path:
@@ -337,7 +358,17 @@ def test_ai_provider_routes_and_unified_llm_models_api(tmp_path: Path) -> None:
         data0 = r0.json()
         assert data0["default_model"] is None
         ids = [p["id"] for p in data0["providers"]]
-        assert ids == ["codex", "openai", "gemini", "anthropic", "deepseek", "glm", "litellm"]
+        assert ids == [
+            "codex",
+            "openai",
+            "gemini",
+            "anthropic",
+            "deepseek",
+            "glm",
+            "ollama",
+            "local_openai",
+            "litellm",
+        ]
         assert all(p["configured"] is False for p in data0["providers"])
 
         # /llm/models reports unconfigured when no provider is connected
@@ -376,4 +407,55 @@ def test_ai_provider_routes_and_unified_llm_models_api(tmp_path: Path) -> None:
         good_default = client.put("/api/v1/ai/settings", json={"default_model": "codex/gpt-5.4"})
         assert good_default.status_code == 200
         assert good_default.json()["default_model"] == "codex/gpt-5.4"
-        hub.update_settings(AISettingsPatch(default_model=None))
+        assert hub.update_settings(AISettingsPatch(default_model=None)).default_model is None
+
+
+@pytest.mark.asyncio
+async def test_ollama_and_self_hosted_local_servers_without_api_key(tmp_path: Path) -> None:
+    def local_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.host == "192.168.1.50" and req.url.path == "/api/tags":
+            assert "authorization" not in req.headers
+            return httpx.Response(
+                200,
+                json={"models": [{"name": "qwen3:32b"}, {"name": "nomic-embed-text"}]},
+            )
+        if req.url.host == "192.168.1.50" and req.url.path == "/api/chat":
+            return httpx.Response(200, json={"message": {"content": "ok"}})
+        if req.url.host == "127.0.0.1" and req.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "vllm-deepseek-r1"}]})
+        if req.url.host == "127.0.0.1" and req.url.path == "/v1/chat/completions":
+            return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(local_handler)) as client:
+        # Direct OllamaAdapter check (filters out embedding model)
+        ollama = OllamaAdapter(base_url="http://192.168.1.50:11434", http_client=client)
+        o_models = await ollama.list_models()
+        assert [m.ref for m in o_models] == ["ollama/qwen3:32b"]
+        assert await ollama.complete_text(model="qwen3:32b", system_prompt="s", user_prompt="u") == "ok"
+
+        hub = MultiProviderLLMHub(data_dir=tmp_path, http_client=client)
+        try:
+            # Test & save Ollama without any API key
+            res_o = await hub.test_connection(
+                "ollama",
+                candidate=ProviderCredentialsPatch(base_url="http://192.168.1.50:11434"),
+            )
+            assert res_o.ok is True
+            assert res_o.tested_model == "ollama/qwen3:32b"
+            hub.update_credentials("ollama", ProviderCredentialsPatch(base_url="http://192.168.1.50:11434"))
+
+            # Test & save self-hosted vLLM/LM Studio without any API key
+            res_l = await hub.test_connection(
+                "local_openai",
+                candidate=ProviderCredentialsPatch(base_url="http://127.0.0.1:8000"),
+            )
+            assert res_l.ok is True
+            assert res_l.tested_model == "local_openai/vllm-deepseek-r1"
+            hub.update_credentials("local_openai", ProviderCredentialsPatch(base_url="http://127.0.0.1:8000"))
+
+            all_models = await hub.list_models(refresh=True)
+            assert "ollama/qwen3:32b" in all_models
+            assert "local_openai/vllm-deepseek-r1" in all_models
+        finally:
+            await hub.close()

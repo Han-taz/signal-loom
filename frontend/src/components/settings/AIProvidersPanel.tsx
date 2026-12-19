@@ -42,6 +42,8 @@ const PROVIDER_HINTS_KO: Record<string, string> = {
   anthropic: "Anthropic API 키 (sk-ant-...)로 Claude Sonnet / Opus / Haiku 모델을 사용합니다.",
   deepseek: "DeepSeek API 키로 DeepSeek V3 / R1 모델을 사용합니다.",
   glm: "Zhipu GLM (Z.ai) API 키로 GLM-4.5 계열 모델을 사용합니다.",
+  ollama: "로컬 또는 홈랩(LAN/Tailscale) Ollama 서버 URL로 설치된 오픈소스 모델을 API 키 없이 연결합니다.",
+  local_openai: "vLLM · LM Studio · llama.cpp 등 자체 서빙 OpenAI 호환 서버 URL을 연결합니다 (API 키 선택).",
   litellm: "LiteLLM 프록시 또는 OpenAI 호환 커스텀 게이트웨이 URL과 키를 등록합니다.",
 };
 
@@ -52,6 +54,8 @@ const PROVIDER_HINTS_EN: Record<string, string> = {
   anthropic: "Use Claude Sonnet / Opus / Haiku models with an Anthropic API key.",
   deepseek: "Use DeepSeek V3 / R1 models with a DeepSeek API key.",
   glm: "Use Zhipu GLM-4.5 models (supports open.bigmodel.cn or api.z.ai).",
+  ollama: "Connect a local or homelab/Tailscale Ollama server (no API key required).",
+  local_openai: "Connect any self-hosted OpenAI-compatible server (vLLM, LM Studio, llama.cpp).",
   litellm: "Connect a LiteLLM proxy or any OpenAI-compatible gateway URL.",
 };
 
@@ -68,6 +72,7 @@ function ProviderConfigCard({
   const ko = locale === "ko";
   const fieldId = useId();
   const isCodex = provider.id === "codex";
+  const isLocalServer = provider.auth_kind === "local_server";
   const isLiteLlm = provider.id === "litellm";
 
   const [apiKey, setApiKey] = useState("");
@@ -103,16 +108,18 @@ function ProviderConfigCard({
 
   const hasUnsavedInput = isCodex
     ? trimmedPath !== (provider.token_path ?? "") || urlChanged
-    : trimmedKey.length > 0 || urlChanged;
+    : isLocalServer
+      ? trimmedUrl.length > 0 && (!provider.configured || urlChanged || trimmedKey.length > 0)
+      : trimmedKey.length > 0 || urlChanged;
 
   const canRunTest = isCodex
     ? provider.configured || trimmedPath.length > 0
-    : trimmedKey.length > 0 || (provider.configured && !urlChanged);
+    : isLocalServer
+      ? trimmedUrl.length > 0
+      : trimmedKey.length > 0 || (provider.configured && !urlChanged);
 
-  // API-key providers REQUIRE passing connection test on the exact unsaved input before registering
-  const canSave = isCodex
-    ? hasUnsavedInput && isVerifiedForCurrentInput
-    : hasUnsavedInput && isVerifiedForCurrentInput;
+  // API-key and local-server providers REQUIRE passing connection test on exact unsaved input before registering
+  const canSave = hasUnsavedInput && isVerifiedForCurrentInput;
 
   function buildCandidatePatch(): ProviderCredentialsPatch | undefined {
     if (isCodex) {
@@ -127,6 +134,10 @@ function ProviderConfigCard({
     }
     const patch: ProviderCredentialsPatch = {};
     if (trimmedKey) patch.api_key = trimmedKey;
+    if (isLocalServer) {
+      if (trimmedUrl) patch.base_url = trimmedUrl;
+      return Object.keys(patch).length > 0 ? patch : undefined;
+    }
     if (urlChanged) patch.base_url = trimmedUrl;
     if (isLiteLlm && trimmedUrl && !patch.base_url) {
       patch.base_url = trimmedUrl;
@@ -137,7 +148,7 @@ function ProviderConfigCard({
   async function handleTest() {
     setError(null);
     setNotice(null);
-    if (!isCodex && urlChanged && !trimmedKey && provider.configured) {
+    if (!isCodex && !isLocalServer && urlChanged && !trimmedKey && provider.configured) {
       setError(
         ko
           ? "Base URL을 변경할 때는 보안을 위해 API 키를 함께 다시 입력해야 합니다."
@@ -145,8 +156,10 @@ function ProviderConfigCard({
       );
       return;
     }
-    if (isLiteLlm && !trimmedUrl) {
-      setError(ko ? "LiteLLM Base URL을 먼저 입력해 주세요." : "Enter a LiteLLM Base URL first.");
+    if ((isLiteLlm || isLocalServer) && !trimmedUrl) {
+      setError(
+        ko ? "서버 Base URL을 먼저 입력해 주세요." : "Enter a server Base URL first.",
+      );
       return;
     }
     setBusy("test");
@@ -197,7 +210,11 @@ function ProviderConfigCard({
     try {
       await client.updateAiProviderCredentials(
         provider.id,
-        isCodex ? { token_path: "" } : { api_key: "" },
+        isCodex
+          ? { token_path: "" }
+          : isLocalServer
+            ? { base_url: "", api_key: "" }
+            : { api_key: "" },
       );
       setApiKey("");
       setTokenPath("");
@@ -219,9 +236,13 @@ function ProviderConfigCard({
         : provider.configured_via === "token_path"
           ? "CLI Token"
           : provider.configured_via === "stored"
-            ? ko
-              ? "API 키 등록됨"
-              : "API key saved"
+            ? isLocalServer
+              ? ko
+                ? "로컬 서버 연결됨"
+                : "Server connected"
+              : ko
+                ? "API 키 등록됨"
+                : "API key saved"
             : null;
 
   return (
@@ -364,46 +385,18 @@ function ProviderConfigCard({
           <VStack gap={3}>
             <div className="grid gap-2 md:grid-cols-2">
               <div className="space-y-1">
-                <Label htmlFor={`${fieldId}-key`}>
-                  <span className="inline-flex items-center gap-1">
-                    <KeyRound size={12} />
-                    {ko ? "API 키 (저장 전용 · 절대 노출 안 됨)" : "API Key (write-only)"}
-                  </span>
-                </Label>
-                <Input
-                  id={`${fieldId}-key`}
-                  type="password"
-                  autoComplete="off"
-                  data-testid={`input-apikey-${provider.id}`}
-                  value={apiKey}
-                  placeholder={
-                    provider.configured
-                      ? ko
-                        ? "등록됨 (변경 시 새 키 입력)"
-                        : "Configured (enter new key to rotate)"
-                      : ko
-                        ? "API 키를 입력하세요"
-                        : "Enter API key"
-                  }
-                  onChange={(e) => {
-                    setApiKey(e.target.value);
-                    setVerifiedFingerprint(null);
-                    setTestResult(null);
-                    setError(null);
-                    setNotice(null);
-                  }}
-                />
-              </div>
-
-              <div className="space-y-1">
                 <Label htmlFor={`${fieldId}-url`}>
-                  {isLiteLlm
+                  {isLocalServer
                     ? ko
-                      ? "LiteLLM / 게이트웨이 Base URL (필수)"
-                      : "LiteLLM / Gateway Base URL (required)"
-                    : ko
-                      ? "Base URL (선택 · 기본값 사용 권장)"
-                      : "Base URL (optional)"}
+                      ? "서버 Base URL (필수 · 로컬/LAN/Tailscale 허용)"
+                      : "Server Base URL (required · localhost/LAN/Tailscale)"
+                    : isLiteLlm
+                      ? ko
+                        ? "LiteLLM / 게이트웨이 Base URL (필수)"
+                        : "LiteLLM / Gateway Base URL (required)"
+                      : ko
+                        ? "Base URL (선택 · 기본값 사용 권장)"
+                        : "Base URL (optional)"}
                 </Label>
                 <Input
                   id={`${fieldId}-url`}
@@ -415,6 +408,48 @@ function ProviderConfigCard({
                   }
                   onChange={(e) => {
                     setBaseUrl(e.target.value);
+                    setVerifiedFingerprint(null);
+                    setTestResult(null);
+                    setError(null);
+                    setNotice(null);
+                  }}
+                />
+              </div>
+
+              <div className="space-y-1">
+                <Label htmlFor={`${fieldId}-key`}>
+                  <span className="inline-flex items-center gap-1">
+                    <KeyRound size={12} />
+                    {isLocalServer
+                      ? ko
+                        ? "인증 토큰 / API 키 (선택 · 로컬 Ollama는 비워두세요)"
+                        : "Auth token / API Key (optional)"
+                      : ko
+                        ? "API 키 (저장 전용 · 절대 노출 안 됨)"
+                        : "API Key (write-only)"}
+                  </span>
+                </Label>
+                <Input
+                  id={`${fieldId}-key`}
+                  type="password"
+                  autoComplete="off"
+                  data-testid={`input-apikey-${provider.id}`}
+                  value={apiKey}
+                  placeholder={
+                    isLocalServer
+                      ? ko
+                        ? "인증이 필요한 경우에만 입력"
+                        : "Optional (leave blank for local Ollama)"
+                      : provider.configured
+                        ? ko
+                          ? "등록됨 (변경 시 새 키 입력)"
+                          : "Configured (enter new key to rotate)"
+                        : ko
+                          ? "API 키를 입력하세요"
+                          : "Enter API key"
+                  }
+                  onChange={(e) => {
+                    setApiKey(e.target.value);
                     setVerifiedFingerprint(null);
                     setTestResult(null);
                     setError(null);
@@ -455,16 +490,20 @@ function ProviderConfigCard({
                     ? ko
                       ? "등록 중…"
                       : "Saving…"
-                    : ko
-                      ? "키 등록"
-                      : "Register key"
+                    : isLocalServer
+                      ? ko
+                        ? "서버 등록"
+                        : "Register server"
+                      : ko
+                        ? "키 등록"
+                        : "Register key"
                 }
                 onClick={() => void handleSave()}
               />
               {hasUnsavedInput && !isVerifiedForCurrentInput && (
                 <Text size="sm" color="secondary" data-testid={`test-required-hint-${provider.id}`}>
                   {ko
-                    ? "키 등록 전 [연결 테스트] 통과가 필요합니다."
+                    ? "등록 전 [연결 테스트] 통과가 필요합니다."
                     : "Run & pass connection test before registering."}
                 </Text>
               )}
@@ -558,8 +597,8 @@ export function AIProvidersPanel({ client, onChanged }: AIProvidersPanelProps) {
           </Heading>
           <Text size="sm" color="secondary">
             {ko
-              ? "Codex OAuth 또는 OpenAI·Gemini·Claude·DeepSeek·GLM·LiteLLM API 키를 연결해 전략 분석·종목 검색·AI 필터에 원하는 모델을 사용하세요."
-              : "Connect Codex OAuth or API keys (OpenAI, Gemini, Claude, DeepSeek, GLM, LiteLLM) to pick any model across SignalLoom."}
+              ? "Codex OAuth, 클라우드 API(OpenAI·Gemini·Claude·DeepSeek·GLM), 로컬 Ollama·자체 서빙(vLLM/LM Studio/llama.cpp)·LiteLLM까지 모두 연결해 원하는 모델을 사용하세요."
+              : "Connect Codex OAuth, cloud APIs (OpenAI, Gemini, Claude, DeepSeek, GLM), local Ollama, self-hosted OpenAI-compatible servers, or LiteLLM."}
           </Text>
         </VStack>
         <Button

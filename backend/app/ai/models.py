@@ -13,6 +13,8 @@ AIProviderId = Literal[
     "anthropic",
     "deepseek",
     "glm",
+    "ollama",
+    "local_openai",
     "litellm",
 ]
 
@@ -23,10 +25,12 @@ ALL_PROVIDER_IDS: tuple[AIProviderId, ...] = (
     "anthropic",
     "deepseek",
     "glm",
+    "ollama",
+    "local_openai",
     "litellm",
 )
 
-ProviderAuthKind = Literal["oauth_device", "api_key"]
+ProviderAuthKind = Literal["oauth_device", "api_key", "local_server"]
 ConfiguredVia = Literal["oauth", "token_path", "stored", "env"]
 AIErrorCode = Literal[
     "invalid_input",
@@ -43,6 +47,8 @@ PROVIDER_LABELS: dict[AIProviderId, str] = {
     "anthropic": "Anthropic Claude",
     "deepseek": "DeepSeek",
     "glm": "Zhipu GLM (Z.ai)",
+    "ollama": "Ollama (Local / Homelab)",
+    "local_openai": "Self-Hosted (vLLM / LM Studio / llama.cpp)",
     "litellm": "LiteLLM / Custom OpenAI",
 }
 
@@ -53,6 +59,8 @@ PROVIDER_AUTH_KINDS: dict[AIProviderId, ProviderAuthKind] = {
     "anthropic": "api_key",
     "deepseek": "api_key",
     "glm": "api_key",
+    "ollama": "local_server",
+    "local_openai": "local_server",
     "litellm": "api_key",
 }
 
@@ -63,6 +71,8 @@ DEFAULT_PROVIDER_BASE_URLS: dict[AIProviderId, str] = {
     "anthropic": "https://api.anthropic.com/v1",
     "deepseek": "https://api.deepseek.com/v1",
     "glm": "https://open.bigmodel.cn/api/paas/v4",
+    "ollama": "http://127.0.0.1:11434",
+    "local_openai": "http://127.0.0.1:1234/v1",
     "litellm": "",
 }
 

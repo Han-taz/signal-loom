@@ -76,6 +76,20 @@ function baseProviders(openaiConfigured = false) {
         models: [],
         models_error: null,
       },
+      {
+        id: "ollama",
+        label: "Ollama (Local / Homelab)",
+        auth_kind: "local_server",
+        configured: false,
+        configured_via: null,
+        base_url: null,
+        default_base_url: "http://127.0.0.1:11434",
+        token_path: null,
+        default_token_path: null,
+        account: null,
+        models: [],
+        models_error: null,
+      },
     ],
   };
 }
@@ -183,5 +197,58 @@ describe("AIProvidersPanel pre-save connection test & Codex OAuth flow", () => {
       "href",
       "https://auth.openai.com/codex/device",
     );
+  });
+
+  it("tests and registers a local Ollama server with URL only (no API key required)", async () => {
+    const user = userEvent.setup();
+    const savedBodies: unknown[] = [];
+
+    const client = new SignalLoomApiClient("http://test", async (input, init) => {
+      const url = String(input);
+      if (url.includes("/ai/providers/codex/device")) {
+        return jsonResponse({ signed_in: null, flow: null });
+      }
+      if (url.includes("/ai/providers/ollama/test") && init?.method === "POST") {
+        return jsonResponse({
+          ok: true,
+          provider: "ollama",
+          tested_model: "ollama/qwen3:32b",
+          model_count: 1,
+          latency_ms: 48,
+          models: [{ provider: "ollama", model: "qwen3:32b", ref: "ollama/qwen3:32b", label: "qwen3:32b" }],
+        });
+      }
+      if (url.includes("/ai/providers/ollama/credentials") && init?.method === "PUT") {
+        savedBodies.push(JSON.parse(String(init.body)));
+        return jsonResponse({
+          ...baseProviders(false).providers[3],
+          configured: true,
+          configured_via: "stored",
+          base_url: "http://192.168.1.50:11434",
+          models: [{ provider: "ollama", model: "qwen3:32b", ref: "ollama/qwen3:32b", label: "qwen3:32b" }],
+        });
+      }
+      if (url.includes("/ai/providers")) {
+        return jsonResponse(baseProviders(false));
+      }
+      return jsonResponse({});
+    });
+
+    renderPanel(client);
+    const urlInput = await screen.findByTestId("input-baseurl-ollama");
+    const testBtn = screen.getByTestId("test-provider-ollama");
+    const saveBtn = screen.getByTestId("save-provider-ollama");
+
+    // Save requires connection test first even for local server
+    expect(saveBtn).toHaveAttribute("aria-disabled", "true");
+    await user.clear(urlInput);
+    await user.type(urlInput, "http://192.168.1.50:11434");
+    await user.click(testBtn);
+    expect(await screen.findByTestId("test-ok-ollama")).toHaveTextContent("ollama/qwen3:32b");
+    expect(saveBtn).not.toHaveAttribute("aria-disabled", "true");
+
+    await user.click(saveBtn);
+    await waitFor(() => expect(savedBodies).toHaveLength(1));
+    expect(savedBodies[0]).toEqual({ base_url: "http://192.168.1.50:11434" });
   });
 });

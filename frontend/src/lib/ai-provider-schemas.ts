@@ -7,11 +7,13 @@ export const AIProviderIdSchema = z.enum([
   "anthropic",
   "deepseek",
   "glm",
+  "ollama",
+  "local_openai",
   "litellm",
 ]);
 export type AIProviderId = z.infer<typeof AIProviderIdSchema>;
 
-export const ProviderAuthKindSchema = z.enum(["oauth_device", "api_key"]);
+export const ProviderAuthKindSchema = z.enum(["oauth_device", "api_key", "local_server"]);
 export type ProviderAuthKind = z.infer<typeof ProviderAuthKindSchema>;
 
 export const ConfiguredViaSchema = z.enum(["oauth", "token_path", "stored", "env"]);

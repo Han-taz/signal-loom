@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import ipaddress
 import json
 import os
 import uuid
@@ -45,18 +46,43 @@ DEFAULT_POLL_INTERVAL_SECONDS = 5
 MAX_POLL_INTERVAL_SECONDS = 3600
 MAX_PERSIST_ATTEMPTS = 5
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "host.docker.internal"})
+_TAILSCALE_CGNAT = ipaddress.ip_network("100.64.0.0/10")
+
+
+def _is_allowed_http_host(hostname: str) -> bool:
+    """Allow plaintext HTTP only on loopback, private LAN, Tailscale CGNAT, or `.local`/`.ts.net`."""
+    host = hostname.lower().rstrip(".")
+    if host in _LOOPBACK_HOSTS or host.endswith(".local") or host.endswith(".ts.net"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+        return False
+    if ip.is_loopback or ip.is_private:
+        return True
+    return isinstance(ip, ipaddress.IPv4Address) and ip in _TAILSCALE_CGNAT
 
 
 def validate_provider_url(url: str) -> str:
-    """Allow https URLs everywhere, or http URLs strictly on loopback/Docker host."""
+    """Allow https URLs everywhere (except link-local metadata), or http strictly on loopback/LAN/Tailscale."""
     cleaned = url.strip().rstrip("/")
     parsed = urlparse(cleaned)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise AIProviderError("invalid_input", "Base URL must be a valid http(s) URL.")
-    if parsed.scheme == "http" and parsed.hostname.lower() not in _LOOPBACK_HOSTS:
+    host = parsed.hostname.lower()
+    # Always reject cloud instance metadata / link-local addresses even over https
+    try:
+        parsed_ip = ipaddress.ip_address(host)
+        if parsed_ip.is_link_local:
+            raise AIProviderError("invalid_input", "Link-local/metadata IP addresses are not allowed.")
+    except ValueError:
+        pass
+    if parsed.scheme == "http" and not _is_allowed_http_host(host):
         raise AIProviderError(
             "invalid_input",
-            "Plain http base URLs are only allowed on localhost/loopback; use https.",
+            "Plain http base URLs are only allowed on localhost, private LAN, or Tailscale; use https.",
         )
     if parsed.username or parsed.password:
         raise AIProviderError("invalid_input", "Base URL must not contain embedded credentials.")
