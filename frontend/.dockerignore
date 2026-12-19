@@ -1,0 +1,12 @@
+node_modules
+.next
+.pnpm-store
+coverage
+*.tsbuildinfo
+*.log
+.env
+.env.*
+src/**/*.test.ts
+src/**/*.test.tsx
+vitest.config.*
+*.md

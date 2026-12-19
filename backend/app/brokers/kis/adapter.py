@@ -43,6 +43,7 @@ from app.domain.errors import (
     BrokerRateLimitError,
     BrokerRejectedError,
     BrokerUnavailableError,
+    KillSwitchActiveError,
     LiveTradingDisabledError,
 )
 from app.domain.models import (
@@ -195,6 +196,7 @@ class KISAdapter:
 
         self._mode = mode
         self._creds = credentials
+        self._store = store
         self._base_url = KIS_PAPER_BASE_URL if mode == TradingMode.PAPER else KIS_LIVE_BASE_URL
         self._owns_client = http_client is None
         self._client = http_client or httpx.AsyncClient(timeout=10.0)
@@ -225,6 +227,10 @@ class KISAdapter:
     async def close(self) -> None:
         if self._owns_client:
             await self._client.aclose()
+
+    def invalidate_account_cache(self) -> None:
+        """Clear cached account balances immediately after fill/cancel state transitions (P0-09)."""
+        self._account_cache = None
 
     async def get_quote(self, symbol: Symbol) -> Quote:
         now = datetime.now(UTC)
@@ -500,6 +506,7 @@ class KISAdapter:
                     "ORD_UNPR": ord_unpr,
                 },
                 idempotent=False,
+                check_kill_switch=True,
             )
         else:
             if not isinstance(intent.spec, LimitOrderSpec):
@@ -521,11 +528,13 @@ class KISAdapter:
                     "ORD_DVSN": "00",
                 },
                 idempotent=False,
+                check_kill_switch=True,
             )
 
         parsed = KisOrderResponse.model_validate(raw)
-        if parsed.output is None:
-            raise BrokerRejectedError("KIS order response missing ODNO.")
+        if parsed.output is None or not parsed.output.ODNO:
+            # HTTP 200 with rt_cd=0 but missing ODNO is ambiguous (may have been accepted); fail uncertain (P0-06)
+            raise BrokerUnavailableError("KIS order response missing ODNO (uncertain submit).")
         self._account_cache = None
         return BrokerOrderAck(
             broker_order_id=parsed.output.ODNO,
@@ -744,6 +753,7 @@ class KISAdapter:
         params: dict[str, str] | None = None,
         json_body: dict[str, Any] | None = None,
         idempotent: bool,
+        check_kill_switch: bool = False,
     ) -> dict[str, Any]:
         max_attempts = 3 if idempotent else 1
         refreshed_once = False
@@ -751,6 +761,13 @@ class KISAdapter:
         for attempt in range(max_attempts):
             await self._limiter.acquire()
             token = await self._tokens.get_token()
+            if check_kill_switch:
+                # Final Kill Switch check AFTER rate-limit/token waits, right before HTTP POST (P0-07)
+                ks = await self._store.get_kill_switch()
+                if ks.active:
+                    raise KillSwitchActiveError(
+                        f"Order blocked by Kill Switch immediately before broker POST: {ks.reason}"
+                    )
             headers = {
                 "content-type": "application/json; charset=utf-8",
                 "authorization": f"Bearer {token}",
@@ -813,6 +830,12 @@ class KISAdapter:
 
             if resp.status_code >= 500:
                 raise BrokerUnavailableError(f"KIS server error HTTP {resp.status_code} on {path}")
+
+            # Non-idempotent POST with HTTP 2xx but malformed/missing JSON envelope is uncertain (P0-06)
+            if not idempotent and resp.status_code < 400:
+                raise BrokerUnavailableError(
+                    f"KIS ambiguous HTTP {resp.status_code} non-JSON response on {path}"
+                )
 
             raise BrokerRejectedError(f"KIS unexpected HTTP {resp.status_code} response on {path}")
 
