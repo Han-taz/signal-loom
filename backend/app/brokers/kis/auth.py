@@ -37,16 +37,24 @@ class KISTokenManager:
         self._client = client
         self._lock = asyncio.Lock()
 
-    async def get_token(self, *, force_refresh: bool = False) -> str:
-        """Return a valid cached token, refreshing under lock only when near expiry or forced."""
+    async def get_token(
+        self,
+        *,
+        force_refresh: bool = False,
+        failed_token: str | None = None,
+    ) -> str:
+        """Return a valid cached token, deduplicating concurrent refresh storms (P1-03)."""
         async with self._lock:
             now = datetime.now(UTC)
-            if not force_refresh:
-                cached = await self._store.get_cached_token("kis", self._mode, TOKEN_KIND_REST)
-                if cached is not None:
-                    token_value, expires_at = cached
-                    if expires_at - now > TOKEN_RENEWAL_BUFFER:
-                        return token_value
+            cached = await self._store.get_cached_token("kis", self._mode, TOKEN_KIND_REST)
+            if cached is not None:
+                token_value, expires_at = cached
+                is_fresh = expires_at - now > TOKEN_RENEWAL_BUFFER
+                if not force_refresh and is_fresh:
+                    return token_value
+                # Single-flight dedup: another coroutine already refreshed past failed_token
+                if force_refresh and failed_token is not None and token_value != failed_token and is_fresh:
+                    return token_value
 
             return await self._issue_new_token(now)
 

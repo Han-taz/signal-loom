@@ -73,6 +73,9 @@ export function CopyBuyDrawer({
 
   const currency: Currency = target ? resolveCurrency(target) : "USD";
   const isOpen = target !== null;
+  const priceEditedRef = useRef(false);
+  const draftRunIdRef = useRef<string>("");
+  const lastDraftSigRef = useRef<string>("");
 
   useEffect(() => {
     quoteAbort.current?.abort();
@@ -82,6 +85,9 @@ export function CopyBuyDrawer({
 
     const controller = new AbortController();
     quoteAbort.current = controller;
+    priceEditedRef.current = false;
+    draftRunIdRef.current = `sm-copy-${target.symbol.ticker.toLowerCase()}-${Date.now()}`.slice(0, 64);
+    lastDraftSigRef.current = "";
     setQty("1");
     setLimitPrice("");
     setOrderResult(null);
@@ -91,7 +97,8 @@ export function CopyBuyDrawer({
     client
       .getQuote(target.symbol.exchange, target.symbol.ticker, controller.signal)
       .then((quote) => {
-        if (!controller.signal.aborted && decimalSign(quote.last_price) > 0) {
+        // Never overwrite a price the user already started typing (P1-20)
+        if (!controller.signal.aborted && !priceEditedRef.current && decimalSign(quote.last_price) > 0) {
           setLimitPrice(quote.last_price);
         }
       })
@@ -123,7 +130,12 @@ export function CopyBuyDrawer({
     setOrderResult(null);
 
     const strategyId = target.strategyId.slice(0, 64);
-    const runId = `sm-copy-${target.symbol.ticker.toLowerCase()}-${Date.now()}`.slice(0, 64);
+    const draftSig = `${target.symbol.exchange}:${target.symbol.ticker}:${qty.trim()}:${limitPrice.trim()}`;
+    if (!draftRunIdRef.current || (lastDraftSigRef.current && lastDraftSigRef.current !== draftSig)) {
+      draftRunIdRef.current = `sm-copy-${target.symbol.ticker.toLowerCase()}-${Date.now()}`.slice(0, 64);
+    }
+    lastDraftSigRef.current = draftSig;
+    const runId = draftRunIdRef.current;
     const rationale =
       target.defaultRationale ??
       (ko
@@ -152,14 +164,26 @@ export function CopyBuyDrawer({
     setSubmitting(true);
     try {
       const record = await client.submitOrderIntent(parsed.data);
+      draftRunIdRef.current = `sm-copy-${target.symbol.ticker.toLowerCase()}-${Date.now()}`.slice(0, 64);
+      lastDraftSigRef.current = "";
       setOrderResult(record);
       onSubmitted?.(record);
     } catch (err) {
+      const uncertain =
+        !(err instanceof ApiRequestError) ||
+        err.status === 0 ||
+        err.status === 408 ||
+        err.status >= 500;
+      const hint = ko
+        ? " (중복 주문 방지를 위해 동일 주문 키를 유지합니다. 체결 동기화로 먼저 확인하세요.)"
+        : " (Keeping the same order key to prevent duplicates. Sync fills before retrying.)";
       if (err instanceof ApiRequestError) {
         const detail = Array.isArray(err.detail) ? err.detail.join("; ") : err.detail;
-        setOrderError(detail ? `${err.code}: ${detail}` : `${err.code}: ${err.message}`);
+        const base = detail ? `${err.code}: ${detail}` : `${err.code}: ${err.message}`;
+        setOrderError(uncertain ? `${base}${hint}` : base);
       } else {
-        setOrderError(err instanceof Error ? err.message : String(err));
+        const base = err instanceof Error ? err.message : String(err);
+        setOrderError(`${base}${hint}`);
       }
     } finally {
       setSubmitting(false);
@@ -267,7 +291,10 @@ export function CopyBuyDrawer({
                       : `Limit price (${currency})`
                 }
                 value={limitPrice}
-                onChange={setLimitPrice}
+                onChange={(val) => {
+                  priceEditedRef.current = true;
+                  setLimitPrice(val);
+                }}
               />
 
               {loadingQuote && (

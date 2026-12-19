@@ -8,7 +8,7 @@ import { HStack } from "@astryxdesign/core/HStack";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
 import { ArrowRight, Briefcase, ChevronDown, CircleDollarSign, CirclePlus, ReceiptText, RefreshCw, Sparkles, Wallet } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   COPILOT_FILL_ORDER_EVENT,
@@ -72,7 +72,8 @@ export function DashboardClient({
   const [schedules, setSchedules] = useState<StrategySchedule[] | null>();
   const [workflows, setWorkflows] = useState<WorkflowGraph[] | null>(null);
   const [approvals, setApprovals] = useState<PendingApproval[]>([]);
-  const [cancellingKey, setCancellingKey] = useState<string | null>(null);
+  const [cancellingKeys, setCancellingKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const cancellingKeysRef = useRef<Set<string>>(new Set());
   const [reconciling, setReconciling] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [radarBriefing, setRadarBriefing] = useState<RadarBriefingResponse | null>(null);
@@ -90,12 +91,22 @@ export function DashboardClient({
     scheduleName: string;
   } | null>(null);
   const refreshData = useCallback(async (signal: AbortSignal) => {
-    const [balances, history, tasks, rules, pending, radarRes, digestRes] = await Promise.allSettled([
+    // Fire optional secondary briefings without blocking core account/order refresh (P1-21)
+    void getRadarBriefing({ signal })
+      .then((res) => {
+        if (!signal.aborted && res) setRadarBriefing(res);
+      })
+      .catch(() => {});
+    void getLatestSleepDigest({ signal })
+      .then((res) => {
+        if (!signal.aborted) setSleepDigest(res);
+      })
+      .catch(() => {});
+
+    const [balances, history, tasks, rules, pending] = await Promise.allSettled([
       client.getAccountSummary(signal), client.listOrders(50, signal),
       client.listSchedules(signal), client.listWorkflows(signal),
       client.listPendingApprovals(signal),
-      getRadarBriefing({ signal }).catch(() => null),
-      getLatestSleepDigest({ signal }).catch(() => null),
     ]);
     if (signal.aborted) return;
     setSchedules(tasks.status === "fulfilled" ? tasks.value : null);
@@ -103,12 +114,6 @@ export function DashboardClient({
     setAccount(balances.status === "fulfilled" ? balances.value : null);
     setOrders(history.status === "fulfilled" ? history.value : null);
     setApprovals(pending.status === "fulfilled" ? pending.value : []);
-    if (radarRes.status === "fulfilled" && radarRes.value) {
-      setRadarBriefing(radarRes.value);
-    }
-    if (digestRes.status === "fulfilled") {
-      setSleepDigest(digestRes.value);
-    }
     const failed = [balances, history].find((response) => response.status === "rejected");
     setBannerError(failed ? String(failed.reason) : null);
   }, [client]);
@@ -122,7 +127,9 @@ export function DashboardClient({
   }
 
   async function handleCancelOrder(idempotencyKey: string) {
-    setCancellingKey(idempotencyKey);
+    if (cancellingKeysRef.current.has(idempotencyKey)) return;
+    cancellingKeysRef.current.add(idempotencyKey);
+    setCancellingKeys(new Set(cancellingKeysRef.current));
     setBannerError(null);
     try {
       await client.cancelOrder(idempotencyKey);
@@ -132,7 +139,8 @@ export function DashboardClient({
         err instanceof Error ? err.message : messages.errors.orderCancelFailed,
       );
     } finally {
-      setCancellingKey(null);
+      cancellingKeysRef.current.delete(idempotencyKey);
+      setCancellingKeys(new Set(cancellingKeysRef.current));
     }
   }
 
@@ -450,12 +458,12 @@ export function DashboardClient({
                                 type="button"
                                 variant="outline"
                                 size="sm"
-                                disabled={cancellingKey === ord.idempotency_key}
+                                disabled={cancellingKeys.has(ord.idempotency_key)}
                                 onClick={() =>
                                   void handleCancelOrder(ord.idempotency_key)
                                 }
                               >
-                                {cancellingKey === ord.idempotency_key
+                                {cancellingKeys.has(ord.idempotency_key)
                                   ? messages.orderLog.cancelling
                                   : messages.orderLog.cancel}
                               </Button>

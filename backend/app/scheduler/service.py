@@ -200,9 +200,9 @@ class StrategyScheduler:
     async def tick_due_schedules(
         self, *, now_utc: datetime | None = None
     ) -> list[StrategyRunSummary]:
-        """Evaluate all enabled schedules whose interval has elapsed."""
+        """Evaluate ALL enabled schedules whose interval has elapsed with per-schedule isolation (P1-08)."""
         now = (now_utc or datetime.now(UTC)).astimezone(UTC)
-        rows = await self._store.list_schedules(limit=200)
+        rows = await self._store.list_enabled_schedules()
         summaries: list[StrategyRunSummary] = []
 
         for row in rows:
@@ -213,8 +213,16 @@ class StrategyScheduler:
                 elapsed = (now - sched.last_run_at_utc).total_seconds()
                 if elapsed < sched.interval_seconds:
                     continue
-            summary = await self.execute_schedule(sched.schedule_id, now_utc=now, force=False)
-            summaries.append(summary)
+            try:
+                summary = await self.execute_schedule(sched.schedule_id, now_utc=now, force=False)
+                summaries.append(summary)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception(
+                    "Schedule %s failed during tick; continuing remaining schedules",
+                    sched.schedule_id,
+                )
         return summaries
 
     async def execute_schedule(
