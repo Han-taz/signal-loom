@@ -74,6 +74,17 @@ export const OrderDraftPayloadSchema = z.object({
 });
 export type OrderDraftPayload = z.infer<typeof OrderDraftPayloadSchema>;
 
+export const ToolCallTraceSchema = z.object({
+  tool: z.string(),
+  label_ko: z.string(),
+  label_en: z.string(),
+  arguments: z.record(z.string(), z.unknown()).default({}),
+  ok: z.boolean().default(true),
+  summary: z.string().default(""),
+  latency_ms: z.number().int().default(0),
+});
+export type ToolCallTrace = z.infer<typeof ToolCallTraceSchema>;
+
 export const CopilotTurnResponseSchema = z.object({
   turn_id: z.string(),
   thread_id: z.string().nullable().optional(),
@@ -81,6 +92,8 @@ export const CopilotTurnResponseSchema = z.object({
   reply_text: z.string(),
   surfaces: z.array(A2UIEnvelopeSchema).default([]),
   suggestions: z.array(z.string()).default([]),
+  tool_calls: z.array(ToolCallTraceSchema).default([]),
+  skills_used: z.array(z.string()).default([]),
   proposal_id: z.string().nullable().optional(),
   proposal_signature: z.string().nullable().optional(),
   candidate_graph: WorkflowGraphSchema.nullable().optional(),
@@ -130,6 +143,8 @@ export const CopilotStoredMessageSchema = z.object({
   model_used: z.string().nullable().optional(),
   surfaces: z.array(A2UIEnvelopeSchema).default([]),
   suggestions: z.array(z.string()).default([]),
+  tool_calls: z.array(ToolCallTraceSchema).default([]),
+  skills_used: z.array(z.string()).default([]),
   order_draft: OrderDraftPayloadSchema.nullable().optional(),
   proposal_id: z.string().nullable().optional(),
   proposal_expired: z.boolean().default(false),

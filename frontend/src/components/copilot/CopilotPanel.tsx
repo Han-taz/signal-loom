@@ -4,9 +4,13 @@ import { Badge } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
 import { HStack } from "@astryxdesign/core/HStack";
 import {
+  AlertCircle,
   ArrowRight,
   ArrowUp,
   Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Copy,
   Cpu,
   History,
@@ -19,6 +23,7 @@ import {
   Trash2,
   Wand2,
   Workflow,
+  Wrench,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
@@ -46,6 +51,7 @@ import {
   type CopilotThreadDetail,
   type CopilotThreadSummary,
   type OrderDraftPayload,
+  type ToolCallTrace,
 } from "@/lib/a2ui-schemas";
 import { ApiRequestError, type SignalLoomApiClient } from "@/lib/api";
 import type { LlmModelsResponse, WorkflowGraph } from "@/lib/workflow-schemas";
@@ -56,10 +62,75 @@ interface ChatEntry {
   text: string;
   surfaceIds: string[];
   suggestions?: string[];
+  toolCalls?: ToolCallTrace[];
+  skillsUsed?: string[];
   modelUsed?: string | null;
   baseWorkflowKey?: string;
   orderDraft?: OrderDraftPayload | null;
   proposalExpired?: boolean;
+}
+
+function ToolCallTraceBar({
+  traces,
+  ko,
+}: {
+  traces: ToolCallTrace[];
+  ko: boolean;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  if (traces.length === 0) return null;
+  const stepNames = traces.map((t) => (ko ? t.label_ko : t.label_en)).join(" → ");
+  return (
+    <div
+      className="rounded-xl border border-border bg-surface-elevated/45 text-xs"
+      data-testid="copilot-tool-trace"
+    >
+      <button
+        type="button"
+        onClick={() => setExpanded((prev) => !prev)}
+        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-surface-elevated/70"
+      >
+        <span className="flex min-w-0 items-center gap-1.5">
+          <Wrench size={12} className="shrink-0 text-accent" />
+          <span className="shrink-0 font-medium text-foreground">
+            {ko ? `${traces.length}개 도구 조회` : `${traces.length} tools`}
+          </span>
+          <span className="truncate text-muted-foreground">· {stepNames}</span>
+        </span>
+        {expanded ? (
+          <ChevronDown size={13} className="shrink-0 text-muted-foreground" />
+        ) : (
+          <ChevronRight size={13} className="shrink-0 text-muted-foreground" />
+        )}
+      </button>
+      {expanded && (
+        <div className="space-y-1.5 border-t border-border/70 px-3 py-2">
+          {traces.map((t, idx) => (
+            <div key={`${t.tool}-${idx}`} className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-1.5">
+                {t.ok ? (
+                  <CheckCircle2 size={12} className="shrink-0 text-positive-text" />
+                ) : (
+                  <AlertCircle size={12} className="shrink-0 text-warning-text" />
+                )}
+                <span className="shrink-0 font-medium text-foreground">
+                  {ko ? t.label_ko : t.label_en}
+                </span>
+                {t.summary && (
+                  <span className="truncate font-mono text-[11px] text-muted-foreground">
+                    {t.summary}
+                  </span>
+                )}
+              </div>
+              <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground">
+                {t.latency_ms}ms
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function hydrateThreadDetail(detail: CopilotThreadDetail): {
@@ -81,6 +152,8 @@ function hydrateThreadDetail(detail: CopilotThreadDetail): {
       text: m.text,
       surfaceIds: createdIds,
       suggestions: m.suggestions,
+      toolCalls: m.tool_calls,
+      skillsUsed: m.skills_used,
       modelUsed: m.model_used ?? null,
       orderDraft: m.order_draft ?? null,
       proposalExpired: m.proposal_expired,
@@ -423,6 +496,8 @@ export function CopilotPanel({
           text: res.reply_text,
           surfaceIds: createdIds,
           suggestions: res.suggestions ?? [],
+          toolCalls: res.tool_calls ?? [],
+          skillsUsed: res.skills_used ?? [],
           modelUsed: res.model_used ?? null,
           baseWorkflowKey: context.activeWorkflowKey,
           orderDraft: res.order_draft ?? null,
@@ -806,6 +881,11 @@ export function CopilotPanel({
                           )}
                         </button>
                       </div>
+
+                      {/* Collapsible live tool-calling audit trace */}
+                      {msg.toolCalls && msg.toolCalls.length > 0 && (
+                        <ToolCallTraceBar traces={msg.toolCalls} ko={ko} />
+                      )}
 
                       {/* Structured Markdown answer card */}
                       <div className="rounded-2xl rounded-tl-sm border border-border bg-canvas/85 px-4 py-3.5 shadow-xs">

@@ -29,7 +29,16 @@ from app.copilot.a2ui import (
     UpdateComponentsBody,
     UpdateDataModelBody,
 )
+from app.copilot.agent import run_copilot_agent
 from app.copilot.proposals import WorkflowPatchProposalStore
+from app.copilot.skills import SKILL_CATALOG, CopilotSkillSpec
+from app.copilot.tools import (
+    TOOL_DEFINITIONS,
+    CopilotDataPorts,
+    CopilotToolExecutor,
+    ToolCallTrace,
+    ToolDefinition,
+)
 from app.db.store import StateStore
 from app.domain.errors import WorkflowDependencyConflictError, WorkflowValidationError
 from app.domain.models import Exchange, Quote, Symbol
@@ -122,6 +131,8 @@ class CopilotTurnResponse(BaseModel):
     reply_text: str
     surfaces: list[A2UIEnvelope] = Field(default_factory=list)
     suggestions: list[str] = Field(default_factory=list)
+    tool_calls: list[ToolCallTrace] = Field(default_factory=list)
+    skills_used: list[str] = Field(default_factory=list)
     proposal_id: str | None = None
     proposal_signature: str | None = None
     candidate_graph: WorkflowGraph | None = None
@@ -182,10 +193,19 @@ class CopilotStoredMessage(BaseModel):
     model_used: str | None = None
     surfaces: list[A2UIEnvelope] = Field(default_factory=list)
     suggestions: list[str] = Field(default_factory=list)
+    tool_calls: list[ToolCallTrace] = Field(default_factory=list)
+    skills_used: list[str] = Field(default_factory=list)
     order_draft: OrderDraftPayload | None = None
     proposal_id: str | None = None
     proposal_expired: bool = False
     created_at_utc: str
+
+
+class CopilotCapabilitiesResponse(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    skills: list[CopilotSkillSpec]
+    tools: list[ToolDefinition]
 
 
 class CopilotThreadDetail(BaseModel):
@@ -566,11 +586,24 @@ class CopilotService:
         proposals: WorkflowPatchProposalStore,
         llm: LLMClient | None = None,
         quote_lookup: QuoteLookupFn | None = None,
+        ports: CopilotDataPorts | None = None,
     ) -> None:
         self._store = store
         self._proposals = proposals
         self._llm = llm
-        self._quote_lookup = quote_lookup
+        self._quote_lookup = quote_lookup or (ports.get_quote if ports is not None else None)
+        effective_ports = (
+            ports
+            if ports is not None
+            else CopilotDataPorts(get_quote=quote_lookup)
+        )
+        self._tool_executor = CopilotToolExecutor(store=store, ports=effective_ports)
+
+    def get_capabilities(self) -> CopilotCapabilitiesResponse:
+        return CopilotCapabilitiesResponse(
+            skills=list(SKILL_CATALOG),
+            tools=list(TOOL_DEFINITIONS),
+        )
 
     async def _try_llm_intent(self, req: CopilotTurnRequest) -> dict[str, Any] | None:
         complete_fn = getattr(self._llm, "complete_json", None)
@@ -586,6 +619,9 @@ class CopilotService:
             '{"intent": "create_strategy"|"edit_workflow"|"delete_workflow"|"prepare_order"|'
             '"diagnose_rejections"|"explain_workflow"|"general_help", '
             '"reply_hint": "short Korean or English 1-sentence acknowledgment"}. '
+            "Use 'general_help' for stock analysis ('고려아연 좀 봐줘봐', 'NVDA 어때?'), "
+            "account/portfolio questions, guru 13F/market radar queries, and open-ended research "
+            "so the tool-calling agent can inspect live market data. "
             "Never suggest bypassing risk limits, never propose AUTO execution escalation."
         )
         user_payload = json.dumps(
@@ -704,6 +740,20 @@ class CopilotService:
                         suggestions = [str(s) for s in raw_sugg if isinstance(s, str)]
                 except Exception:
                     suggestions = []
+                tool_calls: list[ToolCallTrace] = []
+                try:
+                    raw_tc = json.loads(str(item.get("tool_calls_json") or "[]"))
+                    if isinstance(raw_tc, list):
+                        tool_calls = [ToolCallTrace.model_validate(tc) for tc in raw_tc]
+                except Exception:
+                    tool_calls = []
+                skills_used: list[str] = []
+                try:
+                    raw_sk = json.loads(str(item.get("skills_used_json") or "[]"))
+                    if isinstance(raw_sk, list):
+                        skills_used = [str(s) for s in raw_sk if isinstance(s, str)]
+                except Exception:
+                    skills_used = []
                 order_draft: OrderDraftPayload | None = None
                 raw_draft = item.get("order_draft_json")
                 if isinstance(raw_draft, str) and raw_draft.strip():
@@ -728,6 +778,8 @@ class CopilotService:
                         ),
                         surfaces=surfaces,
                         suggestions=suggestions,
+                        tool_calls=tool_calls,
+                        skills_used=skills_used,
                         order_draft=order_draft,
                         proposal_id=pid,
                         proposal_expired=proposal_expired,
@@ -845,6 +897,11 @@ class CopilotService:
                 ensure_ascii=False,
             ),
             suggestions_json=json.dumps(response.suggestions, ensure_ascii=False),
+            tool_calls_json=json.dumps(
+                [tc.model_dump(mode="json") for tc in response.tool_calls],
+                ensure_ascii=False,
+            ),
+            skills_used_json=json.dumps(response.skills_used, ensure_ascii=False),
             order_draft_json=(
                 response.order_draft.model_dump_json()
                 if response.order_draft is not None
@@ -1568,7 +1625,39 @@ class CopilotService:
             ]
         )
 
-        # When an LLM provider is connected, generate a real conversational Markdown reply!
+        # Run the multi-step Skills + Tools ReAct Agent loop when an LLM provider is connected!
+        context_bits: list[str] = [f"page={req.page}"]
+        if req.active_symbol:
+            context_bits.append(f"active_symbol={req.active_symbol}")
+        if req.active_workflow is not None:
+            context_bits.append(
+                f"active_workflow={req.active_workflow.name} ({len(req.active_workflow.nodes)} nodes, {req.active_workflow.execution_policy.value})"
+            )
+        agent_result = await run_copilot_agent(
+            llm=self._llm,
+            executor=self._tool_executor,
+            message=req.message,
+            page=req.page,
+            ko=ko,
+            model=req.model,
+            history=[{"role": h.role, "text": h.text[:600]} for h in req.history[-6:]],
+            context_summary=" | ".join(context_bits),
+            has_active_workflow=req.active_workflow is not None,
+        )
+        if agent_result is not None and agent_result.markdown:
+            eff_model = model_used or self._resolve_model_used(req.model, llm_used=True)
+            return CopilotTurnResponse(
+                turn_id=turn_id,
+                intent="general_help",
+                reply_text=agent_result.markdown,
+                suggestions=agent_result.suggestions or suggestions,
+                tool_calls=agent_result.tool_calls,
+                skills_used=agent_result.skills_used,
+                llm_used=True,
+                model_used=eff_model,
+            )
+
+        # Fallback: direct conversational Markdown reply if JSON agent loop didn't respond
         llm_reply = await self._try_llm_chat_reply(req, ko=ko)
         if llm_reply:
             eff_model = model_used or self._resolve_model_used(req.model, llm_used=True)
