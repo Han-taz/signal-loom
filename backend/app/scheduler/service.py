@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import logging
 import time
 from datetime import UTC, datetime, timedelta
@@ -118,27 +119,30 @@ class StrategyScheduler:
         self._stop_event = asyncio.Event()
         self._task = asyncio.create_task(self._loop(), name="signalloom-strategy-scheduler")
 
-    async def stop(self) -> None:
-        """Signal shutdown and cancel/await the background loop cleanly (B.3)."""
+    async def stop(self, *, drain_timeout_seconds: float = 10.0) -> None:
+        """Signal shutdown, drain any in-flight tick cleanly, then cancel if needed (P0-01, B.3)."""
         if self._stop_event is not None:
             self._stop_event.set()
         if self._task is not None:
-            self._task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._task
+            try:
+                await asyncio.wait_for(asyncio.shield(self._task), timeout=max(0.1, drain_timeout_seconds))
+            except TimeoutError:
+                self._task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await self._task
+            except asyncio.CancelledError:
+                pass
             self._task = None
 
     async def _loop(self) -> None:
         assert self._stop_event is not None
         while not self._stop_event.is_set():
-            try:
-                await self.tick_due_schedules()
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                logger.exception("Unhandled error in StrategyScheduler tick loop")
             now_mono = time.monotonic()
-            if now_mono - self._last_reconcile_mono >= self._reconcile_interval:
+            # Reconcile open orders BEFORE evaluating due schedules (P0-01)
+            if (
+                self._last_reconcile_mono == 0.0
+                or now_mono - self._last_reconcile_mono >= self._reconcile_interval
+            ):
                 self._last_reconcile_mono = now_mono
                 try:
                     await self._execution.reconcile_open_orders()
@@ -146,6 +150,12 @@ class StrategyScheduler:
                     raise
                 except Exception:
                     logger.exception("Unhandled error during background fill reconciliation")
+            try:
+                await self.tick_due_schedules()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Unhandled error in StrategyScheduler tick loop")
             if now_mono - self._last_moonshot_mono >= 60.0:
                 self._last_moonshot_mono = now_mono
                 now_utc = datetime.now(UTC)
@@ -231,7 +241,33 @@ class StrategyScheduler:
         if raw_sched is None:
             raise KeyError(f"Schedule not found: {schedule_id!r}")
         sched = StrategySchedule.model_validate(raw_sched)
-        run_id = f"sched-{sched.schedule_id}-{int(now.timestamp())}"
+        # Deterministic <=64-char run_id bound to schedule time bucket so restarts cannot duplicate orders (P0-01, P2-02)
+        sched_hash = hashlib.sha256(sched.schedule_id.encode("utf-8")).hexdigest()[:12]
+        bucket_epoch = int(now.timestamp()) // max(1, sched.interval_seconds)
+        if force:
+            run_id = f"sf-{sched_hash}-{int(now.timestamp())}"
+        else:
+            run_id = f"sc-{sched_hash}-{bucket_epoch}"
+            claimed = await self._store.claim_schedule_occurrence(
+                sched.schedule_id, bucket_epoch, run_id
+            )
+            if not claimed:
+                return StrategyRunSummary(
+                    run_id=run_id,
+                    workflow_id=sched.workflow_id,
+                    schedule_id=sched.schedule_id,
+                    mode=self._broker.mode,
+                    execution_policy=sched.execution_policy,
+                    as_of_utc=now,
+                    status="skipped_market_closed",
+                    intents_emitted=0,
+                    orders_submitted=0,
+                    orders_rejected=0,
+                    halted_reason="schedule_occurrence_already_claimed",
+                    messages=(
+                        "Skipped duplicate execution: this scheduled interval occurrence was already claimed.",
+                    ),
+                )
 
         raw_wf = await self._store.get_workflow_json(sched.workflow_id)
         if raw_wf is None:
@@ -439,6 +475,10 @@ class StrategyScheduler:
             messages=tuple(msgs),
         )
         await self._persist_outcome(sched.schedule_id, summary)
+        if not force:
+            await self._store.complete_schedule_claim(
+                sched.schedule_id, bucket_epoch, status=summary.status
+            )
         return summary
 
     async def _persist_outcome(self, schedule_id: str, summary: StrategyRunSummary) -> None:

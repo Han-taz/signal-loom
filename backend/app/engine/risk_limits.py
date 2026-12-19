@@ -252,6 +252,10 @@ class RiskLimitsService:
             row = await cur.fetchone()
 
         if row is None:
+            # Always validate startup defaults against hard bounds too (P0-11)
+            default_violations = validate_against_hard_bounds(self._defaults, self._bounds)
+            if default_violations:
+                raise RiskLimitValidationError(default_violations)
             return self._risk_manager.config
 
         candidate = RiskConfig(
@@ -310,45 +314,44 @@ class RiskLimitsService:
                 )
             )
 
-        conn = self._store._require_conn()
         ts_iso = ts.isoformat()
-        await conn.execute(
-            """
-            INSERT INTO risk_limits_overrides (
-                mode, max_order_notional_krw, max_order_notional_usd,
-                max_symbol_weight, max_daily_loss_pct, max_drawdown_pct,
-                enforce_market_hours, updated_at_utc
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(mode) DO UPDATE SET
-                max_order_notional_krw = excluded.max_order_notional_krw,
-                max_order_notional_usd = excluded.max_order_notional_usd,
-                max_symbol_weight = excluded.max_symbol_weight,
-                max_daily_loss_pct = excluded.max_daily_loss_pct,
-                max_drawdown_pct = excluded.max_drawdown_pct,
-                enforce_market_hours = excluded.enforce_market_hours,
-                updated_at_utc = excluded.updated_at_utc
-            """,
-            (
-                self._mode.value,
-                str(candidate.max_order_notional_krw),
-                str(candidate.max_order_notional_usd),
-                str(candidate.max_symbol_weight),
-                str(candidate.max_daily_loss_pct),
-                str(candidate.max_drawdown_pct),
-                1 if candidate.enforce_market_hours else 0,
-                ts_iso,
-            ),
-        )
-        await self._append_audit_row(
-            action="update",
-            loosened=loosened,
-            reason=cleaned_reason or "tightened-risk-limits",
-            changed_fields=changed_fields,
-            before=before,
-            after=candidate,
-            changed_at_utc=ts,
-        )
-        await conn.commit()
+        async with self._store.transaction() as conn:
+            await conn.execute(
+                """
+                INSERT INTO risk_limits_overrides (
+                    mode, max_order_notional_krw, max_order_notional_usd,
+                    max_symbol_weight, max_daily_loss_pct, max_drawdown_pct,
+                    enforce_market_hours, updated_at_utc
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(mode) DO UPDATE SET
+                    max_order_notional_krw = excluded.max_order_notional_krw,
+                    max_order_notional_usd = excluded.max_order_notional_usd,
+                    max_symbol_weight = excluded.max_symbol_weight,
+                    max_daily_loss_pct = excluded.max_daily_loss_pct,
+                    max_drawdown_pct = excluded.max_drawdown_pct,
+                    enforce_market_hours = excluded.enforce_market_hours,
+                    updated_at_utc = excluded.updated_at_utc
+                """,
+                (
+                    self._mode.value,
+                    str(candidate.max_order_notional_krw),
+                    str(candidate.max_order_notional_usd),
+                    str(candidate.max_symbol_weight),
+                    str(candidate.max_daily_loss_pct),
+                    str(candidate.max_drawdown_pct),
+                    1 if candidate.enforce_market_hours else 0,
+                    ts_iso,
+                ),
+            )
+            await self._append_audit_row(
+                action="update",
+                loosened=loosened,
+                reason=cleaned_reason or "tightened-risk-limits",
+                changed_fields=changed_fields,
+                before=before,
+                after=candidate,
+                changed_at_utc=ts,
+            )
 
         self._risk_manager.update_config(candidate)
 
@@ -386,6 +389,9 @@ class RiskLimitsService:
         ts = (now_utc or datetime.now(UTC)).astimezone(UTC)
         before = self._risk_manager.config
         after = self._defaults
+        default_violations = validate_against_hard_bounds(after, self._bounds)
+        if default_violations:
+            raise RiskLimitValidationError(default_violations)
 
         changed_fields, loosened = detect_changes_and_loosening(before, after)
         cleaned_reason = (req.reason if req is not None else "reset-to-defaults").strip()
@@ -396,21 +402,20 @@ class RiskLimitsService:
                 )
             )
 
-        conn = self._store._require_conn()
-        await conn.execute(
-            "DELETE FROM risk_limits_overrides WHERE mode = ?",
-            (self._mode.value,),
-        )
-        await self._append_audit_row(
-            action="reset",
-            loosened=loosened,
-            reason=cleaned_reason or "reset-to-defaults",
-            changed_fields=changed_fields,
-            before=before,
-            after=after,
-            changed_at_utc=ts,
-        )
-        await conn.commit()
+        async with self._store.transaction() as conn:
+            await conn.execute(
+                "DELETE FROM risk_limits_overrides WHERE mode = ?",
+                (self._mode.value,),
+            )
+            await self._append_audit_row(
+                action="reset",
+                loosened=loosened,
+                reason=cleaned_reason or "reset-to-defaults",
+                changed_fields=changed_fields,
+                before=before,
+                after=after,
+                changed_at_utc=ts,
+            )
 
         self._risk_manager.update_config(after)
 
