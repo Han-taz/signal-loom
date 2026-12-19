@@ -330,6 +330,17 @@ describe("StudioClient visual workflow editor & backtest runner", () => {
     const savedScheds: unknown[] = [];
     const fakeFetch: FetchLike = async (input, init) => {
       const url = String(input);
+      if (url.endsWith("/api/v1/system/status")) {
+        return jsonResponse({
+          trading_mode: "paper",
+          broker: "kis",
+          kill_switch: {
+            active: false,
+            reason: "",
+            updated_at_utc: "2026-12-15T12:00:00Z",
+          },
+        });
+      }
       if (url.endsWith("/api/v1/workflows/node-types")) {
         return jsonResponse([
           {

@@ -71,8 +71,9 @@ export function KillSwitchControl({ state, unverified, onToggle }: KillSwitchCon
       </div>
       <Action size="sm" variant={isActive ? "secondary" : "destructive"}
         label={isActive && state ? t.resumeAction : t.activateAction}
-        isDisabled={!state || pending} data-testid="kill-switch-trigger"
+        isDisabled={!state || pending || (isActive && unverified)} data-testid="kill-switch-trigger"
         onClick={() => {
+          if (isActive && unverified) return;
           setError(null);
           setTargetActive(!isActive);
           setOpen(true);

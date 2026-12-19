@@ -201,6 +201,15 @@ class AccountSnapshot(BaseModel):
                 return pos
         return None
 
+    def underlying_market_value(self, symbol: Symbol) -> Decimal:
+        """Sum market value across venues sharing the same underlying ticker & currency (e.g. KRX+NXT, P1-05)."""
+        target_ccy = symbol.exchange.currency
+        total = Decimal("0")
+        for pos in self.positions:
+            if pos.symbol.ticker == symbol.ticker and pos.symbol.exchange.currency == target_ccy:
+                total += pos.market_value
+        return total
+
 
 class OrderIntent(BaseModel):
     """Strategy-emitted trading intent prior to deterministic RiskManager approval."""

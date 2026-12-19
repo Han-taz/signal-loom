@@ -215,6 +215,7 @@ class KISAdapter:
         self._account_cache_ttl = max(0.0, account_cache_ttl_seconds)
         self._account_cache: tuple[float, AccountSnapshot] | None = None
         self._account_lock = asyncio.Lock()
+        self._last_tr_cont: str = ""
 
     @property
     def name(self) -> str:
@@ -390,60 +391,98 @@ class KISAdapter:
 
     async def _fetch_account_snapshot(self) -> AccountSnapshot:
         now = datetime.now(UTC)
-        kr_raw = await self._request(
-            "GET",
-            "/uapi/domestic-stock/v1/trading/inquire-balance",
-            tr_id=get_balance_tr_id(self._mode, overseas=False),
-            params={
-                "CANO": self._creds.account_no,
-                "ACNT_PRDT_CD": self._creds.account_product_code,
-                "AFHR_FLPR_YN": "N",
-                "OFL_YN": "",
-                "INQR_DVSN": "02",
-                "UNPR_DVSN": "01",
-                "FUND_STTL_ICLD_YN": "N",
-                "FNCG_AMT_AUTO_RDPT_YN": "N",
-                "PRCS_DVSN": "01",
-                "CTX_AREA_FK100": "",
-                "CTX_AREA_NK100": "",
-            },
-            idempotent=True,
-        )
-        kr_parsed = KisDomesticBalanceResponse.model_validate(kr_raw)
+        max_pages = 10
 
-        us_raw = await self._request(
-            "GET",
-            "/uapi/overseas-stock/v1/trading/inquire-balance",
-            tr_id=get_balance_tr_id(self._mode, overseas=True),
-            params={
-                "CANO": self._creds.account_no,
-                "ACNT_PRDT_CD": self._creds.account_product_code,
-                "OVRS_EXCG_CD": "NASD",
-                "TR_CRCY_CD": "USD",
-                "CTX_AREA_FK200": "",
-                "CTX_AREA_NK200": "",
-            },
-            idempotent=True,
-        )
-        us_parsed = KisOverseasBalanceResponse.model_validate(us_raw)
+        # Paginate KR domestic balance across tr_cont M/F pages (P1-04)
+        kr_items = []
+        kr_summary = None
+        kr_fk, kr_nk = "", ""
+        for page in range(max_pages):
+            self._last_tr_cont = ""
+            kr_raw = await self._request(
+                "GET",
+                "/uapi/domestic-stock/v1/trading/inquire-balance",
+                tr_id=get_balance_tr_id(self._mode, overseas=False),
+                params={
+                    "CANO": self._creds.account_no,
+                    "ACNT_PRDT_CD": self._creds.account_product_code,
+                    "AFHR_FLPR_YN": "N",
+                    "OFL_YN": "",
+                    "INQR_DVSN": "02",
+                    "UNPR_DVSN": "01",
+                    "FUND_STTL_ICLD_YN": "N",
+                    "FNCG_AMT_AUTO_RDPT_YN": "N",
+                    "PRCS_DVSN": "01",
+                    "CTX_AREA_FK100": kr_fk,
+                    "CTX_AREA_NK100": kr_nk,
+                },
+                idempotent=True,
+                tr_cont="N" if page > 0 else "",
+            )
+            kr_parsed = KisDomesticBalanceResponse.model_validate(kr_raw)
+            kr_items.extend(kr_parsed.output1)
+            if kr_summary is None and kr_parsed.output2:
+                kr_summary = kr_parsed.output2[0]
+            cont = self._last_tr_cont
+            next_fk = str(kr_raw.get("ctx_area_fk100", "")).strip()
+            next_nk = str(kr_raw.get("ctx_area_nk100", "")).strip()
+            if cont not in ("M", "F") or (not next_fk and not next_nk) or (next_fk == kr_fk and next_nk == kr_nk):
+                break
+            kr_fk, kr_nk = next_fk, next_nk
+
+        # Paginate US overseas balance across tr_cont M/F pages (P1-04)
+        us_items = []
+        us_summary = None
+        us_fk, us_nk = "", ""
+        for page in range(max_pages):
+            self._last_tr_cont = ""
+            us_raw = await self._request(
+                "GET",
+                "/uapi/overseas-stock/v1/trading/inquire-balance",
+                tr_id=get_balance_tr_id(self._mode, overseas=True),
+                params={
+                    "CANO": self._creds.account_no,
+                    "ACNT_PRDT_CD": self._creds.account_product_code,
+                    "OVRS_EXCG_CD": "NASD",
+                    "TR_CRCY_CD": "USD",
+                    "CTX_AREA_FK200": us_fk,
+                    "CTX_AREA_NK200": us_nk,
+                },
+                idempotent=True,
+                tr_cont="N" if page > 0 else "",
+            )
+            us_parsed = KisOverseasBalanceResponse.model_validate(us_raw)
+            us_items.extend(us_parsed.output1)
+            if us_summary is None and us_parsed.output2 is not None:
+                us_summary = us_parsed.output2
+            cont = self._last_tr_cont
+            next_fk = str(us_raw.get("ctx_area_fk200", "")).strip()
+            next_nk = str(us_raw.get("ctx_area_nk200", "")).strip()
+            if cont not in ("M", "F") or (not next_fk and not next_nk) or (next_fk == us_fk and next_nk == us_nk):
+                break
+            us_fk, us_nk = next_fk, next_nk
 
         balances: dict[Currency, Balance] = {}
-        if kr_parsed.output2:
-            s_kr = kr_parsed.output2[0]
+        if kr_summary is not None:
             balances[Currency.KRW] = Balance(
                 currency=Currency.KRW,
-                cash_available=max(Decimal("0"), s_kr.dnca_tot_amt),
-                total_equity=max(Decimal("0"), s_kr.tot_evlu_amt),
-                peak_equity=max(Decimal("0"), s_kr.tot_evlu_amt),
+                cash_available=max(Decimal("0"), kr_summary.dnca_tot_amt),
+                total_equity=max(Decimal("0"), kr_summary.tot_evlu_amt),
+                peak_equity=max(Decimal("0"), kr_summary.tot_evlu_amt),
                 as_of_utc=now,
             )
 
         positions: list[Position] = []
-        for item in kr_parsed.output1:
+        seen_positions: set[str] = set()
+        for item in kr_items:
             if item.hldg_qty > Decimal("0"):
+                sym = Symbol(exchange=Exchange.KRX, ticker=item.pdno)
+                if sym.canonical in seen_positions:
+                    continue
+                seen_positions.add(sym.canonical)
                 positions.append(
                     Position(
-                        symbol=Symbol(exchange=Exchange.KRX, ticker=item.pdno),
+                        symbol=sym,
                         quantity=item.hldg_qty,
                         avg_cost=item.pchs_avg_pric,
                         last_price=item.prpr,
@@ -452,13 +491,17 @@ class KISAdapter:
                 )
 
         us_positions_value = Decimal("0")
-        for us_item in us_parsed.output1:
+        for us_item in us_items:
             if us_item.ovrs_cblc_qty > Decimal("0"):
+                sym = Symbol(
+                    exchange=from_kis_overseas_exchange(us_item.ovrs_excg_cd),
+                    ticker=us_item.ovrs_pdno,
+                )
+                if sym.canonical in seen_positions:
+                    continue
+                seen_positions.add(sym.canonical)
                 pos = Position(
-                    symbol=Symbol(
-                        exchange=from_kis_overseas_exchange(us_item.ovrs_excg_cd),
-                        ticker=us_item.ovrs_pdno,
-                    ),
+                    symbol=sym,
                     quantity=us_item.ovrs_cblc_qty,
                     avg_cost=us_item.pchs_avg_pric,
                     last_price=us_item.now_pric2,
@@ -467,8 +510,8 @@ class KISAdapter:
                 us_positions_value += pos.market_value
                 positions.append(pos)
 
-        if us_parsed.output2 is not None:
-            us_cash = max(Decimal("0"), us_parsed.output2.frcr_dncl_amt_2)
+        if us_summary is not None:
+            us_cash = max(Decimal("0"), us_summary.frcr_dncl_amt_2)
             us_equity = us_cash + us_positions_value
             balances[Currency.USD] = Balance(
                 currency=Currency.USD,
@@ -606,64 +649,151 @@ class KISAdapter:
         tr_id = get_order_fills_tr_id(self._mode, overseas=overseas)
         fills: list[BrokerOrderFill] = []
 
+        max_pages = 10
         if not overseas:
-            raw = await self._request(
+            kr_fk, kr_nk = "", ""
+            seen_kr_odno: set[str] = set()
+            for page in range(max_pages):
+                self._last_tr_cont = ""
+                raw = await self._request(
+                    "GET",
+                    "/uapi/domestic-stock/v1/trading/inquire-daily-ccld",
+                    tr_id=tr_id,
+                    params={
+                        "CANO": self._creds.account_no,
+                        "ACNT_PRDT_CD": self._creds.account_product_code,
+                        "INQR_STRT_DT": start_str,
+                        "INQR_END_DT": end_str,
+                        "SLL_BUY_DVSN_CD": "00",
+                        "INQR_DVSN": "00",
+                        "PDNO": "",
+                        "CCLD_DVSN": "00",
+                        "ORD_GNO_BRNO": "",
+                        "ODNO": "",
+                        "INQR_DVSN_3": "00",
+                        "INQR_DVSN_1": "",
+                        "CTX_AREA_FK100": kr_fk,
+                        "CTX_AREA_NK100": kr_nk,
+                        "EXCG_ID_DVSN_CD": "ALL",
+                    },
+                    idempotent=True,
+                    tr_cont="N" if page > 0 else "",
+                )
+                parsed_kr = KisDomesticFillsResponse.model_validate(raw)
+                for item in parsed_kr.output1:
+                    odno = item.odno.strip()
+                    ticker = item.pdno.strip()
+                    if not odno or not ticker or odno in seen_kr_odno:
+                        continue
+                    seen_kr_odno.add(odno)
+                    order_qty = _parse_nonneg_decimal(item.ord_qty)
+                    filled_qty = _parse_nonneg_decimal(item.tot_ccld_qty)
+                    remaining_qty = _parse_nonneg_decimal(item.rmn_qty)
+                    avg_price = _parse_positive_decimal(item.avg_prvs)
+                    cancelled_qty = _parse_nonneg_decimal(item.cncl_cfrm_qty)
+                    rejected_qty = _parse_nonneg_decimal(item.rjct_qty)
+                    rjct = item.rjct_rson.strip()
+                    is_cancelled = item.cncl_yn.strip().upper() == "Y" or (
+                        cancelled_qty > 0 and remaining_qty == 0 and (order_qty == 0 or filled_qty < order_qty)
+                    )
+                    if is_cancelled and (order_qty == 0 or filled_qty < order_qty):
+                        st = OrderStatus.CANCELLED
+                    elif filled_qty > 0 and (remaining_qty == 0 or (order_qty > 0 and filled_qty >= order_qty)):
+                        st = OrderStatus.FILLED
+                    elif filled_qty > 0 and remaining_qty > 0:
+                        st = OrderStatus.PARTIALLY_FILLED
+                    elif (rjct or rejected_qty > 0) and filled_qty == 0:
+                        st = OrderStatus.REJECTED
+                    elif is_cancelled:
+                        st = OrderStatus.CANCELLED
+                    else:
+                        st = OrderStatus.SUBMITTED
+                    side = OrderSide.SELL if item.sll_buy_dvsn_cd.strip() == "01" else OrderSide.BUY
+                    ex_kr = Exchange.NXT if item.excg_id_dvsn_cd.strip().upper() == "NXT" else Exchange.KRX
+                    fills.append(
+                        BrokerOrderFill(
+                            broker_order_id=odno,
+                            symbol=Symbol(exchange=ex_kr, ticker=ticker),
+                            side=side,
+                            order_qty=order_qty,
+                            filled_qty=filled_qty,
+                            remaining_qty=remaining_qty,
+                            avg_fill_price=avg_price if filled_qty > 0 else None,
+                            status=st,
+                            rejection_reason=rjct or None,
+                            as_of_utc=now,
+                        )
+                    )
+                cont = self._last_tr_cont
+                next_fk = str(raw.get("ctx_area_fk100", "")).strip()
+                next_nk = str(raw.get("ctx_area_nk100", "")).strip()
+                if cont not in ("M", "F") or (not next_fk and not next_nk) or (next_fk == kr_fk and next_nk == kr_nk):
+                    break
+                kr_fk, kr_nk = next_fk, next_nk
+            return tuple(fills)
+
+        us_fk, us_nk = "", ""
+        seen_us_odno: set[str] = set()
+        for page in range(max_pages):
+            self._last_tr_cont = ""
+            raw_us = await self._request(
                 "GET",
-                "/uapi/domestic-stock/v1/trading/inquire-daily-ccld",
+                "/uapi/overseas-stock/v1/trading/inquire-ccnl",
                 tr_id=tr_id,
                 params={
                     "CANO": self._creds.account_no,
                     "ACNT_PRDT_CD": self._creds.account_product_code,
-                    "INQR_STRT_DT": start_str,
-                    "INQR_END_DT": end_str,
-                    "SLL_BUY_DVSN_CD": "00",
-                    "INQR_DVSN": "00",
-                    "PDNO": "",
-                    "CCLD_DVSN": "00",
+                    "PDNO": "%",
+                    "ORD_STRT_DT": start_str,
+                    "ORD_END_DT": end_str,
+                    "SLL_BUY_DVSN": "00",
+                    "CCLD_NCCS_DVSN": "00",
+                    "OVRS_EXCG_CD": "",
+                    "SORT_SQN": "DS",
+                    "ORD_DT": "",
                     "ORD_GNO_BRNO": "",
                     "ODNO": "",
-                    "INQR_DVSN_3": "00",
-                    "INQR_DVSN_1": "",
-                    "CTX_AREA_FK100": "",
-                    "CTX_AREA_NK100": "",
-                    "EXCG_ID_DVSN_CD": "ALL",
+                    "CTX_AREA_NK200": us_nk,
+                    "CTX_AREA_FK200": us_fk,
                 },
                 idempotent=True,
+                tr_cont="N" if page > 0 else "",
             )
-            parsed_kr = KisDomesticFillsResponse.model_validate(raw)
-            for item in parsed_kr.output1:
-                odno = item.odno.strip()
-                ticker = item.pdno.strip()
-                if not odno or not ticker:
+            parsed_us = KisOverseasFillsResponse.model_validate(raw_us)
+            for us_item in parsed_us.output:
+                odno = us_item.odno.strip()
+                ticker = us_item.pdno.strip().upper()
+                if not odno or not ticker or odno in seen_us_odno:
                     continue
-                order_qty = _parse_nonneg_decimal(item.ord_qty)
-                filled_qty = _parse_nonneg_decimal(item.tot_ccld_qty)
-                remaining_qty = _parse_nonneg_decimal(item.rmn_qty)
-                avg_price = _parse_positive_decimal(item.avg_prvs)
-                cancelled_qty = _parse_nonneg_decimal(item.cncl_cfrm_qty)
-                rejected_qty = _parse_nonneg_decimal(item.rjct_qty)
-                rjct = item.rjct_rson.strip()
-                is_cancelled = item.cncl_yn.strip().upper() == "Y" or (
-                    cancelled_qty > 0 and remaining_qty == 0 and (order_qty == 0 or filled_qty < order_qty)
-                )
-                if is_cancelled and (order_qty == 0 or filled_qty < order_qty):
+                seen_us_odno.add(odno)
+                try:
+                    ex = from_kis_overseas_exchange(us_item.ovrs_excg_cd)
+                except ValueError:
+                    continue
+                order_qty = _parse_nonneg_decimal(us_item.ft_ord_qty)
+                filled_qty = _parse_nonneg_decimal(us_item.ft_ccld_qty)
+                remaining_qty = _parse_nonneg_decimal(us_item.nccs_qty)
+                avg_price = _parse_positive_decimal(us_item.ft_ccld_unpr3)
+                stat_name = us_item.prcs_stat_name.strip()
+                rjct = us_item.rjct_rson.strip()
+                us_cancelled = "취소" in stat_name and (order_qty == 0 or filled_qty < order_qty)
+                if us_cancelled:
                     st = OrderStatus.CANCELLED
                 elif filled_qty > 0 and (remaining_qty == 0 or (order_qty > 0 and filled_qty >= order_qty)):
                     st = OrderStatus.FILLED
                 elif filled_qty > 0 and remaining_qty > 0:
                     st = OrderStatus.PARTIALLY_FILLED
-                elif (rjct or rejected_qty > 0) and filled_qty == 0:
+                elif (rjct or "거부" in stat_name) and filled_qty == 0:
                     st = OrderStatus.REJECTED
-                elif is_cancelled:
+                elif "취소" in stat_name and filled_qty == 0:
                     st = OrderStatus.CANCELLED
                 else:
                     st = OrderStatus.SUBMITTED
-                side = OrderSide.SELL if item.sll_buy_dvsn_cd.strip() == "01" else OrderSide.BUY
-                ex_kr = Exchange.NXT if item.excg_id_dvsn_cd.strip().upper() == "NXT" else Exchange.KRX
+                side = OrderSide.SELL if us_item.sll_buy_dvsn_cd.strip() == "01" else OrderSide.BUY
                 fills.append(
                     BrokerOrderFill(
                         broker_order_id=odno,
-                        symbol=Symbol(exchange=ex_kr, ticker=ticker),
+                        symbol=Symbol(exchange=ex, ticker=ticker),
                         side=side,
                         order_qty=order_qty,
                         filled_qty=filled_qty,
@@ -674,74 +804,12 @@ class KISAdapter:
                         as_of_utc=now,
                     )
                 )
-            return tuple(fills)
-
-        raw_us = await self._request(
-            "GET",
-            "/uapi/overseas-stock/v1/trading/inquire-ccnl",
-            tr_id=tr_id,
-            params={
-                "CANO": self._creds.account_no,
-                "ACNT_PRDT_CD": self._creds.account_product_code,
-                "PDNO": "%",
-                "ORD_STRT_DT": start_str,
-                "ORD_END_DT": end_str,
-                "SLL_BUY_DVSN": "00",
-                "CCLD_NCCS_DVSN": "00",
-                "OVRS_EXCG_CD": "",
-                "SORT_SQN": "DS",
-                "ORD_DT": "",
-                "ORD_GNO_BRNO": "",
-                "ODNO": "",
-                "CTX_AREA_NK200": "",
-                "CTX_AREA_FK200": "",
-            },
-            idempotent=True,
-        )
-        parsed_us = KisOverseasFillsResponse.model_validate(raw_us)
-        for us_item in parsed_us.output:
-            odno = us_item.odno.strip()
-            ticker = us_item.pdno.strip().upper()
-            if not odno or not ticker:
-                continue
-            try:
-                ex = from_kis_overseas_exchange(us_item.ovrs_excg_cd)
-            except ValueError:
-                continue
-            order_qty = _parse_nonneg_decimal(us_item.ft_ord_qty)
-            filled_qty = _parse_nonneg_decimal(us_item.ft_ccld_qty)
-            remaining_qty = _parse_nonneg_decimal(us_item.nccs_qty)
-            avg_price = _parse_positive_decimal(us_item.ft_ccld_unpr3)
-            stat_name = us_item.prcs_stat_name.strip()
-            rjct = us_item.rjct_rson.strip()
-            us_cancelled = "취소" in stat_name and (order_qty == 0 or filled_qty < order_qty)
-            if us_cancelled:
-                st = OrderStatus.CANCELLED
-            elif filled_qty > 0 and (remaining_qty == 0 or (order_qty > 0 and filled_qty >= order_qty)):
-                st = OrderStatus.FILLED
-            elif filled_qty > 0 and remaining_qty > 0:
-                st = OrderStatus.PARTIALLY_FILLED
-            elif (rjct or "거부" in stat_name) and filled_qty == 0:
-                st = OrderStatus.REJECTED
-            elif "취소" in stat_name and filled_qty == 0:
-                st = OrderStatus.CANCELLED
-            else:
-                st = OrderStatus.SUBMITTED
-            side = OrderSide.SELL if us_item.sll_buy_dvsn_cd.strip() == "01" else OrderSide.BUY
-            fills.append(
-                BrokerOrderFill(
-                    broker_order_id=odno,
-                    symbol=Symbol(exchange=ex, ticker=ticker),
-                    side=side,
-                    order_qty=order_qty,
-                    filled_qty=filled_qty,
-                    remaining_qty=remaining_qty,
-                    avg_fill_price=avg_price if filled_qty > 0 else None,
-                    status=st,
-                    rejection_reason=rjct or None,
-                    as_of_utc=now,
-                )
-            )
+            cont = self._last_tr_cont
+            next_fk = str(raw_us.get("ctx_area_fk200", "")).strip()
+            next_nk = str(raw_us.get("ctx_area_nk200", "")).strip()
+            if cont not in ("M", "F") or (not next_fk and not next_nk) or (next_fk == us_fk and next_nk == us_nk):
+                break
+            us_fk, us_nk = next_fk, next_nk
         return tuple(fills)
 
     async def _request(
@@ -754,7 +822,9 @@ class KISAdapter:
         json_body: dict[str, Any] | None = None,
         idempotent: bool,
         check_kill_switch: bool = False,
+        tr_cont: str = "",
     ) -> dict[str, Any]:
+        self._last_tr_cont = ""
         max_attempts = 3 if idempotent else 1
         refreshed_once = False
 
@@ -776,6 +846,8 @@ class KISAdapter:
                 "tr_id": tr_id,
                 "custtype": "P",
             }
+            if tr_cont:
+                headers["tr_cont"] = tr_cont
             url = f"{self._base_url}{path}"
             try:
                 resp = await self._client.request(
@@ -804,11 +876,12 @@ class KISAdapter:
             # KIS returns EGW00201 (rate limit) and EGW00123 (token expired) inside HTTP 500 JSON.
             if env is not None and raw_dict is not None:
                 if resp.status_code < 400 and env.rt_cd == "0":
+                    self._last_tr_cont = resp.headers.get("tr_cont", "").strip().upper()
                     return raw_dict
 
                 if env.msg_cd == KIS_ERR_TOKEN_EXPIRED and idempotent and not refreshed_once:
                     refreshed_once = True
-                    await self._tokens.get_token(force_refresh=True)
+                    await self._tokens.get_token(force_refresh=True, failed_token=token)
                     continue
 
                 if env.msg_cd in KIS_ERR_RATE_LIMIT_CODES:

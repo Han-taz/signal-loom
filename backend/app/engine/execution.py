@@ -344,6 +344,11 @@ class ExecutionEngine:
                 status=OrderStatus.REJECTED,
                 rejection_reason=f"kill_switch_active_pre_submit ({latest_ks.reason})",
             )
+            await self._store.update_receipt_for_order(
+                approved.idempotency_key,
+                outcome=DecisionOutcome.BLOCKED_KILL_SWITCH,
+                observed_at_utc=ts,
+            )
             await self._notifier.send(
                 AlertEvent(
                     kind="kill_switch_blocked",
@@ -358,7 +363,7 @@ class ExecutionEngine:
                 f"Order blocked by Kill Switch right before broker submission: {latest_ks.reason}"
             )
 
-        # 6. Dispatch to broker; handle explicit rejection vs pre-dispatch halt vs ambiguous timeout (P0-06, P0-07)
+        # 6. Dispatch to broker; handle explicit rejection vs pre-dispatch halt vs ambiguous timeout (P0-06, P0-07, P1-10)
         try:
             ack = await self._broker.submit_order(approved)
         except KillSwitchActiveError as exc:
@@ -367,12 +372,22 @@ class ExecutionEngine:
                 status=OrderStatus.REJECTED,
                 rejection_reason=f"kill_switch_active_pre_post ({exc})",
             )
+            await self._store.update_receipt_for_order(
+                approved.idempotency_key,
+                outcome=DecisionOutcome.BLOCKED_KILL_SWITCH,
+                observed_at_utc=ts,
+            )
             raise
         except (BrokerRejectedError, BrokerRateLimitError, BrokerAuthError) as exc:
             await self._store.update_order_status(
                 approved.idempotency_key,
                 status=OrderStatus.REJECTED,
                 rejection_reason=str(exc),
+            )
+            await self._store.update_receipt_for_order(
+                approved.idempotency_key,
+                outcome=DecisionOutcome.BROKER_REJECTED,
+                observed_at_utc=ts,
             )
             await self._notifier.send(
                 AlertEvent(
@@ -390,6 +405,11 @@ class ExecutionEngine:
                 approved.idempotency_key,
                 status=OrderStatus.UNKNOWN_SUBMIT,
                 rejection_reason=f"transport_uncertain: {exc}",
+            )
+            await self._store.update_receipt_for_order(
+                approved.idempotency_key,
+                outcome=DecisionOutcome.HALTED_ERROR,
+                observed_at_utc=ts,
             )
             await self._notifier.send(
                 AlertEvent(
@@ -440,10 +460,11 @@ class ExecutionEngine:
             Symbol(exchange=record.symbol.exchange, ticker=record.symbol.ticker),
             record.broker_order_id,
         )
+        # Preserve original order broker_order_id rather than overwriting with cancel-receipt ODNO (P1-02)
         cancelled = await self._store.update_order_status(
             idempotency_key,
             status=ack.status,
-            broker_order_id=ack.broker_order_id,
+            broker_order_id=record.broker_order_id,
         )
         await self._store.update_receipt_for_order(
             idempotency_key,
@@ -480,7 +501,7 @@ class ExecutionEngine:
         """Sync non-terminal persisted orders against broker execution history."""
         now = (now_utc or datetime.now(UTC)).astimezone(UTC)
         async with self._reconcile_lock:
-            open_orders = await self._store.list_reconcilable_orders(limit=100)
+            open_orders = await self._store.list_reconcilable_orders(limit=None)
             if not open_orders or not isinstance(self._broker, OrderFillProvider):
                 return ReconciliationSummary(
                     checked=len(open_orders),
@@ -583,13 +604,18 @@ class ExecutionEngine:
                     unchanged += 1
                     continue
 
-                await self._store.update_order_status(
+                persisted = await self._store.update_order_status(
                     order.idempotency_key,
                     status=next_status,
                     filled_qty=next_filled,
                     avg_fill_price=next_avg,
                     rejection_reason=next_reason,
+                    only_if_non_terminal=True,
                 )
+                # If a concurrent cancel/fill already finalized this order, skip stale overwrite (P1-02)
+                if persisted.status != next_status:
+                    unchanged += 1
+                    continue
                 # Invalidate broker account cache on fill/cancel transitions so risk never reads stale holdings (P0-09)
                 invalidate_cache = getattr(self._broker, "invalidate_account_cache", None)
                 if callable(invalidate_cache):

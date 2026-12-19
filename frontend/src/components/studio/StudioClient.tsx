@@ -640,11 +640,21 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
   }
 
   async function handleCreateSchedule(req: ScheduleCreateRequest) {
+    if (req.enabled && req.execution_policy === "AUTO") {
+      if (!safety.paperReady || !(await safety.verifyPaper())) {
+        throw new Error(messages.autopilot.paperOnly);
+      }
+    }
     await client.saveSchedule(req);
     await refreshCatalogAndSaved();
   }
 
   async function handleToggleSchedule(scheduleId: string, enabled: boolean) {
+    if (enabled) {
+      if (!safety.paperReady || !(await safety.verifyPaper())) {
+        throw new Error(messages.autopilot.paperOnly);
+      }
+    }
     await client.toggleSchedule(scheduleId, enabled);
     await refreshCatalogAndSaved();
   }
@@ -652,7 +662,11 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
   async function handleRunScheduleNow(
     scheduleId: string,
   ): Promise<StrategyRunSummary> {
-    const summary = await client.runScheduleNow(scheduleId, true);
+    if (!safety.paperReady || !(await safety.verifyPaper())) {
+      throw new Error(messages.autopilot.paperOnly);
+    }
+    // Enforce regular market hours guard by default (no silent force_market_hours bypass, P1-19)
+    const summary = await client.runScheduleNow(scheduleId, false);
     await refreshCatalogAndSaved();
     return summary;
   }

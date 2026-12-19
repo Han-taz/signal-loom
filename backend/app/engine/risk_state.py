@@ -14,6 +14,7 @@ from app.domain.models import (
     Balance,
     Currency,
     OrderSide,
+    Symbol,
     TradingMode,
 )
 
@@ -29,6 +30,7 @@ class OpenOrderExposure(BaseModel):
 
     reserved_buy_notional_by_currency: dict[Currency, Decimal] = Field(default_factory=dict)
     reserved_buy_notional_by_symbol: dict[str, Decimal] = Field(default_factory=dict)
+    reserved_buy_notional_by_underlying: dict[str, Decimal] = Field(default_factory=dict)
     reserved_sell_qty_by_symbol: dict[str, Decimal] = Field(default_factory=dict)
 
     def reserved_buy_cash(self, currency: Currency) -> Decimal:
@@ -36,6 +38,13 @@ class OpenOrderExposure(BaseModel):
 
     def reserved_buy_symbol(self, canonical_symbol: str) -> Decimal:
         return self.reserved_buy_notional_by_symbol.get(canonical_symbol, ZERO)
+
+    def reserved_buy_underlying(self, symbol: Symbol) -> Decimal:
+        """Return reserved BUY notional aggregated across venues sharing ticker+currency (P1-05)."""
+        key = f"{symbol.exchange.currency.value}:{symbol.ticker}"
+        if key in self.reserved_buy_notional_by_underlying:
+            return self.reserved_buy_notional_by_underlying[key]
+        return self.reserved_buy_notional_by_symbol.get(symbol.canonical, ZERO)
 
     def reserved_sell_qty(self, canonical_symbol: str) -> Decimal:
         return self.reserved_sell_qty_by_symbol.get(canonical_symbol, ZERO)
@@ -46,10 +55,11 @@ async def compute_open_order_exposure(
     *,
     exclude_idempotency_key: str | None = None,
 ) -> OpenOrderExposure:
-    """Aggregate remaining notional/qty across non-terminal persisted orders."""
-    open_orders = await store.list_open_orders_for_risk(limit=500)
+    """Aggregate remaining notional/qty across ALL non-terminal persisted orders (P1-01, P1-05)."""
+    open_orders = await store.list_open_orders_for_risk(limit=None)
     buy_by_ccy: dict[Currency, Decimal] = {}
     buy_by_sym: dict[str, Decimal] = {}
+    buy_by_underlying: dict[str, Decimal] = {}
     sell_by_sym: dict[str, Decimal] = {}
 
     for order in open_orders:
@@ -68,14 +78,17 @@ async def compute_open_order_exposure(
             )
             notional = remaining * unit_price
             ccy = order.symbol.exchange.currency
+            underlying_key = f"{ccy.value}:{order.symbol.ticker}"
             buy_by_ccy[ccy] = buy_by_ccy.get(ccy, ZERO) + notional
             buy_by_sym[canonical] = buy_by_sym.get(canonical, ZERO) + notional
+            buy_by_underlying[underlying_key] = buy_by_underlying.get(underlying_key, ZERO) + notional
         else:
             sell_by_sym[canonical] = sell_by_sym.get(canonical, ZERO) + remaining
 
     return OpenOrderExposure(
         reserved_buy_notional_by_currency=buy_by_ccy,
         reserved_buy_notional_by_symbol=buy_by_sym,
+        reserved_buy_notional_by_underlying=buy_by_underlying,
         reserved_sell_qty_by_symbol=sell_by_sym,
     )
 
@@ -107,25 +120,12 @@ class AccountRiskHydrator:
 
         for currency, bal in snapshot.balances.items():
             trading_date = _local_trading_date(currency, ts)
-            row = await self._store.get_equity_hwm(mode=mode, currency=currency)
-
-            if row is None:
-                opening = bal.total_equity
-                peak = max(bal.peak_equity, bal.total_equity)
-            else:
-                if row["trading_date"] != trading_date:
-                    opening = bal.total_equity
-                else:
-                    opening = Decimal(str(row["opening_equity"]))
-                peak = max(Decimal(str(row["peak_equity"])), bal.peak_equity, bal.total_equity)
-
-            await self._store.upsert_equity_hwm(
+            opening, peak = await self._store.hydrate_equity_hwm(
                 mode=mode,
                 currency=currency,
                 trading_date=trading_date,
-                opening_equity=opening,
-                peak_equity=peak,
-                last_equity=bal.total_equity,
+                candidate_peak=bal.peak_equity,
+                current_equity=bal.total_equity,
                 updated_at_utc=ts,
             )
 

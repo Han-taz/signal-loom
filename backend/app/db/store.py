@@ -531,29 +531,36 @@ class StateStore:
             rows = await cur.fetchall()
         return [_row_to_order(r) for r in rows]
 
-    async def list_reconcilable_orders(self, limit: int = 100) -> list[OrderRecord]:
-        """Return orders in non-terminal statuses eligible for broker fill reconciliation."""
+    async def list_reconcilable_orders(self, limit: int | None = None) -> list[OrderRecord]:
+        """Return orders in non-terminal statuses eligible for broker fill reconciliation (P1-01)."""
         conn = self._require_conn()
-        async with conn.execute(
+        statuses = (
+            OrderStatus.PENDING_SUBMIT.value,
+            OrderStatus.SUBMITTED.value,
+            OrderStatus.PARTIALLY_FILLED.value,
+            OrderStatus.UNKNOWN_SUBMIT.value,
+        )
+        if limit is None:
+            sql = """
+                SELECT * FROM orders
+                WHERE status IN (?, ?, ?, ?)
+                ORDER BY created_at_utc DESC
             """
-            SELECT * FROM orders
-            WHERE status IN (?, ?, ?, ?)
-            ORDER BY created_at_utc DESC
-            LIMIT ?
-            """,
-            (
-                OrderStatus.PENDING_SUBMIT.value,
-                OrderStatus.SUBMITTED.value,
-                OrderStatus.PARTIALLY_FILLED.value,
-                OrderStatus.UNKNOWN_SUBMIT.value,
-                limit,
-            ),
-        ) as cur:
+            params: tuple[object, ...] = statuses
+        else:
+            sql = """
+                SELECT * FROM orders
+                WHERE status IN (?, ?, ?, ?)
+                ORDER BY created_at_utc DESC
+                LIMIT ?
+            """
+            params = (*statuses, limit)
+        async with conn.execute(sql, params) as cur:
             rows = await cur.fetchall()
         return [_row_to_order(r) for r in rows]
 
-    async def list_open_orders_for_risk(self, limit: int = 500) -> list[OrderRecord]:
-        """Return non-terminal orders whose unfilled exposure must be reserved by RiskManager."""
+    async def list_open_orders_for_risk(self, limit: int | None = None) -> list[OrderRecord]:
+        """Return ALL non-terminal orders whose unfilled exposure must be reserved by RiskManager (P1-01)."""
         return await self.list_reconcilable_orders(limit=limit)
 
     async def insert_order(self, record: OrderRecord) -> bool:
@@ -599,30 +606,59 @@ class StateStore:
         filled_qty: Decimal | None = None,
         avg_fill_price: Decimal | None = None,
         rejection_reason: str | None = None,
+        only_if_non_terminal: bool = False,
     ) -> OrderRecord:
         conn = self._require_conn()
         now = datetime.now(UTC)
-        await conn.execute(
-            """
-            UPDATE orders
-            SET status = ?,
-                broker_order_id = COALESCE(?, broker_order_id),
-                filled_qty = COALESCE(?, filled_qty),
-                avg_fill_price = COALESCE(?, avg_fill_price),
-                rejection_reason = COALESCE(?, rejection_reason),
-                updated_at_utc = ?
-            WHERE idempotency_key = ?
-            """,
-            (
-                status.value,
-                broker_order_id,
-                str(filled_qty) if filled_qty is not None else None,
-                str(avg_fill_price) if avg_fill_price is not None else None,
-                rejection_reason,
-                now.isoformat(),
-                idempotency_key,
-            ),
-        )
+        if only_if_non_terminal:
+            # CAS guard: never overwrite terminal states (FILLED/CANCELLED/REJECTED) from stale reconciliation (P1-02)
+            await conn.execute(
+                """
+                UPDATE orders
+                SET status = ?,
+                    broker_order_id = COALESCE(?, broker_order_id),
+                    filled_qty = COALESCE(?, filled_qty),
+                    avg_fill_price = COALESCE(?, avg_fill_price),
+                    rejection_reason = COALESCE(?, rejection_reason),
+                    updated_at_utc = ?
+                WHERE idempotency_key = ?
+                  AND status NOT IN (?, ?, ?)
+                """,
+                (
+                    status.value,
+                    broker_order_id,
+                    str(filled_qty) if filled_qty is not None else None,
+                    str(avg_fill_price) if avg_fill_price is not None else None,
+                    rejection_reason,
+                    now.isoformat(),
+                    idempotency_key,
+                    OrderStatus.FILLED.value,
+                    OrderStatus.CANCELLED.value,
+                    OrderStatus.REJECTED.value,
+                ),
+            )
+        else:
+            await conn.execute(
+                """
+                UPDATE orders
+                SET status = ?,
+                    broker_order_id = COALESCE(?, broker_order_id),
+                    filled_qty = COALESCE(?, filled_qty),
+                    avg_fill_price = COALESCE(?, avg_fill_price),
+                    rejection_reason = COALESCE(?, rejection_reason),
+                    updated_at_utc = ?
+                WHERE idempotency_key = ?
+                """,
+                (
+                    status.value,
+                    broker_order_id,
+                    str(filled_qty) if filled_qty is not None else None,
+                    str(avg_fill_price) if avg_fill_price is not None else None,
+                    rejection_reason,
+                    now.isoformat(),
+                    idempotency_key,
+                ),
+            )
         await conn.commit()
         updated = await self.get_order(idempotency_key)
         if updated is None:
@@ -952,6 +988,15 @@ class StateStore:
         async with conn.execute(
             "SELECT * FROM strategy_schedules ORDER BY updated_at_utc DESC LIMIT ?",
             (limit,),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [_row_to_schedule_dict(r) for r in rows]
+
+    async def list_enabled_schedules(self) -> list[dict[str, object]]:
+        """Return ALL enabled schedules without starvation behind disabled rows (P1-08)."""
+        conn = self._require_conn()
+        async with conn.execute(
+            "SELECT * FROM strategy_schedules WHERE enabled = 1 ORDER BY updated_at_utc DESC"
         ) as cur:
             rows = await cur.fetchall()
         return [_row_to_schedule_dict(r) for r in rows]
@@ -1315,6 +1360,63 @@ class StateStore:
             "last_equity": str(row["last_equity"]),
             "updated_at_utc": str(row["updated_at_utc"]),
         }
+
+    async def hydrate_equity_hwm(
+        self,
+        *,
+        mode: TradingMode,
+        currency: Currency,
+        trading_date: str,
+        candidate_peak: Decimal,
+        current_equity: Decimal,
+        updated_at_utc: datetime,
+    ) -> tuple[Decimal, Decimal]:
+        """Atomically read, monotonically raise peak_equity, and persist equity HWM (P1-07)."""
+        async with self.transaction() as conn:
+            async with conn.execute(
+                """
+                SELECT trading_date, opening_equity, peak_equity
+                FROM equity_high_water_marks
+                WHERE mode = ? AND currency = ?
+                """,
+                (mode.value, currency.value),
+            ) as cur:
+                row = await cur.fetchone()
+
+            if row is None:
+                opening = current_equity
+                peak = max(candidate_peak, current_equity)
+            else:
+                if str(row["trading_date"]) != trading_date:
+                    opening = current_equity
+                else:
+                    opening = Decimal(str(row["opening_equity"]))
+                peak = max(Decimal(str(row["peak_equity"])), candidate_peak, current_equity)
+
+            await conn.execute(
+                """
+                INSERT INTO equity_high_water_marks (
+                    mode, currency, trading_date, opening_equity, peak_equity,
+                    last_equity, updated_at_utc
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(mode, currency) DO UPDATE SET
+                    trading_date = excluded.trading_date,
+                    opening_equity = excluded.opening_equity,
+                    peak_equity = excluded.peak_equity,
+                    last_equity = excluded.last_equity,
+                    updated_at_utc = excluded.updated_at_utc
+                """,
+                (
+                    mode.value,
+                    currency.value,
+                    trading_date,
+                    str(opening),
+                    str(peak),
+                    str(current_equity),
+                    updated_at_utc.astimezone(UTC).isoformat(),
+                ),
+            )
+            return opening, peak
 
     async def upsert_equity_hwm(
         self,

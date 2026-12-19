@@ -19,6 +19,9 @@ import { useI18n } from "@/design-system/i18n";
 import type { SignalLoomApiClient } from "@/lib/api";
 import type { SystemStatus } from "@/lib/schemas";
 
+const STATUS_TTL_MS = 45_000;
+const KILL_SWITCH_TIMEOUT_MS = 8_000;
+
 export function useTradingStatus(
   client: SignalLoomApiClient,
   interval = 15_000,
@@ -32,6 +35,7 @@ export function useTradingStatus(
   const abortRef = useRef<AbortController | null>(null);
   const mutating = useRef(false);
   const lastConfirmed = useRef<number>(0);
+  const lastVerifiedMonoRef = useRef<number>(0);
 
   const invalidate = useCallback(() => {
     requestSeqRef.current++;
@@ -55,6 +59,7 @@ export function useTradingStatus(
         return null;
       }
       lastConfirmed.current = timestamp;
+      lastVerifiedMonoRef.current = Date.now();
       setStatus(next);
       setUnverified(false);
       setError(null);
@@ -74,25 +79,56 @@ export function useTradingStatus(
   const refreshAll = useCallback(async () => { await poll(true); }, [poll]);
 
   useEffect(() => {
-    void refreshAll();
-    const timer = interval > 0 ? window.setInterval(refreshAll, interval) : undefined;
+    let active = true;
+    let nextTimer: number | undefined;
+    // Sequential polling: schedule next poll only after current finishes so slow responses are not abort-looped (P0-13)
+    async function runLoop() {
+      await refreshAll();
+      if (!active || interval <= 0) return;
+      nextTimer = window.setTimeout(() => {
+        void runLoop();
+      }, interval);
+    }
+    void runLoop();
+
+    // TTL expiry watchdog: automatically revert to unverified if no fresh status arrived within TTL (P0-13)
+    const ttlMs = interval > 0 ? Math.max(STATUS_TTL_MS, interval * 3) : 0;
+    const ttlWatchdog =
+      ttlMs > 0
+        ? window.setInterval(() => {
+            if (lastVerifiedMonoRef.current > 0 && Date.now() - lastVerifiedMonoRef.current > ttlMs) {
+              setUnverified(true);
+            }
+          }, Math.min(5_000, Math.max(1_000, Math.floor(ttlMs / 3))))
+        : undefined;
+
     return () => {
-      window.clearInterval(timer);
+      active = false;
+      if (nextTimer !== undefined) window.clearTimeout(nextTimer);
+      if (ttlWatchdog !== undefined) window.clearInterval(ttlWatchdog);
       invalidate();
     };
   }, [interval, invalidate, refreshAll]);
 
   async function toggle(active: boolean, reason: string) {
+    // Disarming (resuming trading) requires verified status first (P1-18)
+    if (!active && unverified) {
+      throw new Error("상태 확인이 만료되어 긴급 정지를 해제할 수 없습니다. 새로고침 후 다시 시도하세요.");
+    }
     mutating.current = true;
     invalidate();
     setRefreshing(false);
     setUnverified(true);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), KILL_SWITCH_TIMEOUT_MS);
     try {
-      const confirmed = await client.setKillSwitch(active, reason);
+      const confirmed = await client.setKillSwitch(active, reason, controller.signal);
       lastConfirmed.current = Date.parse(confirmed.updated_at_utc);
+      lastVerifiedMonoRef.current = Date.now();
       setStatus((previous) => previous && { ...previous, kill_switch: confirmed });
       setUnverified(false);
     } finally {
+      window.clearTimeout(timeoutId);
       mutating.current = false;
     }
   }
