@@ -98,6 +98,23 @@ class CompositeNotifier:
                     event.kind,
                 )
 
+    async def send_strict(self, event: AlertEvent) -> None:
+        """Fan out to all channels, raising the first transport error so outbox can retry (P1-13)."""
+        first_error: Exception | None = None
+        for notifier in self._notifiers:
+            try:
+                await notifier.send(event)
+            except Exception as exc:
+                logger.exception(
+                    "Notifier '%s' failed to deliver alert kind=%s",
+                    notifier.name,
+                    event.kind,
+                )
+                if first_error is None:
+                    first_error = exc
+        if first_error is not None:
+            raise first_error
+
     async def close(self) -> None:
         for notifier in self._notifiers:
             try:
