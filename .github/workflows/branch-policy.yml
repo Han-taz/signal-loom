@@ -14,12 +14,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Enforce develop -> main promotion policy
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+          BASE_REF: ${{ github.base_ref }}
         run: |
-          HEAD_REF="${{ github.head_ref }}"
-          HEAD_REPO="${{ github.event.pull_request.head.repo.full_name }}"
-          BASE_REPO="${{ github.repository }}"
-
-          echo "PR source: ${HEAD_REPO}:${HEAD_REF} -> ${BASE_REPO}:${{ github.base_ref }}"
+          echo "PR source: ${HEAD_REPO}:${HEAD_REF} -> ${BASE_REPO}:${BASE_REF}"
 
           if [ "${HEAD_REPO}" != "${BASE_REPO}" ] || [ "${HEAD_REF}" != "develop" ]; then
             echo "::error::Pull requests targeting 'main' must come from '${BASE_REPO}:develop'. Open your PR against 'develop' first."

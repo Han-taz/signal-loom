@@ -69,31 +69,45 @@ jobs:
           pnpm test
           pnpm build
 
-  build-and-push-images:
-    name: build-and-push-images
+  build-images:
+    name: build-${{ matrix.component }}-${{ matrix.arch }}
     needs: verify-release-candidate
-    runs-on: ubuntu-latest
-    outputs:
-      image_tag: ${{ steps.meta.outputs.image_tag }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - component: backend
+            context: ./backend
+            dockerfile: ./backend/Dockerfile
+            runner: ubuntu-24.04
+            arch: amd64
+          - component: backend
+            context: ./backend
+            dockerfile: ./backend/Dockerfile
+            runner: ubuntu-24.04-arm
+            arch: arm64
+          - component: frontend
+            context: ./frontend
+            dockerfile: ./frontend/Dockerfile
+            runner: ubuntu-24.04
+            arch: amd64
+          - component: frontend
+            context: ./frontend
+            dockerfile: ./frontend/Dockerfile
+            runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - name: Compute lowercase GHCR image names and immutable tag
+      - name: Compute lowercase GHCR image name
         id: meta
+        env:
+          REPO_OWNER: ${{ github.repository_owner }}
+          COMPONENT: ${{ matrix.component }}
         run: |
-          OWNER_LOWER="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
-          SHORT_SHA="${GITHUB_SHA::7}"
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            PRIMARY_TAG="${GITHUB_REF_NAME}"
-          elif [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.release_tag }}" ]; then
-            PRIMARY_TAG="${{ inputs.release_tag }}"
-          else
-            PRIMARY_TAG="sha-${SHORT_SHA}"
-          fi
-          echo "owner=${OWNER_LOWER}" >> "$GITHUB_OUTPUT"
-          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
-          echo "image_tag=${PRIMARY_TAG}" >> "$GITHUB_OUTPUT"
-      - name: Set up QEMU for arm64/amd64 builds
-        uses: docker/setup-qemu-action@v3
+          OWNER_LOWER="$(printf '%s' "${REPO_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          printf 'image=ghcr.io/%s/signal-loom-%s\n' "${OWNER_LOWER}" "${COMPONENT}" >> "$GITHUB_OUTPUT"
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
       - name: Log in to GitHub Container Registry
@@ -102,34 +116,95 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build and push backend multi-arch image
+      - name: Build and push native ${{ matrix.component }} (${{ matrix.arch }}) by digest
+        id: build
         uses: docker/build-push-action@v6
         with:
-          context: ./backend
-          file: ./backend/Dockerfile
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: |
-            ghcr.io/${{ steps.meta.outputs.owner }}/signal-loom-backend:latest
-            ghcr.io/${{ steps.meta.outputs.owner }}/signal-loom-backend:sha-${{ steps.meta.outputs.short_sha }}
-            ghcr.io/${{ steps.meta.outputs.owner }}/signal-loom-backend:${{ steps.meta.outputs.image_tag }}
-          cache-from: type=gha,scope=backend
-          cache-to: type=gha,mode=max,scope=backend
-      - name: Build and push frontend multi-arch image
-        uses: docker/build-push-action@v6
-        with:
-          context: ./frontend
-          file: ./frontend/Dockerfile
-          platforms: linux/amd64,linux/arm64
-          push: true
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/${{ matrix.arch }}
           build-args: |
             NEXT_PUBLIC_API_BASE_URL=${{ vars.FRONTEND_API_BASE_URL || '' }}
-          tags: |
-            ghcr.io/${{ steps.meta.outputs.owner }}/signal-loom-frontend:latest
-            ghcr.io/${{ steps.meta.outputs.owner }}/signal-loom-frontend:sha-${{ steps.meta.outputs.short_sha }}
-            ghcr.io/${{ steps.meta.outputs.owner }}/signal-loom-frontend:${{ steps.meta.outputs.image_tag }}
-          cache-from: type=gha,scope=frontend
-          cache-to: type=gha,mode=max,scope=frontend
+          outputs: type=image,name=${{ steps.meta.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ matrix.component }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.component }}-${{ matrix.arch }}
+      - name: Export digest artifact
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          COMPONENT: ${{ matrix.component }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          mkdir -p /tmp/digests
+          printf '%s\n' "${DIGEST}" > "/tmp/digests/${COMPONENT}-${ARCH}.digest"
+      - name: Upload digest artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.component }}-${{ matrix.arch }}
+          path: /tmp/digests/${{ matrix.component }}-${{ matrix.arch }}.digest
+          if-no-files-found: error
+          retention-days: 1
+
+  build-and-push-images:
+    name: assemble-multiarch-manifests
+    needs: build-images
+    timeout-minutes: 10
+    runs-on: ubuntu-24.04
+    outputs:
+      image_tag: ${{ steps.meta.outputs.image_tag }}
+    steps:
+      - name: Compute lowercase GHCR image names and immutable tag
+        id: meta
+        env:
+          REPO_OWNER: ${{ github.repository_owner }}
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          OWNER_LOWER="$(printf '%s' "${REPO_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            PRIMARY_TAG="${GITHUB_REF_NAME}"
+          elif [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${RELEASE_TAG}" ]; then
+            PRIMARY_TAG="${RELEASE_TAG}"
+          else
+            PRIMARY_TAG="sha-${SHORT_SHA}"
+          fi
+          {
+            echo "owner=${OWNER_LOWER}"
+            echo "short_sha=${SHORT_SHA}"
+            echo "image_tag=${PRIMARY_TAG}"
+          } >> "$GITHUB_OUTPUT"
+      - name: Download per-arch digests
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: digest-*
+          merge-multiple: true
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Assemble backend and frontend multi-arch manifests
+        env:
+          OWNER: ${{ steps.meta.outputs.owner }}
+          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
+          IMAGE_TAG: ${{ steps.meta.outputs.image_tag }}
+        run: |
+          for comp in backend frontend; do
+            IMAGE="ghcr.io/${OWNER}/signal-loom-${comp}"
+            AMD64_DIGEST="$(tr -d '[:space:]' < "/tmp/digests/${comp}-amd64.digest")"
+            ARM64_DIGEST="$(tr -d '[:space:]' < "/tmp/digests/${comp}-arm64.digest")"
+            docker buildx imagetools create \
+              -t "${IMAGE}:latest" \
+              -t "${IMAGE}:sha-${SHORT_SHA}" \
+              -t "${IMAGE}:${IMAGE_TAG}" \
+              "${IMAGE}@${AMD64_DIGEST}" \
+              "${IMAGE}@${ARM64_DIGEST}"
+            docker buildx imagetools inspect "${IMAGE}:${IMAGE_TAG}"
+          done
 
   publish-release:
     name: publish-release
