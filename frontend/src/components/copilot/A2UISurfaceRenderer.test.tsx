@@ -220,7 +220,7 @@ describe("A2UI v1.0 RFC 6901 pointer security & SurfaceRenderer guarantees", () 
     );
 
     const modelSelect = await screen.findByTestId("copilot-model-select");
-    await waitFor(() => expect(modelSelect).toHaveTextContent("ollama/qwen3:32b"));
+    await waitFor(() => expect(modelSelect).toHaveTextContent("qwen3:32b"));
     await user.selectOptions(modelSelect, "ollama/qwen3:32b");
 
     const input = screen.getByTestId("copilot-input");
