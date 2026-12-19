@@ -27,6 +27,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { AutopilotActions } from "@/components/AutopilotActions";
 import { useTradingStatus, Workspace } from "@/components/Workspace";
+import { AI_PROVIDERS_CHANGED_EVENT } from "@/components/settings/AIProvidersPanel";
 import { BacktestPanel, FillsPanel } from "@/components/studio/BacktestPanel";
 import { BacktestStory } from "@/components/studio/BacktestStory";
 import { NodeInspector } from "@/components/studio/NodeInspector";
@@ -241,7 +242,12 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
   useEffect(() => {
     void refreshCatalogAndSaved();
     void refreshLlmModels(false);
+    const onProvidersChanged = () => {
+      void refreshLlmModels(true);
+    };
+    window.addEventListener(AI_PROVIDERS_CHANGED_EVENT, onProvidersChanged);
     return () => {
+      window.removeEventListener(AI_PROVIDERS_CHANGED_EVENT, onProvidersChanged);
       catalogRequest.current?.abort();
       llmModelsRequest.current?.abort();
     };

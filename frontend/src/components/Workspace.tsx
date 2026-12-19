@@ -9,6 +9,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 
 import { KillSwitchControl } from "@/components/KillSwitchControl";
 import { RiskShieldPill } from "@/components/risk/RiskShieldPill";
+import { AIProvidersButton } from "@/components/settings/AIProvidersModal";
 import { SleepModeControl } from "@/components/sleep/SleepModeControl";
 import { TradingModeBadge } from "@/components/TradingModeBadge";
 import { ThemeControls } from "@/components/ui";
@@ -105,7 +106,7 @@ export function useTradingStatus(
 }
 
 interface WorkspaceProps {
-  page: "/" | "/studio" | "/gurus" | "/design-system";
+  page: "/" | "/studio" | "/gurus" | "/settings" | "/design-system";
   safety: ReturnType<typeof useTradingStatus>;
   children: ReactNode;
 }
@@ -130,7 +131,12 @@ export function Workspace({ page, safety, children }: WorkspaceProps) {
               <span className="hidden md:inline">SignalLoom</span>
             </div>
           }
-          endContent={<ThemeControls />}
+          endContent={
+            <div className="flex items-center gap-2">
+              <AIProvidersButton />
+              <ThemeControls />
+            </div>
+          }
         />
       }
       sideNav={

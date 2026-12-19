@@ -380,10 +380,18 @@ async def list_llm_models(
             default_model=container.llm_default_model,
             models=[],
         )
+    has_provider_fn = getattr(container.llm, "has_any_provider", None)
+    if callable(has_provider_fn) and not has_provider_fn():
+        return LLMModelsResponse(
+            configured=False,
+            default_model=container.llm_default_model,
+            models=[],
+        )
     models = await container.llm.list_models(refresh=refresh)
+    dynamic_default = getattr(container.llm, "default_model", container.llm_default_model)
     return LLMModelsResponse(
         configured=True,
-        default_model=container.llm_default_model,
+        default_model=str(dynamic_default) if dynamic_default else container.llm_default_model,
         models=models,
     )
 

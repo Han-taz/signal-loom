@@ -57,6 +57,7 @@ class SymbolNLResolver(Protocol):
 
 _NON_CHAT_MODEL_MARKERS: tuple[str, ...] = (
     "embedding",
+    "embed",
     "rerank",
     "router",
     "whisper",
