@@ -134,14 +134,23 @@ describe("A2UI v1.0 RFC 6901 pointer security & SurfaceRenderer guarantees", () 
     expect(screen.getByTestId("a2ui-confirm-delete-btn")).toHaveAttribute("aria-disabled", "true");
   });
 
-  it("renders interactive A2UI diff card in CopilotPanel and applies validated proposal on click", async () => {
+  it("renders interactive A2UI diff card in CopilotPanel, sends chosen model, and applies proposal", async () => {
     const user = userEvent.setup();
     const appliedGraphs: unknown[] = [];
+    const sentTurns: Array<{ model?: string | null }> = [];
     const baseGraph = STRATEGY_PRESETS[0]!.graph;
 
     const client = new SignalLoomApiClient("http://test", async (input, init) => {
       const url = String(input);
+      if (url.includes("/llm/models")) {
+        return jsonResponse({
+          configured: true,
+          default_model: "litellm/solar-pro4",
+          models: ["litellm/solar-pro4", "ollama/qwen3:32b", "codex/gpt-5.4"],
+        });
+      }
       if (url.endsWith("/copilot/turn") && init?.method === "POST") {
+        sentTurns.push(JSON.parse(String(init.body)) as { model?: string | null });
         return jsonResponse({
           turn_id: "turn-1",
           intent: "edit_workflow",
@@ -210,11 +219,16 @@ describe("A2UI v1.0 RFC 6901 pointer security & SurfaceRenderer guarantees", () 
       />,
     );
 
+    const modelSelect = await screen.findByTestId("copilot-model-select");
+    await waitFor(() => expect(modelSelect).toHaveTextContent("ollama/qwen3:32b"));
+    await user.selectOptions(modelSelect, "ollama/qwen3:32b");
+
     const input = screen.getByTestId("copilot-input");
     fireEvent.change(input, { target: { value: "RSI 35 조건 추가해줘" } });
     await user.click(screen.getByTestId("copilot-send-btn"));
 
     expect(await screen.findByTestId("a2ui-workflow-diff-card")).toHaveTextContent("+ 노드 추가: rsi_14");
+    expect(sentTurns[0]?.model).toBe("ollama/qwen3:32b");
     await user.click(screen.getByTestId("a2ui-apply-proposal-btn"));
     await waitFor(() => expect(appliedGraphs).toHaveLength(1));
     expect(screen.getByText("캔버스에 적용했어요.")).toBeVisible();

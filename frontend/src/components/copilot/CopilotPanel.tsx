@@ -6,8 +6,8 @@ import { Heading } from "@astryxdesign/core/Heading";
 import { HStack } from "@astryxdesign/core/HStack";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
-import { Loader2, Send, Sparkles, X } from "lucide-react";
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { Cpu, Loader2, RefreshCw, Send, Sparkles, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 
 import { A2UISurfaceRenderer } from "@/components/copilot/A2UISurfaceRenderer";
 import {
@@ -16,7 +16,8 @@ import {
   emitWorkflowDeleted,
   type CopilotPageContext,
 } from "@/components/copilot/copilot-events";
-import { Alert, Input } from "@/components/ui";
+import { AI_PROVIDERS_CHANGED_EVENT } from "@/components/settings/AIProvidersPanel";
+import { Alert, Input, Select } from "@/components/ui";
 import { useI18n } from "@/design-system/i18n";
 import {
   applyA2UIEnvelopes,
@@ -24,7 +25,7 @@ import {
   type OrderDraftPayload,
 } from "@/lib/a2ui-schemas";
 import { ApiRequestError, type SignalLoomApiClient } from "@/lib/api";
-import type { WorkflowGraph } from "@/lib/workflow-schemas";
+import type { LlmModelsResponse, WorkflowGraph } from "@/lib/workflow-schemas";
 
 interface ChatEntry {
   id: string;
@@ -61,7 +62,34 @@ export function CopilotPanel({
   const [surfaces, setSurfaces] = useState<Record<string, A2UISurfaceState>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [llmModels, setLlmModels] = useState<LlmModelsResponse | null>(null);
+  const [selectedModel, setSelectedModel] = useState<string>("");
+  const [loadingModels, setLoadingModels] = useState(false);
   const endRef = useRef<HTMLDivElement | null>(null);
+
+  const loadModels = useCallback(
+    async (refresh = false) => {
+      setLoadingModels(true);
+      try {
+        const res = await client.listLlmModels(refresh);
+        setLlmModels(res);
+      } catch {
+        // Fail-soft: rule-based fallback remains available
+      } finally {
+        setLoadingModels(false);
+      }
+    },
+    [client],
+  );
+
+  useEffect(() => {
+    void loadModels(false);
+    const onChanged = () => {
+      void loadModels(true);
+    };
+    window.addEventListener(AI_PROVIDERS_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(AI_PROVIDERS_CHANGED_EVENT, onChanged);
+  }, [loadModels]);
 
   useEffect(() => {
     if (initialPrompt) setInput(initialPrompt);
@@ -116,6 +144,7 @@ export function CopilotPanel({
         message: text,
         page: context.page,
         locale,
+        model: selectedModel || null,
         active_workflow: context.activeWorkflow ?? null,
         selected_node_id: context.selectedNodeId ?? null,
         active_symbol: context.activeSymbol ?? null,
@@ -344,7 +373,49 @@ export function CopilotPanel({
         <div ref={endRef} />
       </div>
 
-      <div className="border-t border-border p-3">
+      <div className="space-y-2 border-t border-border p-3">
+        <HStack gap={1.5} align="center">
+          <Cpu size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+          <Select
+            aria-label={ko ? "AI 모델 선택" : "Select AI model"}
+            data-testid="copilot-model-select"
+            value={selectedModel}
+            disabled={busy || loadingModels}
+            onChange={(e) => setSelectedModel(e.target.value)}
+            className="h-8 text-xs"
+          >
+            {llmModels?.configured && llmModels.models.length > 0 ? (
+              <>
+                <option value="">
+                  {ko
+                    ? `기본 모델 (${llmModels.default_model || llmModels.models[0]})`
+                    : `Default (${llmModels.default_model || llmModels.models[0]})`}
+                </option>
+                {llmModels.models.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </>
+            ) : (
+              <option value="">
+                {ko
+                  ? "연결된 AI 모델 없음 (규칙 모드 · 상단 AI 설정에서 연결)"
+                  : "No AI model connected (Rule mode · connect in AI Settings)"}
+              </option>
+            )}
+          </Select>
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            isIconOnly
+            icon={<RefreshCw size={13} className={loadingModels ? "animate-spin" : ""} />}
+            isDisabled={loadingModels}
+            label={ko ? "모델 목록 새로고침" : "Refresh models"}
+            onClick={() => void loadModels(true)}
+          />
+        </HStack>
         <HStack gap={2} align="center">
           <Input
             data-testid="copilot-input"
