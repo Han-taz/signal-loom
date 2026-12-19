@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -114,6 +115,21 @@ def create_app(
 
         owns_broker = broker is None
         active_broker = broker or _build_default_broker(cfg, active_store)
+        raw_acct = (
+            cfg.kis_live_account_no
+            if cfg.trading_mode == TradingMode.LIVE
+            else cfg.kis_paper_account_no
+        )
+        acct_fp = (
+            hashlib.sha256(f"{cfg.trading_mode.value}:{raw_acct}".encode()).hexdigest()[:16]
+            if raw_acct
+            else ""
+        )
+        await active_store.bind_or_verify_identity(
+            broker=active_broker.name,
+            mode=cfg.trading_mode,
+            account_fingerprint=acct_fp,
+        )
         risk_manager = RiskManager(cfg.build_risk_config())
         risk_limits_service = RiskLimitsService(
             store=active_store,

@@ -484,7 +484,7 @@ export function DashboardClient({
         isOpen={radarDrawerOpen}
         onOpenChange={setRadarDrawerOpen}
         briefing={radarBriefing}
-        safetyBlocked={blocked}
+        safetyBlocked={!safety.paperReady}
         safetyReason={safety.status?.kill_switch.reason}
         scanning={radarScanning}
         apiClient={client}
@@ -497,6 +497,14 @@ export function DashboardClient({
             .finally(() => setRadarScanning(false));
         }}
         onSubmitPracticeOrder={async (intent) => {
+          const ok = await safety.verifyPaper();
+          if (!ok) {
+            throw new Error(
+              locale === "ko"
+                ? "1주 연습 주문은 모의투자(PAPER) 정상 상태에서만 실행할 수 있어요."
+                : "1-share practice orders are restricted to verified PAPER mode.",
+            );
+          }
           const rec = await client.submitOrderIntent(intent);
           await refreshAll();
           return rec;

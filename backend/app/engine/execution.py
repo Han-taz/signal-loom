@@ -8,8 +8,10 @@ from datetime import UTC, datetime, timedelta
 from app.brokers.base import BrokerAdapter, OrderFillProvider
 from app.db.store import StateStore
 from app.domain.errors import (
+    BrokerAuthError,
+    BrokerError,
+    BrokerRateLimitError,
     BrokerRejectedError,
-    BrokerUnavailableError,
     KillSwitchActiveError,
     RiskRejectedError,
 )
@@ -104,6 +106,18 @@ class ExecutionEngine:
             if existing is not None:
                 return existing
 
+            # 1b. Block practice-only strategies in LIVE mode server-side (P0-03)
+            if self._broker.mode == TradingMode.LIVE and intent.strategy_id.startswith("radar-practice"):
+                raise RiskRejectedError(["practice_order_blocked_in_live_mode"])
+
+            # 1c. Block new BUY submissions while an UNKNOWN_SUBMIT exists for the same symbol (P0-05)
+            if (
+                self._broker.mode != TradingMode.BACKTEST
+                and intent.side == OrderSide.BUY
+                and await self._store.has_unresolved_unknown_submit(intent.symbol)
+            ):
+                raise RiskRejectedError([f"unresolved_unknown_submit_for_symbol:{intent.symbol.canonical}"])
+
             # 2. Fetch persisted Kill Switch, hydrated broker snapshot (HWM/daily PnL), & open exposure
             kill_switch = await self._store.get_kill_switch()
             raw_account = await self._broker.get_account_snapshot()
@@ -114,7 +128,7 @@ class ExecutionEngine:
                 self._store, exclude_idempotency_key=idem_key
             )
 
-            # 2b. Verify market-order reference_price against live broker quote (prevent lowball bypass)
+            # 2b. Verify market-order reference_price against live broker quote (fail closed on broker error; P0-08)
             eval_intent = intent
             if isinstance(intent.spec, MarketOrderSpec) and self._broker.mode != TradingMode.BACKTEST:
                 try:
@@ -123,9 +137,14 @@ class ExecutionEngine:
                         eval_intent = intent.model_copy(
                             update={"reference_price": live_quote.last_price}
                         )
-                except Exception:
-                    # If quote lookup is unavailable on an offline/custom stub, keep supplied reference_price
+                except NotImplementedError:
+                    # Minimal test stub without quote capability keeps supplied reference_price
                     pass
+                except (BrokerError, Exception) as exc:
+                    if intent.side == OrderSide.BUY:
+                        raise RiskRejectedError(
+                            [f"market_order_quote_unavailable:{exc.__class__.__name__}"]
+                        ) from exc
 
             # 2c. Sleep Mode & Macro Blackout guard (non-BACKTEST, BUY-only; SELL exits always allowed)
             sleep_capped_receipt: DecisionReceipt | None = None
@@ -339,10 +358,17 @@ class ExecutionEngine:
                 f"Order blocked by Kill Switch right before broker submission: {latest_ks.reason}"
             )
 
-        # 6. Dispatch to broker; handle explicit rejection vs ambiguous timeout distinctly
+        # 6. Dispatch to broker; handle explicit rejection vs pre-dispatch halt vs ambiguous timeout (P0-06, P0-07)
         try:
             ack = await self._broker.submit_order(approved)
-        except BrokerRejectedError as exc:
+        except KillSwitchActiveError as exc:
+            await self._store.update_order_status(
+                approved.idempotency_key,
+                status=OrderStatus.REJECTED,
+                rejection_reason=f"kill_switch_active_pre_post ({exc})",
+            )
+            raise
+        except (BrokerRejectedError, BrokerRateLimitError, BrokerAuthError) as exc:
             await self._store.update_order_status(
                 approved.idempotency_key,
                 status=OrderStatus.REJECTED,
@@ -359,7 +385,7 @@ class ExecutionEngine:
                 )
             )
             raise
-        except BrokerUnavailableError as exc:
+        except Exception as exc:
             await self._store.update_order_status(
                 approved.idempotency_key,
                 status=OrderStatus.UNKNOWN_SUBMIT,
@@ -502,6 +528,23 @@ class ExecutionEngine:
                     unchanged += 1
                     continue
 
+                # Guard against ODNO collision across different instruments or sides (P0-10)
+                if matched.symbol.ticker != order.symbol.ticker or matched.side != order.side:
+                    id_mismatch = (
+                        f"reconcile_identity_mismatch:broker={matched.symbol.canonical}/{matched.side.value}"
+                        f"!=order={order.symbol.canonical}/{order.side.value}"
+                    )
+                    if order.rejection_reason != id_mismatch:
+                        await self._store.update_order_status(
+                            order.idempotency_key,
+                            status=OrderStatus.UNKNOWN_SUBMIT,
+                            rejection_reason=id_mismatch,
+                        )
+                        updated += 1
+                    else:
+                        unchanged += 1
+                    continue
+
                 # Guard against mismatched broker fill records exceeding ordered quantity
                 if matched.filled_qty > order.quantity:
                     mismatch_reason = (
@@ -547,6 +590,10 @@ class ExecutionEngine:
                     avg_fill_price=next_avg,
                     rejection_reason=next_reason,
                 )
+                # Invalidate broker account cache on fill/cancel transitions so risk never reads stale holdings (P0-09)
+                invalidate_cache = getattr(self._broker, "invalidate_account_cache", None)
+                if callable(invalidate_cache):
+                    invalidate_cache()
                 updated += 1
                 if next_status == OrderStatus.FILLED:
                     filled_cnt += 1

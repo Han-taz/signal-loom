@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -11,6 +14,7 @@ from typing import Literal, cast
 import aiosqlite
 
 from app.domain.errors import (
+    LiveTradingDisabledError,
     WorkflowDependencyConflictError,
     WorkflowRevisionConflictError,
 )
@@ -276,6 +280,24 @@ CREATE TABLE IF NOT EXISTS copilot_messages (
 
 CREATE INDEX IF NOT EXISTS idx_copilot_messages_thread_seq
     ON copilot_messages (thread_id, seq ASC);
+
+CREATE TABLE IF NOT EXISTS db_identity (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    broker TEXT NOT NULL,
+    trading_mode TEXT NOT NULL,
+    account_fingerprint TEXT NOT NULL,
+    bound_at_utc TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS schedule_claims (
+    schedule_id TEXT NOT NULL,
+    bucket_epoch INTEGER NOT NULL,
+    run_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'claimed',
+    created_at_utc TEXT NOT NULL,
+    updated_at_utc TEXT NOT NULL,
+    PRIMARY KEY (schedule_id, bucket_epoch)
+);
 """
 
 
@@ -285,6 +307,7 @@ class StateStore:
     def __init__(self, db_path: Path) -> None:
         self._db_path = db_path
         self._conn: aiosqlite.Connection | None = None
+        self._write_lock = asyncio.Lock()
 
     async def open(self) -> None:
         if str(self._db_path) != ":memory:":
@@ -294,6 +317,7 @@ class StateStore:
         await conn.execute("PRAGMA journal_mode=WAL;")
         await conn.execute("PRAGMA synchronous=FULL;")
         await conn.execute("PRAGMA foreign_keys=ON;")
+        await conn.execute("PRAGMA busy_timeout=5000;")
         await conn.executescript(SCHEMA_SQL)
         # Idempotent additive schema migrations for pre-existing SQLite databases
         async with conn.execute("PRAGMA table_info(orders)") as cur:
@@ -338,6 +362,126 @@ class StateStore:
         if self._conn is None:
             raise RuntimeError("StateStore is not open. Call await store.open() first.")
         return self._conn
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[aiosqlite.Connection]:
+        """Serialize multi-statement writes and rollback on any error or cancellation."""
+        conn = self._require_conn()
+        async with self._write_lock:
+            if conn.in_transaction:
+                await conn.commit()
+            await conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield conn
+                await conn.commit()
+            except BaseException:
+                if conn.in_transaction:
+                    await conn.rollback()
+                raise
+
+    async def bind_or_verify_identity(
+        self,
+        *,
+        broker: str,
+        mode: TradingMode,
+        account_fingerprint: str,
+    ) -> None:
+        """Bind DB to (broker, trading_mode, account_fingerprint); fail closed on mismatch (P0-02)."""
+        conn = self._require_conn()
+        async with conn.execute(
+            "SELECT broker, trading_mode, account_fingerprint FROM db_identity WHERE id = 1"
+        ) as cur:
+            row = await cur.fetchone()
+        if row is not None:
+            stored_mode = str(row["trading_mode"])
+            stored_fp = str(row["account_fingerprint"])
+            if stored_mode != mode.value or (
+                stored_fp and account_fingerprint and stored_fp != account_fingerprint
+            ):
+                raise LiveTradingDisabledError(
+                    f"Database identity mismatch: DB is bound to mode={stored_mode!r} "
+                    f"(account={stored_fp!r}), refusing startup for mode={mode.value!r} "
+                    f"(account={account_fingerprint!r}). Use a separate DATABASE_PATH per mode/account."
+                )
+            return
+
+        # Pre-existing unbound database check: refuse opening a populated paper DB directly in LIVE mode
+        if mode == TradingMode.LIVE:
+            async with conn.execute(
+                """
+                SELECT
+                    (SELECT COUNT(*) FROM orders)
+                    + (SELECT COUNT(*) FROM strategy_schedules WHERE enabled = 1) AS cnt
+                """
+            ) as cur:
+                pop_row = await cur.fetchone()
+                if pop_row is not None and int(pop_row["cnt"]) > 0:
+                    raise LiveTradingDisabledError(
+                        "Refusing to open an unbound database with existing orders or enabled "
+                        "schedules directly in LIVE mode. Use a fresh LIVE DATABASE_PATH."
+                    )
+
+        now_iso = datetime.now(UTC).isoformat()
+        await conn.execute(
+            """
+            INSERT INTO db_identity (id, broker, trading_mode, account_fingerprint, bound_at_utc)
+            VALUES (1, ?, ?, ?, ?)
+            """,
+            (broker, mode.value, account_fingerprint, now_iso),
+        )
+        await conn.commit()
+
+    async def claim_schedule_occurrence(
+        self,
+        schedule_id: str,
+        bucket_epoch: int,
+        run_id: str,
+    ) -> bool:
+        """Atomically claim one scheduled time-bucket occurrence before execution (P0-01)."""
+        conn = self._require_conn()
+        now_iso = datetime.now(UTC).isoformat()
+        cur = await conn.execute(
+            """
+            INSERT OR IGNORE INTO schedule_claims (
+                schedule_id, bucket_epoch, run_id, status, created_at_utc, updated_at_utc
+            ) VALUES (?, ?, ?, 'claimed', ?, ?)
+            """,
+            (schedule_id, bucket_epoch, run_id, now_iso, now_iso),
+        )
+        await conn.commit()
+        return cur.rowcount == 1
+
+    async def complete_schedule_claim(
+        self,
+        schedule_id: str,
+        bucket_epoch: int,
+        *,
+        status: str,
+    ) -> None:
+        conn = self._require_conn()
+        now_iso = datetime.now(UTC).isoformat()
+        await conn.execute(
+            """
+            UPDATE schedule_claims
+            SET status = ?, updated_at_utc = ?
+            WHERE schedule_id = ? AND bucket_epoch = ?
+            """,
+            (status, now_iso, schedule_id, bucket_epoch),
+        )
+        await conn.commit()
+
+    async def has_unresolved_unknown_submit(self, symbol: Symbol) -> bool:
+        """Return True if any unresolved UNKNOWN_SUBMIT order exists for `symbol` (P0-05)."""
+        conn = self._require_conn()
+        async with conn.execute(
+            """
+            SELECT 1 FROM orders
+            WHERE symbol = ? AND status = ?
+            LIMIT 1
+            """,
+            (symbol.canonical, OrderStatus.UNKNOWN_SUBMIT.value),
+        ) as cur:
+            return (await cur.fetchone()) is not None
 
     async def get_kill_switch(self) -> KillSwitchState:
         conn = self._require_conn()
