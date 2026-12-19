@@ -6,8 +6,9 @@ import { HStack } from "@astryxdesign/core/HStack";
 import {
   ArrowRight,
   ArrowUp,
+  Check,
+  Copy,
   Cpu,
-  Loader2,
   RefreshCw,
   RotateCcw,
   ShieldAlert,
@@ -21,6 +22,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 
 import { A2UISurfaceRenderer } from "@/components/copilot/A2UISurfaceRenderer";
+import { CopilotMarkdown } from "@/components/copilot/CopilotMarkdown";
 import {
   emitApplyGraph,
   emitFillOrderDraft,
@@ -43,6 +45,8 @@ interface ChatEntry {
   role: "user" | "assistant";
   text: string;
   surfaceIds: string[];
+  suggestions?: string[];
+  modelUsed?: string | null;
   baseWorkflowKey?: string;
   orderDraft?: OrderDraftPayload | null;
 }
@@ -110,7 +114,20 @@ export function CopilotPanel({
   const [llmModels, setLlmModels] = useState<LlmModelsResponse | null>(null);
   const [selectedModel, setSelectedModel] = useState<string>("");
   const [loadingModels, setLoadingModels] = useState(true);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
+
+  async function copyAssistantMessage(id: string, text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedMsgId(id);
+      setTimeout(() => {
+        setCopiedMsgId((prev) => (prev === id ? null : prev));
+      }, 1500);
+    } catch {
+      // Clipboard unavailable
+    }
+  }
 
   const loadModels = useCallback(
     async (refresh = false) => {
@@ -241,11 +258,16 @@ export function CopilotPanel({
     setMessages((prev) => [...prev, userMsg]);
     setBusy(true);
     try {
+      const recentHistory = messages.slice(-6).map((m) => ({
+        role: m.role,
+        text: m.text.slice(0, 1500),
+      }));
       const res = await client.sendCopilotTurn({
         message: text,
         page: context.page,
         locale,
         model: selectedModel || null,
+        history: recentHistory,
         active_workflow: context.activeWorkflow ?? null,
         selected_node_id: context.selectedNodeId ?? null,
         active_symbol: context.activeSymbol ?? null,
@@ -261,6 +283,8 @@ export function CopilotPanel({
           role: "assistant",
           text: res.reply_text,
           surfaceIds: createdIds,
+          suggestions: res.suggestions ?? [],
+          modelUsed: res.model_used ?? null,
           baseWorkflowKey: context.activeWorkflowKey,
           orderDraft: res.order_draft ?? null,
         },
@@ -449,73 +473,123 @@ export function CopilotPanel({
             </div>
           </div>
         ) : (
-          <div className="space-y-4">
-            {messages.map((msg) => {
+          <div className="space-y-5">
+            {messages.map((msg, msgIdx) => {
+              const isLastMsg = msgIdx === messages.length - 1;
               const isStaleTurn =
                 Boolean(msg.baseWorkflowKey) &&
                 Boolean(context.activeWorkflowKey) &&
                 msg.baseWorkflowKey !== context.activeWorkflowKey;
+              const shortModel = msg.modelUsed ? msg.modelUsed.split("/").pop() : null;
               return (
                 <div key={msg.id} className="space-y-2.5">
                   {msg.role === "user" ? (
                     <div className="flex justify-end">
-                      <div className="max-w-[85%] rounded-2xl rounded-br-sm border border-accent/30 bg-accent/15 px-3.5 py-2 text-sm leading-relaxed text-foreground">
+                      <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-sm border border-accent/35 bg-accent/15 px-3.5 py-2.5 text-[13.5px] leading-relaxed text-foreground">
                         {msg.text}
                       </div>
                     </div>
                   ) : (
-                    <div className="flex items-start gap-2.5">
-                      <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-surface-elevated text-accent">
-                        <Sparkles size={12} />
-                      </span>
-                      <div className="min-w-0 flex-1 space-y-2.5">
-                        <p className="text-sm leading-relaxed text-foreground">
-                          {msg.text}
-                        </p>
-                        {msg.surfaceIds.map((sid) => {
-                          const surf = surfaces[sid];
-                          if (!surf) {
-                            return (
-                              <div
-                                key={sid}
-                                className="inline-flex items-center gap-1.5 rounded-full border border-border bg-canvas px-2.5 py-1 text-xs text-muted-foreground"
-                              >
-                                {ko ? "✓ 처리 완료된 카드" : "✓ Completed card"}
-                              </div>
-                            );
-                          }
-                          return (
-                            <A2UISurfaceRenderer
-                              key={sid}
-                              surface={surf}
-                              busy={busy}
-                              stale={isStaleTurn}
-                              onUpdateDataModel={handleUpdateDataModel}
-                              onDispatchAction={(sId, cId, act, ctx) =>
-                                void handleDispatchAction(sId, cId, act, ctx)
-                              }
-                              onFillOrderDraft={
-                                msg.orderDraft
-                                  ? () => {
-                                      emitFillOrderDraft(msg.orderDraft!);
-                                      setMessages((prev) => [
-                                        ...prev,
-                                        {
-                                          id: `filled-${Date.now()}`,
-                                          role: "assistant",
-                                          text: ko
-                                            ? "수동 주문 폼에 값을 채웠어요. 가격·수량을 확인한 뒤 주문 버튼을 눌러 주세요."
-                                            : "Populated the manual order form. Review price & quantity before submitting.",
-                                          surfaceIds: [],
-                                        },
-                                      ]);
-                                    }
-                                  : undefined
-                              }
-                            />
-                          );
-                        })}
+                    <div className="space-y-2.5">
+                      {/* Assistant header row: identity + model badge + copy */}
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-accent/15 text-accent">
+                            <Sparkles size={13} />
+                          </span>
+                          <span className="text-xs font-semibold text-foreground">
+                            SignalLoom AI
+                          </span>
+                          <span className="truncate rounded-full border border-border bg-canvas px-2 py-0.5 font-mono text-[10.5px] text-muted-foreground">
+                            {shortModel ?? (ko ? "규칙 엔진" : "Rule engine")}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          aria-label={ko ? "답변 복사" : "Copy answer"}
+                          onClick={() => void copyAssistantMessage(msg.id, msg.text)}
+                          className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-surface-elevated hover:text-foreground"
+                        >
+                          {copiedMsgId === msg.id ? (
+                            <>
+                              <Check size={12} className="text-accent" />
+                              <span>{ko ? "복사됨" : "Copied"}</span>
+                            </>
+                          ) : (
+                            <Copy size={12} />
+                          )}
+                        </button>
                       </div>
+
+                      {/* Structured Markdown answer card */}
+                      <div className="rounded-2xl rounded-tl-sm border border-border bg-canvas/85 px-4 py-3.5 shadow-xs">
+                        <CopilotMarkdown content={msg.text} />
+                      </div>
+
+                      {/* Interactive A2UI surface cards */}
+                      {msg.surfaceIds.map((sid) => {
+                        const surf = surfaces[sid];
+                        if (!surf) {
+                          return (
+                            <div
+                              key={sid}
+                              className="inline-flex items-center gap-1.5 rounded-full border border-border bg-canvas px-2.5 py-1 text-xs text-muted-foreground"
+                            >
+                              {ko ? "✓ 처리 완료된 카드" : "✓ Completed card"}
+                            </div>
+                          );
+                        }
+                        return (
+                          <A2UISurfaceRenderer
+                            key={sid}
+                            surface={surf}
+                            busy={busy}
+                            stale={isStaleTurn}
+                            onUpdateDataModel={handleUpdateDataModel}
+                            onDispatchAction={(sId, cId, act, ctx) =>
+                              void handleDispatchAction(sId, cId, act, ctx)
+                            }
+                            onFillOrderDraft={
+                              msg.orderDraft
+                                ? () => {
+                                    emitFillOrderDraft(msg.orderDraft!);
+                                    setMessages((prev) => [
+                                      ...prev,
+                                      {
+                                        id: `filled-${Date.now()}`,
+                                        role: "assistant",
+                                        text: ko
+                                          ? "### 수동 주문 폼에 값을 채웠어요\n\n- **가격 · 수량**을 다시 확인한 뒤 주문 버튼을 눌러 주세요."
+                                          : "### Populated the manual order form\n\n- Review **price & quantity** before submitting.",
+                                        surfaceIds: [],
+                                      },
+                                    ]);
+                                  }
+                                : undefined
+                            }
+                          />
+                        );
+                      })}
+
+                      {/* Clickable follow-up suggestion chips on the latest assistant message */}
+                      {isLastMsg && !busy && msg.suggestions && msg.suggestions.length > 0 && (
+                        <div
+                          className="flex flex-wrap gap-1.5 pt-0.5"
+                          data-testid="copilot-followups"
+                        >
+                          {msg.suggestions.map((suggestion) => (
+                            <button
+                              key={suggestion}
+                              type="button"
+                              onClick={() => void sendMessage(suggestion)}
+                              className="inline-flex items-center gap-1 rounded-full border border-border bg-surface-elevated/70 px-3 py-1.5 text-xs text-foreground transition-colors hover:border-accent/60 hover:bg-surface-elevated"
+                            >
+                              <ArrowRight size={11} className="shrink-0 text-accent" />
+                              <span className="truncate max-w-[320px]">{suggestion}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -523,10 +597,21 @@ export function CopilotPanel({
             })}
 
             {busy && (
-              <HStack gap={2} align="center" className="pl-8 text-xs text-muted-foreground">
-                <Loader2 size={14} className="animate-spin text-accent" />
-                <span>{ko ? "검증 및 카드 구성 중…" : "Validating and building card…"}</span>
-              </HStack>
+              <div className="space-y-2">
+                <div className="flex items-center gap-2">
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-accent/15 text-accent">
+                    <Sparkles size={13} className="animate-pulse" />
+                  </span>
+                  <span className="text-xs font-medium text-muted-foreground">
+                    {ko ? "답변 및 카드 구성 중…" : "Composing answer & cards…"}
+                  </span>
+                </div>
+                <div className="space-y-2 rounded-2xl rounded-tl-sm border border-border bg-canvas/70 px-4 py-3.5">
+                  <div className="h-3 w-3/5 animate-pulse rounded bg-surface-elevated" />
+                  <div className="h-3 w-4/5 animate-pulse rounded bg-surface-elevated" />
+                  <div className="h-3 w-2/5 animate-pulse rounded bg-surface-elevated" />
+                </div>
+              </div>
             )}
 
             {error && (

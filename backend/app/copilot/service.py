@@ -92,6 +92,13 @@ class OrderDraftPayload(BaseModel):
     quote_as_of_utc: str | None = None
 
 
+class CopilotHistoryTurn(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    role: Literal["user", "assistant"]
+    text: str = Field(min_length=1, max_length=2000)
+
+
 class CopilotTurnRequest(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -99,6 +106,7 @@ class CopilotTurnRequest(BaseModel):
     page: CopilotPage = "/studio"
     locale: Literal["ko", "en"] = "ko"
     model: str | None = Field(default=None, max_length=200)
+    history: list[CopilotHistoryTurn] = Field(default_factory=list, max_length=12)
     active_workflow: WorkflowGraph | None = None
     selected_node_id: str | None = Field(default=None, max_length=64)
     active_symbol: str | None = Field(default=None, max_length=32)
@@ -111,6 +119,7 @@ class CopilotTurnResponse(BaseModel):
     intent: CopilotIntentKind
     reply_text: str
     surfaces: list[A2UIEnvelope] = Field(default_factory=list)
+    suggestions: list[str] = Field(default_factory=list)
     proposal_id: str | None = None
     proposal_signature: str | None = None
     candidate_graph: WorkflowGraph | None = None
@@ -118,6 +127,7 @@ class CopilotTurnResponse(BaseModel):
     order_draft: OrderDraftPayload | None = None
     delete_target_id: str | None = None
     llm_used: bool = False
+    model_used: str | None = None
 
 
 class CopilotActionRequest(BaseModel):
@@ -267,7 +277,7 @@ def _classify_intent_deterministic(message: str, has_workflow: bool) -> CopilotI
         return "edit_workflow"
     if any(k in lower for k in ("만들어", "전략", "과매도", "모멘텀", "골든크로스", "눌림목", "create", "build", "strategy")):
         return "create_strategy"
-    return "edit_workflow" if has_workflow else "general_help"
+    return "general_help"
 
 
 def _build_expert_patch_ops_from_text(
@@ -560,6 +570,66 @@ class CopilotService:
         except Exception:
             return None
 
+    def _resolve_model_used(self, requested_model: str | None, *, llm_used: bool) -> str | None:
+        if not llm_used:
+            return None
+        resolver = getattr(self._llm, "resolve_effective_model_ref", None)
+        if callable(resolver):
+            resolved = resolver(requested_model)
+            if isinstance(resolved, str) and resolved:
+                return resolved
+        return requested_model or None
+
+    async def _try_llm_chat_reply(self, req: CopilotTurnRequest, *, ko: bool) -> str | None:
+        complete_text_fn = getattr(self._llm, "complete_text", None)
+        has_prov_fn = getattr(self._llm, "has_any_provider", None)
+        if not callable(complete_text_fn):
+            return None
+        if callable(has_prov_fn) and not has_prov_fn():
+            return None
+
+        lang_rule = "한국어(존댓말, 간결하고 친근하게)" if ko else "concise, helpful English"
+        system_prompt = (
+            f"You are SignalLoom AI, a quantitative stock-trading copilot. Reply in {lang_rule}.\n"
+            "Formatting rules (IMPORTANT):\n"
+            "- ALWAYS format your answer in clean GitHub-flavored Markdown so it is easy to scan.\n"
+            "- Use short sections (`###` heading when helpful), bullet lists (`- `), **bold** key terms, "
+            "`inline code` for tickers/indicators (e.g. `RSI`, `NVDA`, `KRX:005930`), and compact Markdown tables for comparisons.\n"
+            "- Keep replies concise (typically 3-10 lines, never a dense single-paragraph wall of text).\n"
+            "- Safety: Never claim you placed an order or changed risk limits. "
+            "SignalLoom always previews changes via cards and requires explicit user confirmation."
+        )
+        context_bits: list[str] = [f"Current page: {req.page}"]
+        if req.active_symbol:
+            context_bits.append(f"Active symbol: {req.active_symbol}")
+        if req.active_workflow is not None:
+            context_bits.append(
+                f"Active workflow: {req.active_workflow.name} "
+                f"({len(req.active_workflow.nodes)} nodes, policy={req.active_workflow.execution_policy.value})"
+            )
+        history_lines: list[str] = []
+        for prev in req.history[-6:]:
+            who = "User" if prev.role == "user" else "Assistant"
+            history_lines.append(f"{who}: {prev.text[:600]}")
+        history_block = (
+            "\nRecent conversation:\n" + "\n".join(history_lines) + "\n"
+            if history_lines
+            else "\n"
+        )
+        user_prompt = f"[Context: {' | '.join(context_bits)}]{history_block}User message: {req.message}"
+        try:
+            raw = await complete_text_fn(
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                model=req.model,
+                max_tokens=700,
+            )
+            if isinstance(raw, str) and raw.strip():
+                return raw.strip()
+            return None
+        except Exception:
+            return None
+
     async def handle_turn(self, req: CopilotTurnRequest) -> CopilotTurnResponse:
         turn_id = f"turn-{uuid.uuid4().hex[:12]}"
         ko = req.locale == "ko"
@@ -585,20 +655,22 @@ class CopilotService:
                 else:
                     intent = raw_i
 
-        if intent == "create_strategy":
-            return await self._handle_create_strategy(turn_id, req, ko, llm_used)
-        if intent == "edit_workflow":
-            return await self._handle_edit_workflow(turn_id, req, ko, llm_used)
-        if intent == "delete_workflow":
-            return await self._handle_delete_workflow(turn_id, req, ko, llm_used)
-        if intent == "prepare_order":
-            return await self._handle_prepare_order(turn_id, req, ko, llm_used)
-        if intent == "diagnose_rejections":
-            return await self._handle_diagnose_rejections(turn_id, req, ko, llm_used)
-        if intent == "explain_workflow":
-            return self._handle_explain_workflow(turn_id, req, ko, llm_used)
+        model_used = self._resolve_model_used(req.model, llm_used=llm_used)
 
-        return self._handle_general_help(turn_id, ko, llm_used)
+        if intent == "create_strategy":
+            return await self._handle_create_strategy(turn_id, req, ko, llm_used, model_used)
+        if intent == "edit_workflow":
+            return await self._handle_edit_workflow(turn_id, req, ko, llm_used, model_used)
+        if intent == "delete_workflow":
+            return await self._handle_delete_workflow(turn_id, req, ko, llm_used, model_used)
+        if intent == "prepare_order":
+            return await self._handle_prepare_order(turn_id, req, ko, llm_used, model_used)
+        if intent == "diagnose_rejections":
+            return await self._handle_diagnose_rejections(turn_id, req, ko, llm_used, model_used)
+        if intent == "explain_workflow":
+            return self._handle_explain_workflow(turn_id, req, ko, llm_used, model_used)
+
+        return await self._handle_general_help(turn_id, req, ko, llm_used, model_used)
 
     async def _handle_create_strategy(
         self,
@@ -606,6 +678,7 @@ class CopilotService:
         req: CopilotTurnRequest,
         ko: bool,
         llm_used: bool,
+        model_used: str | None,
     ) -> CopilotTurnResponse:
         dna_service = StrategyDNAService(llm=self._llm)
         compiled = await dna_service.compile(
@@ -615,8 +688,22 @@ class CopilotService:
             return CopilotTurnResponse(
                 turn_id=turn_id,
                 intent="create_strategy",
-                reply_text=compiled.summary_ko if ko else "Please include a stock name and entry rule (e.g. NVDA RSI <= 30).",
+                reply_text=(
+                    f"### 전략 초안을 만들기 위한 정보가 조금 더 필요해요\n\n{compiled.summary_ko}\n\n"
+                    "- **종목**: 예) `삼성전자`, `엔비디아(NVDA)`\n"
+                    "- **진입 조건**: 예) `RSI 30 이하`, `20일 이동평균 골든크로스`"
+                    if ko
+                    else "### Need a bit more detail to draft your strategy\n\n"
+                    "- **Symbol**: e.g. `NVDA`, `AAPL`, `KRX:005930`\n"
+                    "- **Entry rule**: e.g. `RSI <= 30` or `SMA golden cross`"
+                ),
+                suggestions=(
+                    ["엔비디아 200만원어치 RSI 과매도 전략 만들어줘", "삼성전자 20일 이동평균 골든크로스 전략 만들어줘"]
+                    if ko
+                    else ["Build an NVDA RSI oversold strategy", "Create a Samsung SMA golden cross strategy"]
+                ),
                 llm_used=llm_used,
+                model_used=model_used,
             )
         budget_info = _extract_budget(req.message)
         spec = compiled.spec
@@ -758,15 +845,24 @@ class CopilotService:
             turn_id=turn_id,
             intent="create_strategy",
             reply_text=(
-                f"{compiled.summary_ko} 아래 입력 카드에서 비중·기준값·주문 방식을 확인한 뒤 적용해 주세요."
+                f"### {spec.name} (`{sym.canonical}`) 전략 초안 준비 완료\n\n"
+                f"{compiled.summary_ko}\n\n"
+                "- 아래 입력 카드에서 **진입 기준값 · 비중 · 주문 방식**을 직접 조정한 뒤 스튜디오에 반영해 주세요."
                 if ko
-                else "Prepared a strategy draft. Review and adjust the inputs below before loading into Studio."
+                else f"### Strategy draft ready for `{sym.canonical}`\n\n"
+                "- Adjust **threshold, allocation, and execution policy** in the card below before loading into Studio."
             ),
             surfaces=_surface_bundle(surface_id, components, data_model),
+            suggestions=(
+                ["여기에 손절 -5% 가드 붙여줘", "비중을 15%로 바꿔줘"]
+                if ko
+                else ["Add a -5% stop loss guard", "Set allocation to 15%"]
+            ),
             proposal_id=proposal.proposal_id,
             proposal_signature=proposal.signature,
             candidate_graph=graph,
             llm_used=llm_used,
+            model_used=model_used,
         )
 
     async def _handle_edit_workflow(
@@ -775,17 +871,26 @@ class CopilotService:
         req: CopilotTurnRequest,
         ko: bool,
         llm_used: bool,
+        model_used: str | None,
     ) -> CopilotTurnResponse:
         if req.active_workflow is None:
             return CopilotTurnResponse(
                 turn_id=turn_id,
                 intent="edit_workflow",
                 reply_text=(
-                    "현재 열려 있는 전략 워크플로우가 없어요. 먼저 스튜디오(/studio)에서 전략을 열거나 새 전략을 만들어 주세요."
+                    "### 열려 있는 전략 워크플로우가 없어요\n\n"
+                    "- **스튜디오(`/studio`)**에서 기존 전략을 열거나, 지금 바로 새 전략 초안을 만들어 시작해 보세요."
                     if ko
-                    else "No active workflow is open. Open Studio (/studio) or create a strategy first."
+                    else "### No active workflow open\n\n"
+                    "- Open a workflow in **Studio (`/studio`)** or ask me to draft a new strategy first."
+                ),
+                suggestions=(
+                    ["엔비디아 200만원어치 RSI 과매도 전략 만들어줘"]
+                    if ko
+                    else ["Build an NVDA RSI oversold strategy"]
                 ),
                 llm_used=llm_used,
+                model_used=model_used,
             )
 
         base_graph = req.active_workflow
@@ -799,11 +904,27 @@ class CopilotService:
                 turn_id=turn_id,
                 intent="edit_workflow",
                 reply_text=(
-                    "구체적인 수정 지시를 찾지 못했어요. 예: 'RSI 35 이하 조건 추가해줘', '손절 -5% 가드 붙여줘', 'AI 필터 빼줘', '비중 15%로 바꿔줘'."
+                    "### 구체적인 수정 지시를 찾지 못했어요\n\n"
+                    "아래처럼 수정할 내용을 알려 주시면 변경 미리보기 카드를 만들어 드릴게요.\n\n"
+                    "- **지표 조건 추가**: `RSI 35 이하 조건 추가해줘`\n"
+                    "- **손절·익절 가드**: `손절 -5% 가드 붙여줘`\n"
+                    "- **비중 조정**: `비중 15%로 바꿔줘`\n"
+                    "- **노드 제거**: `AI 필터 빼줘`"
                     if ko
-                    else "Could not identify a specific edit. Try: 'add RSI <= 35 condition', 'add -5% stop loss', 'remove AI filter', or 'set allocation to 15%'."
+                    else "### Could not identify a specific workflow edit\n\n"
+                    "Try one of these edits:\n\n"
+                    "- `Add RSI <= 35 condition`\n"
+                    "- `Add -5% stop loss guard`\n"
+                    "- `Set allocation to 15%`\n"
+                    "- `Remove AI filter`"
+                ),
+                suggestions=(
+                    ["여기에 RSI 35 이하 조건 추가하고 손절 -5% 가드 붙여줘", "비중을 15%로 바꿔줘"]
+                    if ko
+                    else ["Add RSI <= 35 condition and -5% stop loss guard", "Set allocation to 15%"]
                 ),
                 llm_used=llm_used,
+                model_used=model_used,
             )
 
         try:
@@ -825,12 +946,15 @@ class CopilotService:
                 turn_id=turn_id,
                 intent="edit_workflow",
                 reply_text=(
-                    "요청하신 변경안이 안전/연결 규칙 검증을 통과하지 못해 적용하지 않았어요."
+                    "### 변경안이 안전 검증을 통과하지 못했어요\n\n"
+                    "- 아래 진단 카드에서 거절 사유를 확인한 뒤 조건을 조정해 주세요."
                     if ko
-                    else "The proposed edit failed semantic/safety validation and was rejected."
+                    else "### Proposed edit rejected by validation\n\n"
+                    "- Review the diagnostic reasons below and adjust your request."
                 ),
                 surfaces=_surface_bundle(surface_id, components, {"view": {"reasons": exc.reasons}}),
                 llm_used=llm_used,
+                model_used=model_used,
             )
 
         deps = await self._store.list_workflow_schedule_deps(base_graph.id)
@@ -885,9 +1009,12 @@ class CopilotService:
             turn_id=turn_id,
             intent="edit_workflow",
             reply_text=(
-                "변경안을 검증했어요. 아래 변경 내역과 캔버스 미리보기를 확인한 뒤 [캔버스에 적용]을 눌러 주세요. (적용 후 언제든 되돌리기 가능)"
+                f"### `{preview.candidate.name}` 변경안 검증 완료\n\n"
+                "- 아래 변경 미리보기 카드를 확인한 뒤 **캔버스에 적용**을 눌러 주세요.\n"
+                "- 적용 후에도 **되돌리기(Undo)**로 언제든 복원할 수 있어요."
                 if ko
-                else "Validated your workflow edit. Review the diff below and click Apply to canvas (undoable)."
+                else f"### Validated edit for `{preview.candidate.name}`\n\n"
+                "- Review the diff card below and click **Apply to canvas** (undoable anytime)."
             ),
             surfaces=_surface_bundle(surface_id, components, data_model),
             proposal_id=proposal.proposal_id,
@@ -895,6 +1022,7 @@ class CopilotService:
             candidate_graph=preview.candidate,
             diff=preview.diff,
             llm_used=llm_used,
+            model_used=model_used,
         )
 
     async def _handle_delete_workflow(
@@ -903,6 +1031,7 @@ class CopilotService:
         req: CopilotTurnRequest,
         ko: bool,
         llm_used: bool,
+        model_used: str | None,
     ) -> CopilotTurnResponse:
         raw_workflows = await self._store.list_workflow_jsons(limit=50)
         saved = [WorkflowGraph.model_validate_json(r) for r in raw_workflows]
@@ -916,6 +1045,7 @@ class CopilotService:
                     else "There are no saved workflows to delete."
                 ),
                 llm_used=llm_used,
+                model_used=model_used,
             )
 
         # Find best matching workflow (by name/id mention or active workflow)
@@ -971,9 +1101,11 @@ class CopilotService:
             turn_id=turn_id,
             intent="delete_workflow",
             reply_text=(
-                "삭제 대상과 실행 중 스케줄 의존성을 확인했어요. 아래 카드에서 직접 확인해 주세요."
+                f"### `{target.name}` 삭제 전 안전 점검 완료\n\n"
+                "- 실행 중인 스케줄 의존성을 확인했어요. 아래 카드에서 직접 확인한 뒤 진행해 주세요."
                 if ko
-                else "Checked schedule dependencies for the target workflow. Review below."
+                else f"### Dependency check complete for `{target.name}`\n\n"
+                "- Review schedule dependencies in the confirmation card below."
             ),
             surfaces=_surface_bundle(
                 surface_id,
@@ -993,6 +1125,7 @@ class CopilotService:
             proposal_signature=proposal.signature,
             delete_target_id=target.id,
             llm_used=llm_used,
+            model_used=model_used,
         )
 
     async def _handle_prepare_order(
@@ -1001,6 +1134,7 @@ class CopilotService:
         req: CopilotTurnRequest,
         ko: bool,
         llm_used: bool,
+        model_used: str | None,
     ) -> CopilotTurnResponse:
         sym, display_name = _detect_symbol_from_text(req.message, req.active_symbol)
         side: Literal["buy", "sell"] = "sell" if any(k in req.message for k in ("팔", "매도", "sell")) else "buy"
@@ -1061,9 +1195,12 @@ class CopilotService:
             turn_id=turn_id,
             intent="prepare_order",
             reply_text=(
-                f"{display_name} ({sym.canonical}) 주문 초안을 계산했어요. [주문 폼에 채우기]를 누르면 수동 주문 창에 값만 채워지며, 최종 제출은 직접 확인 후 진행됩니다."
+                f"### {display_name} (`{sym.canonical}`) 수동 주문 초안\n\n"
+                "- **주문 폼에 채우기**를 누르면 수동 주문 창에 값만 채워집니다.\n"
+                "- 최종 제출은 가격·수량을 직접 확인한 뒤 진행돼요."
                 if ko
-                else f"Prepared a manual order draft for {sym.canonical}. Clicking Fill populates the order form without submitting."
+                else f"### Manual order draft for `{sym.canonical}`\n\n"
+                "- Clicking **Fill order form** populates the form without submitting."
             ),
             surfaces=_surface_bundle(
                 surface_id,
@@ -1080,6 +1217,7 @@ class CopilotService:
             ),
             order_draft=draft,
             llm_used=llm_used,
+            model_used=model_used,
         )
 
     async def _handle_diagnose_rejections(
@@ -1088,6 +1226,7 @@ class CopilotService:
         req: CopilotTurnRequest,
         ko: bool,
         llm_used: bool,
+        model_used: str | None,
     ) -> CopilotTurnResponse:
         receipts = await self._store.list_receipts(
             outcomes=(
@@ -1125,12 +1264,20 @@ class CopilotService:
             turn_id=turn_id,
             intent="diagnose_rejections",
             reply_text=(
-                "최근 판단 영수증(Decision Receipts)을 조회해 거절 원인을 정리했어요."
+                "### 최근 주문 거절 진단 완료\n\n"
+                "- **Decision Receipts** 기록을 조회해 거절 원인을 정리했어요."
                 if ko
-                else "Inspected recent Decision Receipts for rejection causes."
+                else "### Rejection diagnostics complete\n\n"
+                "- Inspected recent **Decision Receipts** for rejection causes."
             ),
             surfaces=_surface_bundle(surface_id, components, {"view": {"reasons": reasons}}),
+            suggestions=(
+                ["삼성전자 100만원 안에서 지정가로 살 준비해줘", "비중을 15%로 바꿔줘"]
+                if ko
+                else ["Prepare a Samsung limit buy within 1M KRW", "Set allocation to 15%"]
+            ),
             llm_used=llm_used,
+            model_used=model_used,
         )
 
     def _handle_explain_workflow(
@@ -1139,10 +1286,21 @@ class CopilotService:
         req: CopilotTurnRequest,
         ko: bool,
         llm_used: bool,
+        model_used: str | None,
     ) -> CopilotTurnResponse:
         wf = req.active_workflow
         if wf is None:
-            return self._handle_general_help(turn_id, ko, llm_used)
+            return CopilotTurnResponse(
+                turn_id=turn_id,
+                intent="explain_workflow",
+                reply_text=(
+                    "### 설명할 전략이 열려 있지 않아요\n\n- **스튜디오(`/studio`)**에서 전략을 연 뒤 다시 물어보세요."
+                    if ko
+                    else "### No active workflow to explain\n\n- Open a strategy in **Studio (`/studio`)** first."
+                ),
+                llm_used=llm_used,
+                model_used=model_used,
+            )
         surface_id = f"explain_{turn_id}"
         components = [
             A2UIComponentNode(
@@ -1172,9 +1330,13 @@ class CopilotService:
             turn_id=turn_id,
             intent="explain_workflow",
             reply_text=(
-                f"'{wf.name}' 전략은 총 {len(wf.nodes)}개 노드로 구성되어 있어요."
+                f"### `{wf.name}` 전략 구조 요약\n\n"
+                f"- 총 **{len(wf.nodes)}개 노드**, **{len(wf.edges)}개 연결**로 구성되어 있어요.\n"
+                f"- 현재 주문 방식은 `{wf.execution_policy.value}`입니다."
                 if ko
-                else f"'{wf.name}' consists of {len(wf.nodes)} nodes."
+                else f"### Summary of `{wf.name}`\n\n"
+                f"- Contains **{len(wf.nodes)} nodes** and **{len(wf.edges)} edges**.\n"
+                f"- Execution policy: `{wf.execution_policy.value}`."
             ),
             surfaces=_surface_bundle(
                 surface_id,
@@ -1187,24 +1349,79 @@ class CopilotService:
                     }
                 },
             ),
+            suggestions=(
+                ["여기에 손절 -5% 가드 붙여줘", "비중을 15%로 바꿔줘", "이 전략 삭제해줘"]
+                if ko
+                else ["Add a -5% stop loss guard", "Set allocation to 15%", "Delete this strategy"]
+            ),
             llm_used=llm_used,
+            model_used=model_used,
         )
 
-    def _handle_general_help(
+    async def _handle_general_help(
         self,
         turn_id: str,
+        req: CopilotTurnRequest,
         ko: bool,
         llm_used: bool,
+        model_used: str | None,
     ) -> CopilotTurnResponse:
+        suggestions = (
+            [
+                "여기에 RSI 35 이하 조건 추가하고 손절 -5% 가드 붙여줘",
+                "지금 이 전략 쉽게 설명해줘",
+                "비중을 15%로 바꿔줘",
+            ]
+            if req.active_workflow is not None and ko
+            else [
+                "엔비디아 200만원어치 RSI 과매도 전략 만들어줘",
+                "삼성전자 지금 얼마야? 100만원 안에서 지정가로 살 준비해줘",
+                "내 전략 왜 자꾸 거절돼?",
+            ]
+            if ko
+            else [
+                "Build an NVDA RSI oversold strategy",
+                "Check Samsung quote and prepare a limit buy within 1M KRW",
+                "Why was my order rejected?",
+            ]
+        )
+
+        # When an LLM provider is connected, generate a real conversational Markdown reply!
+        llm_reply = await self._try_llm_chat_reply(req, ko=ko)
+        if llm_reply:
+            eff_model = model_used or self._resolve_model_used(req.model, llm_used=True)
+            return CopilotTurnResponse(
+                turn_id=turn_id,
+                intent="general_help",
+                reply_text=llm_reply,
+                suggestions=suggestions,
+                llm_used=True,
+                model_used=eff_model,
+            )
+
+        fallback_md = (
+            "### 안녕하세요! SignalLoom AI 도우미예요\n\n"
+            "아래 작업을 대화로 요청하시면 **입력·미리보기 카드**로 안전하게 도와드려요.\n\n"
+            "- **전략 초안 만들기**: `엔비디아 200만원어치 RSI 과매도 전략 만들어줘`\n"
+            "- **워크플로우 편집**: `여기에 손절 -5% 가드 붙여줘`, `비중을 15%로 바꿔줘`\n"
+            "- **시세 · 주문 준비**: `삼성전자 지금 얼마야? 100만원 안에서 지정가로 살 준비해줘`\n"
+            "- **거절 원인 분석**: `내 전략 왜 자꾸 거절돼?`\n\n"
+            "> 아래 추천 버튼을 눌러 바로 시작해 보세요."
+            if ko
+            else "### Hi! I'm SignalLoom AI\n\n"
+            "Ask in plain language and I'll build **interactive preview cards** before anything changes:\n\n"
+            "- **Draft a strategy**: `Build an NVDA RSI oversold strategy`\n"
+            "- **Edit workflow**: `Add a -5% stop loss guard`, `Set allocation to 15%`\n"
+            "- **Quote & order draft**: `Check Samsung quote and prepare a limit buy within 1M KRW`\n"
+            "- **Diagnostics**: `Why was my order rejected?`"
+        )
         return CopilotTurnResponse(
             turn_id=turn_id,
             intent="general_help",
-            reply_text=(
-                "무엇을 도와드릴까요? 예를 들어 '엔비디아 200만원어치 RSI 과매도 전략 만들어줘', '여기에 손절 -5% 가드 붙여줘', '삼성전자 100만원 안에서 지정가 살 준비해줘', '내 전략 왜 거절돼?'처럼 말해 보세요."
-                if ko
-                else "How can I help? Try: 'Build an NVDA RSI oversold strategy', 'Add a -5% stop loss guard', 'Prepare a Samsung limit buy within 1M KRW', or 'Why was my order rejected?'."
-            ),
+            reply_text=fallback_md,
+            suggestions=suggestions,
             llm_used=llm_used,
+            model_used=model_used,
         )
 
     async def handle_action(self, req: CopilotActionRequest) -> CopilotActionResponse:

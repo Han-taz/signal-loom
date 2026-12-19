@@ -422,3 +422,15 @@ def test_copilot_end_to_end_crud_revisions_schedule_guard_and_zero_broker_orders
         assert r_del_ok.status_code == 200
         assert r_del_ok.json()["deleted_workflow_id"] == wf.id
         assert client.get(f"/api/v1/workflows/{wf.id}").status_code == 404
+
+        # 8. General greeting/chat returns structured Markdown + clickable follow-up suggestions
+        r_hi = client.post(
+            "/api/v1/copilot/turn",
+            json={"message": "ㅎㅇ", "page": "/", "locale": "ko"},
+        )
+        assert r_hi.status_code == 200
+        hi_data = r_hi.json()
+        assert hi_data["intent"] == "general_help"
+        assert "### " in hi_data["reply_text"]
+        assert "- **" in hi_data["reply_text"]
+        assert len(hi_data["suggestions"]) >= 2

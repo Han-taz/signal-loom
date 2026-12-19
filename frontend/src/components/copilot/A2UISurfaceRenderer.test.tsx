@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { A2UISurfaceRenderer } from "@/components/copilot/A2UISurfaceRenderer";
+import { CopilotMarkdown } from "@/components/copilot/CopilotMarkdown";
 import { CopilotPanel } from "@/components/copilot/CopilotPanel";
 import { I18nProvider } from "@/design-system/i18n";
 import { ThemeProvider } from "@/design-system/theme-provider";
@@ -232,5 +233,32 @@ describe("A2UI v1.0 RFC 6901 pointer security & SurfaceRenderer guarantees", () 
     await user.click(screen.getByTestId("a2ui-apply-proposal-btn"));
     await waitFor(() => expect(appliedGraphs).toHaveLength(1));
     expect(screen.getByText("캔버스에 적용했어요.")).toBeVisible();
+  });
+
+  it("renders structured GFM Markdown safely without executing raw HTML", () => {
+    const md = [
+      "### RSI 전략 가이드",
+      "",
+      "- **과매도 구간**: `RSI <= 30` 매수 신호",
+      "- **위험 관리**: <script>alert(1)</script> 안전 텍스트",
+      "",
+      "| 지표 | 기준값 |",
+      "| --- | --- |",
+      "| RSI | 30 |",
+      "",
+      "```json",
+      '{"period": 14}',
+      "```",
+    ].join("\n");
+
+    const { container } = wrap(<CopilotMarkdown content={md} />);
+    expect(screen.getByRole("heading", { name: "RSI 전략 가이드" })).toBeVisible();
+    expect(screen.getByText("과매도 구간")).toBeVisible();
+    expect(screen.getByText("RSI <= 30")).toBeVisible();
+    expect(screen.getByRole("table")).toBeVisible();
+    expect(screen.getByText('{"period": 14}')).toBeVisible();
+    // Raw HTML script tag must NEVER be injected into the DOM
+    expect(container.querySelector("script")).toBeNull();
+    expect(container.textContent).toContain("<script>alert(1)</script>");
   });
 });

@@ -626,6 +626,32 @@ class MultiProviderLLMHub:
             max_tokens=max_tokens,
         )
 
+    async def complete_text(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        model: str | None = None,
+        max_tokens: int = 1200,
+    ) -> str:
+        """Run a natural Markdown chat completion through whichever AI provider owns `model`."""
+        adapter, active_model = self._resolve_adapter_and_model(model)
+        return await adapter.complete_text(
+            model=active_model,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            json_mode=False,
+            max_tokens=max_tokens,
+        )
+
+    def resolve_effective_model_ref(self, requested_model: str | None) -> str | None:
+        """Return the canonical `<provider>/<model>` ref that will handle `requested_model`."""
+        try:
+            adapter, active_model = self._resolve_adapter_and_model(requested_model)
+        except AIProviderError:
+            return None
+        return f"{adapter.provider_id}/{active_model}"
+
     # --- LLMClient & SymbolNLResolver protocol methods ---
 
     async def list_models(self, *, refresh: bool = False) -> list[str]:
