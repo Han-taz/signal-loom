@@ -114,6 +114,19 @@ class WorkflowPatchProposalStore:
     def get(self, proposal_id: str) -> ProposalRecord | None:
         return self._records.get(proposal_id)
 
+    def is_active(
+        self,
+        proposal_id: str,
+        *,
+        now_utc: datetime | None = None,
+    ) -> bool:
+        """Return True iff `proposal_id` is still pending and within its TTL."""
+        rec = self._records.get(proposal_id)
+        if rec is None or rec.status != "pending":
+            return False
+        now = now_utc or datetime.now(UTC)
+        return now <= rec.expires_at_utc
+
     def consume(
         self,
         *,

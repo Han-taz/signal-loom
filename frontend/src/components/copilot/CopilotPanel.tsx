@@ -9,11 +9,13 @@ import {
   Check,
   Copy,
   Cpu,
+  History,
+  MessageSquare,
   RefreshCw,
-  RotateCcw,
   ShieldAlert,
   ShoppingCart,
   Sparkles,
+  SquarePen,
   Trash2,
   Wand2,
   Workflow,
@@ -24,17 +26,25 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent }
 import { A2UISurfaceRenderer } from "@/components/copilot/A2UISurfaceRenderer";
 import { CopilotMarkdown } from "@/components/copilot/CopilotMarkdown";
 import {
+  COPILOT_THREAD_SYNC_EVENT,
   emitApplyGraph,
+  emitCopilotThreadSync,
   emitFillOrderDraft,
   emitWorkflowDeleted,
+  readCopilotPref,
+  writeCopilotPref,
   type CopilotPageContext,
+  type CopilotThreadSyncDetail,
 } from "@/components/copilot/copilot-events";
 import { AI_PROVIDERS_CHANGED_EVENT } from "@/components/settings/AIProvidersPanel";
 import { Alert } from "@/components/ui";
 import { useI18n } from "@/design-system/i18n";
 import {
   applyA2UIEnvelopes,
+  type A2UIEnvelope,
   type A2UISurfaceState,
+  type CopilotThreadDetail,
+  type CopilotThreadSummary,
   type OrderDraftPayload,
 } from "@/lib/a2ui-schemas";
 import { ApiRequestError, type SignalLoomApiClient } from "@/lib/api";
@@ -49,6 +59,49 @@ interface ChatEntry {
   modelUsed?: string | null;
   baseWorkflowKey?: string;
   orderDraft?: OrderDraftPayload | null;
+  proposalExpired?: boolean;
+}
+
+function hydrateThreadDetail(detail: CopilotThreadDetail): {
+  entries: ChatEntry[];
+  surfaces: Record<string, A2UISurfaceState>;
+} {
+  const allEnvelopes: A2UIEnvelope[] = [];
+  const entries: ChatEntry[] = detail.messages.map((m) => {
+    const createdIds: string[] = [];
+    for (const env of m.surfaces) {
+      allEnvelopes.push(env);
+      if (env.createSurface?.surfaceId) {
+        createdIds.push(env.createSurface.surfaceId);
+      }
+    }
+    return {
+      id: m.message_id,
+      role: m.role,
+      text: m.text,
+      surfaceIds: createdIds,
+      suggestions: m.suggestions,
+      modelUsed: m.model_used ?? null,
+      orderDraft: m.order_draft ?? null,
+      proposalExpired: m.proposal_expired,
+    };
+  });
+  return {
+    entries,
+    surfaces: applyA2UIEnvelopes({}, allEnvelopes),
+  };
+}
+
+function formatThreadTime(iso: string, ko: boolean): string {
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return "";
+  const diffMin = Math.max(0, Math.floor((Date.now() - ts) / 60_000));
+  if (diffMin < 1) return ko ? "방금 전" : "Just now";
+  if (diffMin < 60) return ko ? `${diffMin}분 전` : `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return ko ? `${diffHr}시간 전` : `${diffHr}h ago`;
+  const d = new Date(ts);
+  return `${d.getMonth() + 1}/${d.getDate()}`;
 }
 
 interface StarterCard {
@@ -106,16 +159,94 @@ export function CopilotPanel({
 }: CopilotPanelProps) {
   const { locale } = useI18n();
   const ko = locale === "ko";
-  const [input, setInput] = useState(initialPrompt ?? "");
+  const instanceIdRef = useRef(`cp-${Math.random().toString(36).slice(2, 10)}`);
+  const [input, setInput] = useState(() => initialPrompt ?? readCopilotPref("draftInput"));
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(() => {
+    const saved = readCopilotPref("activeThreadId");
+    return saved && saved !== "__new__" ? saved : null;
+  });
+  const [threads, setThreads] = useState<CopilotThreadSummary[]>([]);
+  const [showHistory, setShowHistory] = useState(false);
+  const [loadingThread, setLoadingThread] = useState(false);
   const [messages, setMessages] = useState<ChatEntry[]>([]);
   const [surfaces, setSurfaces] = useState<Record<string, A2UISurfaceState>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [llmModels, setLlmModels] = useState<LlmModelsResponse | null>(null);
-  const [selectedModel, setSelectedModel] = useState<string>("");
+  const [selectedModel, setSelectedModel] = useState<string>(() => readCopilotPref("selectedModel"));
   const [loadingModels, setLoadingModels] = useState(true);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
+
+  const openThreadById = useCallback(
+    async (threadId: string, options?: { persistPref?: boolean }) => {
+      const persistPref = options?.persistPref ?? true;
+      setLoadingThread(true);
+      try {
+        const detail = await client.getCopilotThread(threadId);
+        const { entries, surfaces: restoredSurfaces } = hydrateThreadDetail(detail);
+        setActiveThreadId(detail.thread_id);
+        setMessages(entries);
+        setSurfaces(restoredSurfaces);
+        setError(null);
+        if (detail.model && !readCopilotPref("selectedModel")) {
+          setSelectedModel(detail.model);
+        }
+        if (persistPref) {
+          writeCopilotPref("activeThreadId", detail.thread_id);
+        }
+      } catch {
+        // Thread may have been deleted; stay clean without crashing
+      } finally {
+        setLoadingThread(false);
+      }
+    },
+    [client],
+  );
+
+  const refreshThreadsAndHydrate = useCallback(
+    async (preferredThreadId?: string | null) => {
+      try {
+        const list = await client.listCopilotThreads(30);
+        setThreads(list);
+        const pref = preferredThreadId !== undefined ? preferredThreadId : readCopilotPref("activeThreadId");
+        if (pref === "__new__") {
+          return;
+        }
+        const targetId =
+          pref && list.some((t) => t.thread_id === pref)
+            ? pref
+            : list.length > 0
+              ? list[0]!.thread_id
+              : null;
+        if (targetId) {
+          await openThreadById(targetId, { persistPref: true });
+        }
+      } catch {
+        // Fail-soft when backend threads endpoint is unavailable in isolated unit mocks
+      }
+    },
+    [client, openThreadById],
+  );
+
+  useEffect(() => {
+    void refreshThreadsAndHydrate();
+    const onSync = (e: Event) => {
+      const detail = (e as CustomEvent<CopilotThreadSyncDetail>).detail;
+      if (!detail || detail.sourceId === instanceIdRef.current) return;
+      if (detail.activeThreadId === null) {
+        setActiveThreadId(null);
+        setMessages([]);
+        setSurfaces({});
+        setError(null);
+        void client.listCopilotThreads(30).then(setThreads).catch(() => {});
+      } else {
+        void refreshThreadsAndHydrate(detail.activeThreadId);
+      }
+    };
+    window.addEventListener(COPILOT_THREAD_SYNC_EVENT, onSync);
+    return () => window.removeEventListener(COPILOT_THREAD_SYNC_EVENT, onSync);
+  }, [client, refreshThreadsAndHydrate]);
 
   async function copyAssistantMessage(id: string, text: string) {
     try {
@@ -248,6 +379,8 @@ export function CopilotPanel({
     const text = (rawText ?? input).trim();
     if (!text || busy) return;
     setInput("");
+    writeCopilotPref("draftInput", "");
+    setShowHistory(false);
     setError(null);
     const userMsg: ChatEntry = {
       id: `u-${Date.now()}`,
@@ -267,11 +400,17 @@ export function CopilotPanel({
         page: context.page,
         locale,
         model: selectedModel || null,
+        thread_id: activeThreadId,
         history: recentHistory,
         active_workflow: context.activeWorkflow ?? null,
         selected_node_id: context.selectedNodeId ?? null,
         active_symbol: context.activeSymbol ?? null,
       });
+      const nextThreadId = res.thread_id ?? activeThreadId;
+      if (nextThreadId) {
+        setActiveThreadId(nextThreadId);
+        writeCopilotPref("activeThreadId", nextThreadId);
+      }
       const createdIds = res.surfaces
         .map((env) => env.createSurface?.surfaceId)
         .filter((sid): sid is string => Boolean(sid));
@@ -289,6 +428,11 @@ export function CopilotPanel({
           orderDraft: res.order_draft ?? null,
         },
       ]);
+      void client.listCopilotThreads(30).then(setThreads).catch(() => {});
+      emitCopilotThreadSync({
+        sourceId: instanceIdRef.current,
+        activeThreadId: nextThreadId ?? null,
+      });
     } catch (err) {
       setError(err instanceof ApiRequestError ? err.message : String(err));
     } finally {
@@ -324,6 +468,7 @@ export function CopilotPanel({
           context: actionContext,
         },
         locale,
+        thread_id: activeThreadId,
         active_workflow: context.activeWorkflow ?? null,
       });
       setSurfaces((prev) => applyA2UIEnvelopes(prev, res.surfaces));
@@ -344,10 +489,56 @@ export function CopilotPanel({
           surfaceIds: [],
         },
       ]);
+      if (activeThreadId) {
+        void client.listCopilotThreads(30).then(setThreads).catch(() => {});
+        emitCopilotThreadSync({
+          sourceId: instanceIdRef.current,
+          activeThreadId,
+        });
+      }
     } catch (err) {
       setError(err instanceof ApiRequestError ? err.message : String(err));
     } finally {
       setBusy(false);
+    }
+  }
+
+  function handleStartNewChat() {
+    setActiveThreadId(null);
+    writeCopilotPref("activeThreadId", "__new__");
+    setMessages([]);
+    setSurfaces({});
+    setError(null);
+    setShowHistory(false);
+    emitCopilotThreadSync({
+      sourceId: instanceIdRef.current,
+      activeThreadId: null,
+    });
+  }
+
+  async function handleSelectThread(threadId: string) {
+    setShowHistory(false);
+    await openThreadById(threadId, { persistPref: true });
+    emitCopilotThreadSync({
+      sourceId: instanceIdRef.current,
+      activeThreadId: threadId,
+    });
+  }
+
+  async function handleDeleteThread(threadId: string) {
+    try {
+      await client.deleteCopilotThread(threadId);
+      setThreads((prev) => prev.filter((t) => t.thread_id !== threadId));
+      if (activeThreadId === threadId) {
+        handleStartNewChat();
+      } else {
+        emitCopilotThreadSync({
+          sourceId: instanceIdRef.current,
+          activeThreadId,
+        });
+      }
+    } catch (err) {
+      setError(err instanceof ApiRequestError ? err.message : String(err));
     }
   }
 
@@ -397,21 +588,38 @@ export function CopilotPanel({
         </HStack>
 
         <HStack gap={1} align="center">
-          {messages.length > 0 && (
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              isIconOnly
-              icon={<RotateCcw size={14} />}
-              label={ko ? "새 대화" : "New chat"}
-              onClick={() => {
-                setMessages([]);
-                setSurfaces({});
-                setError(null);
-              }}
-            />
-          )}
+          <button
+            type="button"
+            aria-label={ko ? "이전 대화 목록" : "Chat history"}
+            data-testid="copilot-history-btn"
+            onClick={() => {
+              const next = !showHistory;
+              setShowHistory(next);
+              if (next) {
+                void client.listCopilotThreads(30).then(setThreads).catch(() => {});
+              }
+            }}
+            className={`inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs font-medium transition-colors ${
+              showHistory
+                ? "bg-accent/15 text-accent"
+                : "text-muted-foreground hover:bg-surface-elevated hover:text-foreground"
+            }`}
+          >
+            <History size={14} />
+            {threads.length > 0 && (
+              <span className="font-mono text-[11px]">{threads.length}</span>
+            )}
+          </button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            isIconOnly
+            icon={<SquarePen size={14} />}
+            label={ko ? "새 대화" : "New chat"}
+            data-testid="copilot-new-chat-btn"
+            onClick={handleStartNewChat}
+          />
           {onClose && (
             <Button
               type="button"
@@ -427,9 +635,87 @@ export function CopilotPanel({
         </HStack>
       </div>
 
+      {/* Inline persistent thread history selector */}
+      {showHistory && (
+        <div
+          className="max-h-72 overflow-y-auto border-b border-border bg-canvas/90 px-3 py-2.5"
+          data-testid="copilot-history-panel"
+        >
+          <div className="mb-2 flex items-center justify-between px-1">
+            <span className="text-xs font-semibold text-foreground">
+              {ko ? "저장된 대화" : "Saved conversations"}
+            </span>
+            <button
+              type="button"
+              onClick={handleStartNewChat}
+              className="text-xs font-medium text-accent hover:underline"
+            >
+              {ko ? "+ 새 대화 시작" : "+ New chat"}
+            </button>
+          </div>
+          {threads.length === 0 ? (
+            <p className="px-1 py-4 text-center text-xs text-muted-foreground">
+              {ko ? "아직 저장된 대화가 없어요." : "No saved conversations yet."}
+            </p>
+          ) : (
+            <div className="space-y-1">
+              {threads.map((t) => {
+                const isActive = t.thread_id === activeThreadId;
+                return (
+                  <div
+                    key={t.thread_id}
+                    className={`group flex items-center gap-2 rounded-xl border px-2.5 py-2 transition-colors ${
+                      isActive
+                        ? "border-accent/50 bg-accent/10"
+                        : "border-transparent bg-surface/60 hover:border-border hover:bg-surface-elevated"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      data-testid={`copilot-thread-item-${t.thread_id}`}
+                      onClick={() => void handleSelectThread(t.thread_id)}
+                      className="flex min-w-0 flex-1 items-start gap-2 text-left"
+                    >
+                      <MessageSquare
+                        size={13}
+                        className={`mt-0.5 shrink-0 ${isActive ? "text-accent" : "text-muted-foreground"}`}
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-xs font-medium text-foreground">
+                          {t.title}
+                        </span>
+                        <span className="block truncate text-[11px] text-muted-foreground">
+                          {formatThreadTime(t.updated_at_utc, ko)} · {t.message_count}
+                          {ko ? "개 메시지" : " msgs"}
+                        </span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={ko ? "대화 삭제" : "Delete conversation"}
+                      data-testid={`copilot-thread-delete-${t.thread_id}`}
+                      onClick={() => void handleDeleteThread(t.thread_id)}
+                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-70 transition-colors hover:bg-surface hover:text-danger-text hover:opacity-100"
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Conversation body or balanced centered empty state */}
       <div className="flex flex-1 flex-col overflow-y-auto px-4 py-5">
-        {messages.length === 0 ? (
+        {loadingThread && messages.length === 0 ? (
+          <div className="my-auto space-y-2.5 px-2">
+            <div className="h-3 w-1/3 animate-pulse rounded bg-surface-elevated" />
+            <div className="h-16 w-full animate-pulse rounded-2xl bg-canvas" />
+            <div className="h-24 w-full animate-pulse rounded-2xl bg-canvas" />
+          </div>
+        ) : messages.length === 0 ? (
           <div className="my-auto space-y-6">
             <div className="space-y-2 text-center">
               <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl border border-border-strong bg-canvas text-accent shadow-sm">
@@ -544,7 +830,7 @@ export function CopilotPanel({
                             key={sid}
                             surface={surf}
                             busy={busy}
-                            stale={isStaleTurn}
+                            stale={isStaleTurn || Boolean(msg.proposalExpired)}
                             onUpdateDataModel={handleUpdateDataModel}
                             onDispatchAction={(sId, cId, act, ctx) =>
                               void handleDispatchAction(sId, cId, act, ctx)
@@ -637,7 +923,10 @@ export function CopilotPanel({
                 ? "전략 만들기, 노드 수정·삭제, 종목 시세·주문 준비를 물어보세요..."
                 : "Ask to create a strategy, edit/delete nodes, or prepare an order..."
             }
-            onChange={(e) => setInput(e.target.value)}
+            onChange={(e) => {
+              setInput(e.target.value);
+              writeCopilotPref("draftInput", e.target.value);
+            }}
             onKeyDown={handleKeyDown}
             className="w-full resize-none bg-transparent px-1 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none disabled:opacity-50"
           />
@@ -651,7 +940,10 @@ export function CopilotPanel({
                   data-testid="copilot-model-select"
                   value={selectedModel}
                   disabled={busy || loadingModels}
-                  onChange={(e) => setSelectedModel(e.target.value)}
+                  onChange={(e) => {
+                    setSelectedModel(e.target.value);
+                    writeCopilotPref("selectedModel", e.target.value);
+                  }}
                   className="min-w-0 flex-1 truncate bg-transparent text-xs font-medium text-foreground focus:outline-none disabled:opacity-60"
                 >
                   {loadingModels && !llmModels ? (
