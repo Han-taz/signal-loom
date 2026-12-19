@@ -19,20 +19,46 @@ fi
 
 mkdir -p data
 
-echo "[1/3] Pulling SignalLoom images (tag=${TAG})..."
+LOCK_DIR="${REPO_ROOT}/.deploy.lock"
+if ! mkdir "${LOCK_DIR}" 2>/dev/null; then
+  echo "ERROR: Another deployment is already in progress (${LOCK_DIR})." >&2
+  exit 1
+fi
+trap 'rmdir "${LOCK_DIR}" 2>/dev/null || true' EXIT
+
+echo "[1/4] Pulling SignalLoom images (tag=${TAG})..."
 SIGNALLOOM_TAG="${TAG}" docker compose pull
 
-echo "[2/3] Starting updated containers..."
+echo "[2/4] Starting updated containers..."
 SIGNALLOOM_TAG="${TAG}" docker compose up -d --remove-orphans
 
-echo "[3/3] Waiting for backend health check..."
-for i in $(seq 1 20); do
+echo "[3/4] Waiting for backend health check..."
+BACKEND_OK=false
+for _ in $(seq 1 20); do
   if curl -fsS http://127.0.0.1:8000/health >/dev/null 2>&1; then
-    echo "SignalLoom backend healthy (tag=${TAG})."
-    exit 0
+    BACKEND_OK=true
+    break
   fi
   sleep 2
 done
+if [ "${BACKEND_OK}" != "true" ]; then
+  echo "ERROR: Backend did not become healthy within 40s. Check 'docker compose logs backend'." >&2
+  exit 1
+fi
 
-echo "ERROR: Backend did not become healthy within 40s. Check 'docker compose logs backend'." >&2
-exit 1
+echo "[4/4] Verifying frontend and /api/v1 proxy..."
+FRONTEND_OK=false
+for _ in $(seq 1 20); do
+  if curl -fsS http://127.0.0.1:3000/ >/dev/null 2>&1 \
+    && curl -fsS http://127.0.0.1:3000/api/v1/system/status >/dev/null 2>&1; then
+    FRONTEND_OK=true
+    break
+  fi
+  sleep 2
+done
+if [ "${FRONTEND_OK}" != "true" ]; then
+  echo "ERROR: Frontend or API proxy did not become healthy within 40s. Check 'docker compose logs frontend'." >&2
+  exit 1
+fi
+
+echo "SignalLoom backend + frontend + proxy healthy (tag=${TAG})."

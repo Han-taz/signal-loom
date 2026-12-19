@@ -114,4 +114,65 @@ describe("Same-origin API proxy (/api/v1/[...path])", () => {
     expect(res.status).toBe(204);
     expect(await res.text()).toBe("");
   });
+
+  it("rejects oversized request bodies with HTTP 413 without calling upstream", async () => {
+    let called = false;
+    const fakeFetch: typeof fetch = async () => {
+      called = true;
+      return new Response("{}", { status: 200 });
+    };
+    const req = new Request("https://macmini.example/api/v1/workflows", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "x".repeat(256),
+    });
+    const res = await forwardApiRequest(req, ["workflows"], {
+      backendBaseUrl: "http://backend:8000",
+      fetchImpl: fakeFetch,
+      maxBodyBytes: 64,
+    });
+    expect(res.status).toBe(413);
+    expect((await res.json()).code).toBe("payload_too_large");
+    expect(called).toBe(false);
+  });
+
+  it("returns HTTP 504 when upstream exceeds bounded proxy timeout", async () => {
+    const stallingFetch: typeof fetch = (_input, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          const err = new Error("Aborted");
+          err.name = "AbortError";
+          reject(err);
+        });
+      });
+    const req = new Request("https://macmini.example/api/v1/system/status");
+    const res = await forwardApiRequest(req, ["system", "status"], {
+      backendBaseUrl: "http://backend:8000",
+      fetchImpl: stallingFetch,
+      timeoutMs: 25,
+    });
+    expect(res.status).toBe(504);
+    expect((await res.json()).code).toBe("backend_timeout");
+  });
+
+  it("preserves x-workflow-revision header from upstream responses", async () => {
+    const fakeFetch: typeof fetch = async () =>
+      new Response(JSON.stringify({ id: "wf-1" }), {
+        status: 201,
+        headers: {
+          "content-type": "application/json",
+          "x-workflow-revision": "4",
+        },
+      });
+    const req = new Request("https://macmini.example/api/v1/workflows", {
+      method: "POST",
+      body: "{}",
+    });
+    const res = await forwardApiRequest(req, ["workflows"], {
+      backendBaseUrl: "http://backend:8000",
+      fetchImpl: fakeFetch,
+    });
+    expect(res.status).toBe(201);
+    expect(res.headers.get("x-workflow-revision")).toBe("4");
+  });
 });

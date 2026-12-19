@@ -8,6 +8,7 @@ import { ChartNoAxesCombined, LayoutDashboard, Users, Workflow } from "lucide-re
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { CopilotDrawerButton } from "@/components/copilot/CopilotDrawerButton";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { KillSwitchControl } from "@/components/KillSwitchControl";
 import { RiskShieldPill } from "@/components/risk/RiskShieldPill";
 import { AIProvidersButton } from "@/components/settings/AIProvidersModal";
@@ -168,7 +169,22 @@ export function Workspace({ page, safety, children }: WorkspaceProps) {
                 onToggle={safety.toggle}
               />
             </div>
-            {children}
+            <ErrorBoundary
+              resetKey={page}
+              title={
+                locale === "ko"
+                  ? "화면 일부를 표시하는 중 오류가 발생했습니다"
+                  : "Something went wrong while rendering this view"
+              }
+              description={
+                locale === "ko"
+                  ? "상단 킬 스위치와 안전 제어는 계속 정상 동작합니다. 아래 버튼으로 이 영역만 다시 시도해 주세요."
+                  : "Emergency Kill Switch controls above remain active. Click Retry to recover this panel."
+              }
+              retryLabel={locale === "ko" ? "다시 시도" : "Retry"}
+            >
+              {children}
+            </ErrorBoundary>
           </div>
         }
       />
