@@ -106,6 +106,7 @@ class CopilotTurnRequest(BaseModel):
     page: CopilotPage = "/studio"
     locale: Literal["ko", "en"] = "ko"
     model: str | None = Field(default=None, max_length=200)
+    thread_id: str | None = Field(default=None, max_length=64)
     history: list[CopilotHistoryTurn] = Field(default_factory=list, max_length=12)
     active_workflow: WorkflowGraph | None = None
     selected_node_id: str | None = Field(default=None, max_length=64)
@@ -116,6 +117,7 @@ class CopilotTurnResponse(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     turn_id: str
+    thread_id: str | None = None
     intent: CopilotIntentKind
     reply_text: str
     surfaces: list[A2UIEnvelope] = Field(default_factory=list)
@@ -135,6 +137,7 @@ class CopilotActionRequest(BaseModel):
 
     action: A2UIActionPayload
     locale: Literal["ko", "en"] = "ko"
+    thread_id: str | None = Field(default=None, max_length=64)
     active_workflow: WorkflowGraph | None = None
 
 
@@ -143,6 +146,7 @@ class CopilotActionResponse(BaseModel):
 
     ok: bool
     action_name: str
+    thread_id: str | None = None
     reply_text: str
     surfaces: list[A2UIEnvelope] = Field(default_factory=list)
     applied_graph: WorkflowGraph | None = None
@@ -152,6 +156,48 @@ class CopilotActionResponse(BaseModel):
     diff: WorkflowGraphDiff | None = None
     order_draft: OrderDraftPayload | None = None
     deleted_workflow_id: str | None = None
+
+
+class CopilotThreadSummary(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    thread_id: str
+    title: str
+    model: str | None = None
+    page: str = "/"
+    message_count: int = 0
+    last_message_preview: str = ""
+    created_at_utc: str
+    updated_at_utc: str
+
+
+class CopilotStoredMessage(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    message_id: str
+    seq: int
+    role: Literal["user", "assistant"]
+    text: str
+    intent: str | None = None
+    model_used: str | None = None
+    surfaces: list[A2UIEnvelope] = Field(default_factory=list)
+    suggestions: list[str] = Field(default_factory=list)
+    order_draft: OrderDraftPayload | None = None
+    proposal_id: str | None = None
+    proposal_expired: bool = False
+    created_at_utc: str
+
+
+class CopilotThreadDetail(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    thread_id: str
+    title: str
+    model: str | None = None
+    page: str = "/"
+    created_at_utc: str
+    updated_at_utc: str
+    messages: list[CopilotStoredMessage] = Field(default_factory=list)
 
 
 def _surface_bundle(
@@ -630,11 +676,99 @@ class CopilotService:
         except Exception:
             return None
 
+    async def list_threads(self, *, limit: int = 30) -> list[CopilotThreadSummary]:
+        rows = await self._store.list_copilot_threads(limit=limit)
+        return [CopilotThreadSummary.model_validate(r) for r in rows]
+
+    async def get_thread(self, thread_id: str) -> CopilotThreadDetail | None:
+        raw = await self._store.get_copilot_thread(thread_id)
+        if raw is None:
+            return None
+        raw_msgs = raw.get("messages")
+        parsed_msgs: list[CopilotStoredMessage] = []
+        if isinstance(raw_msgs, list):
+            for item in raw_msgs:
+                if not isinstance(item, dict):
+                    continue
+                surfaces: list[A2UIEnvelope] = []
+                try:
+                    raw_surf = json.loads(str(item.get("surfaces_json") or "[]"))
+                    if isinstance(raw_surf, list):
+                        surfaces = [A2UIEnvelope.model_validate(env) for env in raw_surf]
+                except Exception:
+                    surfaces = []
+                suggestions: list[str] = []
+                try:
+                    raw_sugg = json.loads(str(item.get("suggestions_json") or "[]"))
+                    if isinstance(raw_sugg, list):
+                        suggestions = [str(s) for s in raw_sugg if isinstance(s, str)]
+                except Exception:
+                    suggestions = []
+                order_draft: OrderDraftPayload | None = None
+                raw_draft = item.get("order_draft_json")
+                if isinstance(raw_draft, str) and raw_draft.strip():
+                    try:
+                        order_draft = OrderDraftPayload.model_validate_json(raw_draft)
+                    except Exception:
+                        order_draft = None
+                pid_raw = item.get("proposal_id")
+                pid = str(pid_raw) if isinstance(pid_raw, str) and pid_raw else None
+                proposal_expired = bool(pid and not self._proposals.is_active(pid))
+                role_raw = str(item.get("role") or "assistant")
+                role: Literal["user", "assistant"] = "user" if role_raw == "user" else "assistant"
+                parsed_msgs.append(
+                    CopilotStoredMessage(
+                        message_id=str(item["message_id"]),
+                        seq=int(item["seq"]),
+                        role=role,
+                        text=str(item["text"]),
+                        intent=str(item["intent"]) if item.get("intent") is not None else None,
+                        model_used=(
+                            str(item["model_used"]) if item.get("model_used") is not None else None
+                        ),
+                        surfaces=surfaces,
+                        suggestions=suggestions,
+                        order_draft=order_draft,
+                        proposal_id=pid,
+                        proposal_expired=proposal_expired,
+                        created_at_utc=str(item["created_at_utc"]),
+                    )
+                )
+        return CopilotThreadDetail(
+            thread_id=str(raw["thread_id"]),
+            title=str(raw["title"]),
+            model=str(raw["model"]) if raw.get("model") is not None else None,
+            page=str(raw.get("page") or "/"),
+            created_at_utc=str(raw["created_at_utc"]),
+            updated_at_utc=str(raw["updated_at_utc"]),
+            messages=parsed_msgs,
+        )
+
+    async def delete_thread(self, thread_id: str) -> bool:
+        return await self._store.delete_copilot_thread(thread_id)
+
     async def handle_turn(self, req: CopilotTurnRequest) -> CopilotTurnResponse:
         turn_id = f"turn-{uuid.uuid4().hex[:12]}"
+        thread_id = (req.thread_id or "").strip() or f"thr-{uuid.uuid4().hex[:12]}"
         ko = req.locale == "ko"
-        det_intent = _classify_intent_deterministic(req.message, req.active_workflow is not None)
-        llm_hint = await self._try_llm_intent(req)
+
+        # Hydrate recent conversation turns from SQLite if client didn't supply history
+        effective_req = req
+        if not req.history and req.thread_id:
+            stored = await self.get_thread(thread_id)
+            if stored is not None and stored.messages:
+                hydrated = [
+                    CopilotHistoryTurn(role=m.role, text=m.text[:1500])
+                    for m in stored.messages[-6:]
+                    if m.text.strip()
+                ]
+                if hydrated:
+                    effective_req = req.model_copy(update={"history": hydrated})
+
+        det_intent = _classify_intent_deterministic(
+            effective_req.message, effective_req.active_workflow is not None
+        )
+        llm_hint = await self._try_llm_intent(effective_req)
         llm_used = llm_hint is not None
 
         intent: CopilotIntentKind = det_intent
@@ -655,22 +789,70 @@ class CopilotService:
                 else:
                     intent = raw_i
 
-        model_used = self._resolve_model_used(req.model, llm_used=llm_used)
+        model_used = self._resolve_model_used(effective_req.model, llm_used=llm_used)
 
         if intent == "create_strategy":
-            return await self._handle_create_strategy(turn_id, req, ko, llm_used, model_used)
-        if intent == "edit_workflow":
-            return await self._handle_edit_workflow(turn_id, req, ko, llm_used, model_used)
-        if intent == "delete_workflow":
-            return await self._handle_delete_workflow(turn_id, req, ko, llm_used, model_used)
-        if intent == "prepare_order":
-            return await self._handle_prepare_order(turn_id, req, ko, llm_used, model_used)
-        if intent == "diagnose_rejections":
-            return await self._handle_diagnose_rejections(turn_id, req, ko, llm_used, model_used)
-        if intent == "explain_workflow":
-            return self._handle_explain_workflow(turn_id, req, ko, llm_used, model_used)
+            response = await self._handle_create_strategy(
+                turn_id, effective_req, ko, llm_used, model_used
+            )
+        elif intent == "edit_workflow":
+            response = await self._handle_edit_workflow(
+                turn_id, effective_req, ko, llm_used, model_used
+            )
+        elif intent == "delete_workflow":
+            response = await self._handle_delete_workflow(
+                turn_id, effective_req, ko, llm_used, model_used
+            )
+        elif intent == "prepare_order":
+            response = await self._handle_prepare_order(
+                turn_id, effective_req, ko, llm_used, model_used
+            )
+        elif intent == "diagnose_rejections":
+            response = await self._handle_diagnose_rejections(
+                turn_id, effective_req, ko, llm_used, model_used
+            )
+        elif intent == "explain_workflow":
+            response = self._handle_explain_workflow(
+                turn_id, effective_req, ko, llm_used, model_used
+            )
+        else:
+            response = await self._handle_general_help(
+                turn_id, effective_req, ko, llm_used, model_used
+            )
 
-        return await self._handle_general_help(turn_id, req, ko, llm_used, model_used)
+        # Persist thread + user & assistant messages durably in SQLite
+        await self._store.upsert_copilot_thread(
+            thread_id,
+            title=effective_req.message,
+            page=effective_req.page,
+            model=effective_req.model or response.model_used,
+        )
+        await self._store.append_copilot_message(
+            thread_id=thread_id,
+            message_id=f"u-{turn_id}",
+            role="user",
+            text=effective_req.message,
+        )
+        await self._store.append_copilot_message(
+            thread_id=thread_id,
+            message_id=turn_id,
+            role="assistant",
+            text=response.reply_text,
+            intent=response.intent,
+            model_used=response.model_used,
+            surfaces_json=json.dumps(
+                [env.model_dump(mode="json", exclude_none=True) for env in response.surfaces],
+                ensure_ascii=False,
+            ),
+            suggestions_json=json.dumps(response.suggestions, ensure_ascii=False),
+            order_draft_json=(
+                response.order_draft.model_dump_json()
+                if response.order_draft is not None
+                else None
+            ),
+            proposal_id=response.proposal_id,
+        )
+        return response.model_copy(update={"thread_id": thread_id})
 
     async def _handle_create_strategy(
         self,
@@ -1425,6 +1607,25 @@ class CopilotService:
         )
 
     async def handle_action(self, req: CopilotActionRequest) -> CopilotActionResponse:
+        response = await self._dispatch_action(req)
+        tid = (req.thread_id or "").strip() or None
+        if tid is not None:
+            await self._store.upsert_copilot_thread(tid, title=req.action.name)
+            await self._store.append_copilot_message(
+                thread_id=tid,
+                message_id=f"act-{uuid.uuid4().hex[:12]}",
+                role="assistant",
+                text=response.reply_text,
+                intent=req.action.name,
+                surfaces_json=json.dumps(
+                    [env.model_dump(mode="json", exclude_none=True) for env in response.surfaces],
+                    ensure_ascii=False,
+                ),
+            )
+            return response.model_copy(update={"thread_id": tid})
+        return response
+
+    async def _dispatch_action(self, req: CopilotActionRequest) -> CopilotActionResponse:
         action = req.action
         ko = req.locale == "ko"
         ctx = action.context

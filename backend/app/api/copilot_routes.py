@@ -5,13 +5,15 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from app.copilot.service import (
     CopilotActionRequest,
     CopilotActionResponse,
     CopilotService,
+    CopilotThreadDetail,
+    CopilotThreadSummary,
     CopilotTurnRequest,
     CopilotTurnResponse,
 )
@@ -44,6 +46,7 @@ async def copilot_stream(body: CopilotTurnRequest, request: Request) -> Streamin
                 {
                     "type": "meta",
                     "turn_id": result.turn_id,
+                    "thread_id": result.thread_id,
                     "intent": result.intent,
                     "reply_text": result.reply_text,
                     "proposal_id": result.proposal_id,
@@ -89,3 +92,27 @@ async def copilot_stream(body: CopilotTurnRequest, request: Request) -> Streamin
 async def copilot_action(body: CopilotActionRequest, request: Request) -> CopilotActionResponse:
     svc = _get_service(request)
     return await svc.handle_action(body)
+
+
+@copilot_router.get("/threads", response_model=list[CopilotThreadSummary])
+async def list_copilot_threads(request: Request, limit: int = 30) -> list[CopilotThreadSummary]:
+    svc = _get_service(request)
+    return await svc.list_threads(limit=limit)
+
+
+@copilot_router.get("/threads/{thread_id}", response_model=CopilotThreadDetail)
+async def get_copilot_thread(thread_id: str, request: Request) -> CopilotThreadDetail:
+    svc = _get_service(request)
+    detail = await svc.get_thread(thread_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail=f"Copilot thread {thread_id!r} not found.")
+    return detail
+
+
+@copilot_router.delete("/threads/{thread_id}")
+async def delete_copilot_thread(thread_id: str, request: Request) -> dict[str, object]:
+    svc = _get_service(request)
+    deleted = await svc.delete_thread(thread_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Copilot thread {thread_id!r} not found.")
+    return {"deleted": True, "thread_id": thread_id}

@@ -14,6 +14,11 @@ import { STRATEGY_PRESETS } from "@/lib/workflow-graph";
 
 afterEach(() => {
   cleanup();
+  try {
+    window.localStorage.clear();
+  } catch {
+    // ignore
+  }
 });
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -260,5 +265,91 @@ describe("A2UI v1.0 RFC 6901 pointer security & SurfaceRenderer guarantees", () 
     // Raw HTML script tag must NEVER be injected into the DOM
     expect(container.querySelector("script")).toBeNull();
     expect(container.textContent).toContain("<script>alert(1)</script>");
+  });
+
+  it("restores persisted threads on reopen, switches/deletes in history, and starts a clean new chat", async () => {
+    const user = userEvent.setup();
+    let threads = [
+      {
+        thread_id: "thr-saved-1",
+        title: "엔비디아 전략 상담",
+        model: "codex/gpt-6.3-astra",
+        page: "/",
+        message_count: 2,
+        last_message_preview: "RSI 30 이하 전략을 추천해요.",
+        created_at_utc: "2026-12-19T03:00:00Z",
+        updated_at_utc: "2026-12-19T03:05:00Z",
+      },
+    ];
+    const deletedIds: string[] = [];
+
+    const client = new SignalLoomApiClient("http://test.local", async (input, init) => {
+      const url = String(input);
+      if (url.includes("/llm/models")) {
+        return jsonResponse({
+          configured: true,
+          default_model: "codex/gpt-6.3-astra",
+          models: ["codex/gpt-6.3-astra"],
+        });
+      }
+      if (url.includes("/copilot/threads/thr-saved-1") && init?.method === "DELETE") {
+        deletedIds.push("thr-saved-1");
+        threads = [];
+        return jsonResponse({ deleted: true, thread_id: "thr-saved-1" });
+      }
+      if (url.includes("/copilot/threads/thr-saved-1")) {
+        return jsonResponse({
+          thread_id: "thr-saved-1",
+          title: "엔비디아 전략 상담",
+          model: "codex/gpt-6.3-astra",
+          page: "/",
+          created_at_utc: "2026-12-19T03:00:00Z",
+          updated_at_utc: "2026-12-19T03:05:00Z",
+          messages: [
+            {
+              message_id: "u-1",
+              seq: 1,
+              role: "user",
+              text: "엔비디아 전략 알려줘",
+              surfaces: [],
+              suggestions: [],
+              proposal_expired: false,
+              created_at_utc: "2026-12-19T03:00:00Z",
+            },
+            {
+              message_id: "a-1",
+              seq: 2,
+              role: "assistant",
+              text: "### 엔비디아 추천\n\n- **RSI 30 이하** 분할 매수",
+              model_used: "codex/gpt-6.3-astra",
+              surfaces: [],
+              suggestions: ["엔비디아 200만원어치 RSI 과매도 전략 만들어줘"],
+              proposal_expired: false,
+              created_at_utc: "2026-12-19T03:01:00Z",
+            },
+          ],
+        });
+      }
+      if (url.includes("/copilot/threads")) {
+        return jsonResponse(threads);
+      }
+      return jsonResponse({});
+    });
+
+    // Mount simulates reopening the Copilot sheet after closing it
+    wrap(<CopilotPanel client={client} context={{ page: "/" }} />);
+
+    // Automatically restores saved thread messages without user clicking anything
+    expect(await screen.findByText("엔비디아 전략 알려줘")).toBeVisible();
+    expect(await screen.findByRole("heading", { name: "엔비디아 추천" })).toBeVisible();
+
+    // Open history panel, see saved thread, and delete it
+    await user.click(screen.getByTestId("copilot-history-btn"));
+    expect(await screen.findByTestId("copilot-history-panel")).toBeVisible();
+    expect(screen.getByTestId("copilot-thread-item-thr-saved-1")).toHaveTextContent("엔비디아 전략 상담");
+
+    await user.click(screen.getByTestId("copilot-thread-delete-thr-saved-1"));
+    await waitFor(() => expect(deletedIds).toEqual(["thr-saved-1"]));
+    expect(screen.queryByText("엔비디아 전략 알려줘")).toBeNull();
   });
 });

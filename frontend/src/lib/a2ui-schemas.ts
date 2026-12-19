@@ -76,6 +76,7 @@ export type OrderDraftPayload = z.infer<typeof OrderDraftPayloadSchema>;
 
 export const CopilotTurnResponseSchema = z.object({
   turn_id: z.string(),
+  thread_id: z.string().nullable().optional(),
   intent: z.string(),
   reply_text: z.string(),
   surfaces: z.array(A2UIEnvelopeSchema).default([]),
@@ -94,6 +95,7 @@ export type CopilotTurnResponse = z.infer<typeof CopilotTurnResponseSchema>;
 export const CopilotActionResponseSchema = z.object({
   ok: z.boolean(),
   action_name: z.string(),
+  thread_id: z.string().nullable().optional(),
   reply_text: z.string(),
   surfaces: z.array(A2UIEnvelopeSchema).default([]),
   applied_graph: WorkflowGraphSchema.nullable().optional(),
@@ -105,6 +107,51 @@ export const CopilotActionResponseSchema = z.object({
   deleted_workflow_id: z.string().nullable().optional(),
 });
 export type CopilotActionResponse = z.infer<typeof CopilotActionResponseSchema>;
+
+export const CopilotThreadSummarySchema = z.object({
+  thread_id: z.string(),
+  title: z.string(),
+  model: z.string().nullable().optional(),
+  page: z.string().default("/"),
+  message_count: z.number().int().default(0),
+  last_message_preview: z.string().default(""),
+  created_at_utc: z.string(),
+  updated_at_utc: z.string(),
+});
+export type CopilotThreadSummary = z.infer<typeof CopilotThreadSummarySchema>;
+export const CopilotThreadSummaryListSchema = z.array(CopilotThreadSummarySchema);
+
+export const CopilotStoredMessageSchema = z.object({
+  message_id: z.string(),
+  seq: z.number().int(),
+  role: z.enum(["user", "assistant"]),
+  text: z.string(),
+  intent: z.string().nullable().optional(),
+  model_used: z.string().nullable().optional(),
+  surfaces: z.array(A2UIEnvelopeSchema).default([]),
+  suggestions: z.array(z.string()).default([]),
+  order_draft: OrderDraftPayloadSchema.nullable().optional(),
+  proposal_id: z.string().nullable().optional(),
+  proposal_expired: z.boolean().default(false),
+  created_at_utc: z.string(),
+});
+export type CopilotStoredMessage = z.infer<typeof CopilotStoredMessageSchema>;
+
+export const CopilotThreadDetailSchema = z.object({
+  thread_id: z.string(),
+  title: z.string(),
+  model: z.string().nullable().optional(),
+  page: z.string().default("/"),
+  created_at_utc: z.string(),
+  updated_at_utc: z.string(),
+  messages: z.array(CopilotStoredMessageSchema).default([]),
+});
+export type CopilotThreadDetail = z.infer<typeof CopilotThreadDetailSchema>;
+
+export const CopilotThreadDeleteResponseSchema = z.object({
+  deleted: z.boolean(),
+  thread_id: z.string(),
+});
 
 export interface A2UISurfaceState {
   surfaceId: string;

@@ -244,6 +244,36 @@ CREATE TABLE IF NOT EXISTS intervention_events (
 
 CREATE INDEX IF NOT EXISTS idx_interventions_sched_time
     ON intervention_events (schedule_id, occurred_at_utc DESC);
+
+CREATE TABLE IF NOT EXISTS copilot_threads (
+    thread_id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    model TEXT,
+    page TEXT NOT NULL DEFAULT '/',
+    created_at_utc TEXT NOT NULL,
+    updated_at_utc TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_copilot_threads_updated
+    ON copilot_threads (updated_at_utc DESC);
+
+CREATE TABLE IF NOT EXISTS copilot_messages (
+    message_id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL REFERENCES copilot_threads(thread_id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+    text TEXT NOT NULL,
+    intent TEXT,
+    model_used TEXT,
+    surfaces_json TEXT NOT NULL DEFAULT '[]',
+    suggestions_json TEXT NOT NULL DEFAULT '[]',
+    order_draft_json TEXT,
+    proposal_id TEXT,
+    created_at_utc TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_copilot_messages_thread_seq
+    ON copilot_messages (thread_id, seq ASC);
 """
 
 
@@ -261,6 +291,7 @@ class StateStore:
         conn.row_factory = aiosqlite.Row
         await conn.execute("PRAGMA journal_mode=WAL;")
         await conn.execute("PRAGMA synchronous=FULL;")
+        await conn.execute("PRAGMA foreign_keys=ON;")
         await conn.executescript(SCHEMA_SQL)
         # Idempotent additive schema migrations for pre-existing SQLite databases
         async with conn.execute("PRAGMA table_info(orders)") as cur:
@@ -1532,6 +1563,196 @@ class StateStore:
         )
         await conn.commit()
         return deleted
+
+    # --- A2UI Copilot Thread Persistence ---
+
+    async def upsert_copilot_thread(
+        self,
+        thread_id: str,
+        *,
+        title: str,
+        page: str = "/",
+        model: str | None = None,
+    ) -> None:
+        """Create a Copilot thread if missing, or bump its `updated_at_utc` and optional model."""
+        conn = self._require_conn()
+        now_iso = datetime.now(UTC).isoformat()
+        clean_title = " ".join(title.split())[:64] or "새 대화"
+        await conn.execute(
+            """
+            INSERT INTO copilot_threads (thread_id, title, model, page, created_at_utc, updated_at_utc)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(thread_id) DO UPDATE SET
+                model = COALESCE(excluded.model, copilot_threads.model),
+                page = excluded.page,
+                updated_at_utc = excluded.updated_at_utc
+            """,
+            (thread_id, clean_title, model, page, now_iso, now_iso),
+        )
+        await conn.commit()
+
+    async def append_copilot_message(
+        self,
+        *,
+        thread_id: str,
+        message_id: str,
+        role: Literal["user", "assistant"],
+        text: str,
+        intent: str | None = None,
+        model_used: str | None = None,
+        surfaces_json: str = "[]",
+        suggestions_json: str = "[]",
+        order_draft_json: str | None = None,
+        proposal_id: str | None = None,
+    ) -> None:
+        """Append a single Copilot message to `thread_id` in strict monotonic `seq` order."""
+        conn = self._require_conn()
+        now_iso = datetime.now(UTC).isoformat()
+        async with conn.execute(
+            "SELECT COALESCE(MAX(seq), 0) AS max_seq FROM copilot_messages WHERE thread_id = ?",
+            (thread_id,),
+        ) as cur:
+            row = await cur.fetchone()
+            next_seq = int(row["max_seq"]) + 1 if row is not None else 1
+        await conn.execute(
+            """
+            INSERT OR REPLACE INTO copilot_messages (
+                message_id, thread_id, seq, role, text, intent, model_used,
+                surfaces_json, suggestions_json, order_draft_json, proposal_id, created_at_utc
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                message_id,
+                thread_id,
+                next_seq,
+                role,
+                text,
+                intent,
+                model_used,
+                surfaces_json,
+                suggestions_json,
+                order_draft_json,
+                proposal_id,
+                now_iso,
+            ),
+        )
+        await conn.execute(
+            "UPDATE copilot_threads SET updated_at_utc = ? WHERE thread_id = ?",
+            (now_iso, thread_id),
+        )
+        await conn.commit()
+
+    async def list_copilot_threads(self, *, limit: int = 30) -> list[dict[str, object]]:
+        """List recent Copilot threads ordered newest-first with message count and preview."""
+        conn = self._require_conn()
+        capped = max(1, min(limit, 100))
+        async with conn.execute(
+            """
+            SELECT
+                t.thread_id,
+                t.title,
+                t.model,
+                t.page,
+                t.created_at_utc,
+                t.updated_at_utc,
+                COUNT(m.message_id) AS message_count,
+                (
+                    SELECT m2.text
+                    FROM copilot_messages m2
+                    WHERE m2.thread_id = t.thread_id
+                    ORDER BY m2.seq DESC
+                    LIMIT 1
+                ) AS last_preview
+            FROM copilot_threads t
+            LEFT JOIN copilot_messages m ON m.thread_id = t.thread_id
+            GROUP BY t.thread_id
+            ORDER BY t.updated_at_utc DESC
+            LIMIT ?
+            """,
+            (capped,),
+        ) as cur:
+            rows = await cur.fetchall()
+        results: list[dict[str, object]] = []
+        for r in rows:
+            preview_raw = str(r["last_preview"] or "").replace("\n", " ").strip()
+            results.append(
+                {
+                    "thread_id": str(r["thread_id"]),
+                    "title": str(r["title"]),
+                    "model": str(r["model"]) if r["model"] is not None else None,
+                    "page": str(r["page"]),
+                    "message_count": int(r["message_count"]),
+                    "last_message_preview": preview_raw[:120],
+                    "created_at_utc": str(r["created_at_utc"]),
+                    "updated_at_utc": str(r["updated_at_utc"]),
+                }
+            )
+        return results
+
+    async def get_copilot_thread(self, thread_id: str) -> dict[str, object] | None:
+        """Load a Copilot thread with all ordered messages, or None if not found."""
+        conn = self._require_conn()
+        async with conn.execute(
+            """
+            SELECT thread_id, title, model, page, created_at_utc, updated_at_utc
+            FROM copilot_threads
+            WHERE thread_id = ?
+            """,
+            (thread_id,),
+        ) as cur:
+            t_row = await cur.fetchone()
+        if t_row is None:
+            return None
+
+        async with conn.execute(
+            """
+            SELECT message_id, seq, role, text, intent, model_used,
+                   surfaces_json, suggestions_json, order_draft_json, proposal_id, created_at_utc
+            FROM copilot_messages
+            WHERE thread_id = ?
+            ORDER BY seq ASC
+            """,
+            (thread_id,),
+        ) as cur:
+            m_rows = await cur.fetchall()
+
+        messages: list[dict[str, object]] = [
+            {
+                "message_id": str(m["message_id"]),
+                "seq": int(m["seq"]),
+                "role": str(m["role"]),
+                "text": str(m["text"]),
+                "intent": str(m["intent"]) if m["intent"] is not None else None,
+                "model_used": str(m["model_used"]) if m["model_used"] is not None else None,
+                "surfaces_json": str(m["surfaces_json"]),
+                "suggestions_json": str(m["suggestions_json"]),
+                "order_draft_json": (
+                    str(m["order_draft_json"]) if m["order_draft_json"] is not None else None
+                ),
+                "proposal_id": str(m["proposal_id"]) if m["proposal_id"] is not None else None,
+                "created_at_utc": str(m["created_at_utc"]),
+            }
+            for m in m_rows
+        ]
+        return {
+            "thread_id": str(t_row["thread_id"]),
+            "title": str(t_row["title"]),
+            "model": str(t_row["model"]) if t_row["model"] is not None else None,
+            "page": str(t_row["page"]),
+            "created_at_utc": str(t_row["created_at_utc"]),
+            "updated_at_utc": str(t_row["updated_at_utc"]),
+            "messages": messages,
+        }
+
+    async def delete_copilot_thread(self, thread_id: str) -> bool:
+        """Delete a Copilot thread and cascade-delete its messages."""
+        conn = self._require_conn()
+        cur = await conn.execute(
+            "DELETE FROM copilot_threads WHERE thread_id = ?",
+            (thread_id,),
+        )
+        await conn.commit()
+        return cur.rowcount > 0
 
 
 def _row_to_schedule_dict(row: aiosqlite.Row) -> dict[str, object]:
