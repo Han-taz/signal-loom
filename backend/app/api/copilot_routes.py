@@ -11,6 +11,7 @@ from fastapi.responses import StreamingResponse
 from app.copilot.service import (
     CopilotActionRequest,
     CopilotActionResponse,
+    CopilotCapabilitiesResponse,
     CopilotService,
     CopilotThreadDetail,
     CopilotThreadSummary,
@@ -92,6 +93,12 @@ async def copilot_stream(body: CopilotTurnRequest, request: Request) -> Streamin
 async def copilot_action(body: CopilotActionRequest, request: Request) -> CopilotActionResponse:
     svc = _get_service(request)
     return await svc.handle_action(body)
+
+
+@copilot_router.get("/capabilities", response_model=CopilotCapabilitiesResponse)
+async def get_copilot_capabilities(request: Request) -> CopilotCapabilitiesResponse:
+    svc = _get_service(request)
+    return svc.get_capabilities()
 
 
 @copilot_router.get("/threads", response_model=list[CopilotThreadSummary])

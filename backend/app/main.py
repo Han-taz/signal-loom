@@ -27,6 +27,7 @@ from app.brokers.kis.adapter import KISAdapter, KISCredentials
 from app.config import Settings
 from app.copilot.proposals import WorkflowPatchProposalStore
 from app.copilot.service import CopilotService
+from app.copilot.tools import CopilotDataPorts
 from app.db.store import StateStore
 from app.domain.errors import (
     BrokerAuthError,
@@ -40,7 +41,7 @@ from app.domain.errors import (
     WorkflowRevisionConflictError,
     WorkflowValidationError,
 )
-from app.domain.models import TradingMode
+from app.domain.models import Symbol, TradingMode
 from app.engine.execution import ExecutionEngine
 from app.engine.risk import RiskManager
 from app.engine.risk_limits import RiskLimitsService, ensure_risk_limits_schema
@@ -48,6 +49,7 @@ from app.engine.sleep_mode import ensure_sleep_mode_schema
 from app.engine.xray import RiskXRayService
 from app.market.gurus import GuruTracker, SecEdgarGuruTracker
 from app.market.smart_money_models import ensure_smart_money_schema
+from app.market.symbols import SymbolSearchItem
 from app.notifications.base import Notifier
 from app.notifications.factory import build_notifier
 from app.radar.service import MarketRadarService, ensure_radar_schema
@@ -55,6 +57,7 @@ from app.scheduler import LiveBrokerMarketDataProvider, StrategyScheduler
 from app.scheduler.sleep_digest import SleepMorningDigestService
 from app.shadow.service import ShadowArenaService, ensure_shadow_schema
 from app.workflow.llm import LLMClient
+from app.workflow.models import OHLCVBar
 
 
 def _build_default_broker(settings: Settings, store: StateStore) -> BrokerAdapter:
@@ -173,12 +176,55 @@ def create_app(
             shadow_service=shadow_service,
             sleep_digest=sleep_digest_service,
         )
+        async def _copilot_get_daily_bars(sym: Symbol, limit: int) -> tuple[tuple[OHLCVBar, ...], str]:
+            bars, src = await market_data.get_daily_bars(sym, limit=limit)
+            return (bars, str(src))
+
+        async def _copilot_get_risk_limits() -> dict[str, object]:
+            resp = await risk_limits_service.get_limits_response(audit_limit=5)
+            dumped: dict[str, object] = dict(resp.active.model_dump(mode="json"))
+            dumped["mode"] = resp.mode.value
+            return dumped
+
+        async def _copilot_get_radar() -> dict[str, object] | None:
+            brief = await radar_service.get_latest_briefing()
+            return brief.model_dump(mode="json") if brief is not None else None
+
+        def _copilot_list_gurus() -> list[dict[str, object]]:
+            return [g.model_dump(mode="json") for g in active_guru.list_gurus()]
+
+        async def _copilot_get_guru_holdings(guru_id: str) -> dict[str, object] | None:
+            try:
+                snap = await active_guru.get_holdings(guru_id)
+                return snap.model_dump(mode="json")
+            except KeyError:
+                return None
+
+        async def _copilot_resolve_symbols(query: str, limit: int) -> list[SymbolSearchItem]:
+            resolver = getattr(active_llm, "resolve_symbols", None)
+            if callable(resolver):
+                res = await resolver(query=query, limit=limit)
+                if isinstance(res, list):
+                    return res
+            return []
+
+        copilot_ports = CopilotDataPorts(
+            get_quote=active_broker.get_quote,
+            get_daily_bars=_copilot_get_daily_bars,
+            get_account_snapshot=active_broker.get_account_snapshot,
+            get_risk_limits=_copilot_get_risk_limits,
+            get_market_radar=_copilot_get_radar,
+            list_gurus=_copilot_list_gurus,
+            get_guru_holdings=_copilot_get_guru_holdings,
+            resolve_symbols=_copilot_resolve_symbols,
+        )
         app.state.ai_hub = ai_hub
         app.state.copilot_service = CopilotService(
             store=active_store,
             proposals=WorkflowPatchProposalStore(),
             llm=active_llm,
             quote_lookup=active_broker.get_quote,
+            ports=copilot_ports,
         )
         app.state.risk_limits_service = risk_limits_service
         app.state.risk_xray_service = risk_xray_service
