@@ -31,12 +31,12 @@ services:
           "CMD",
           "python3",
           "-c",
-          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)",
         ]
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 10s
+      start_period: 15s
 
   frontend:
     image: ghcr.io/han-taz/signal-loom-frontend:${SIGNALLOOM_TAG:-latest}
@@ -60,6 +60,7 @@ services:
         max-file: "5"
     environment:
       BACKEND_INTERNAL_URL: http://backend:8000
+      SIGNALLOOM_API_AUTH_TOKEN: ${API_AUTH_TOKEN:-}
     depends_on:
       backend:
         condition: service_healthy

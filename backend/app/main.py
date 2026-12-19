@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import AsyncIterator
+import hmac
+import time
+from collections import defaultdict, deque
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -53,6 +57,7 @@ from app.market.smart_money_models import ensure_smart_money_schema
 from app.market.symbols import SymbolSearchItem
 from app.notifications.base import Notifier
 from app.notifications.factory import build_notifier
+from app.notifications.outbox import DurableOutboxNotifier
 from app.radar.service import MarketRadarService, ensure_radar_schema
 from app.scheduler import LiveBrokerMarketDataProvider, StrategyScheduler
 from app.scheduler.sleep_digest import SleepMorningDigestService
@@ -111,7 +116,12 @@ def create_app(
         await ensure_smart_money_schema(active_store)
 
         owns_notifier = notifier is None
-        active_notifier: Notifier = notifier or build_notifier(cfg)
+        outbox_notifier: DurableOutboxNotifier | None = None
+        if notifier is None:
+            outbox_notifier = DurableOutboxNotifier(build_notifier(cfg), active_store)
+            active_notifier: Notifier = outbox_notifier
+        else:
+            active_notifier = notifier
 
         owns_broker = broker is None
         active_broker = broker or _build_default_broker(cfg, active_store)
@@ -191,6 +201,8 @@ def create_app(
             radar=radar_service,
             shadow_service=shadow_service,
             sleep_digest=sleep_digest_service,
+            outbox_notifier=outbox_notifier,
+            heartbeat_ping_url=cfg.heartbeat_ping_url,
         )
         async def _copilot_get_daily_bars(sym: Symbol, limit: int) -> tuple[tuple[OHLCVBar, ...], str]:
             bars, src = await market_data.get_daily_bars(sym, limit=limit)
@@ -258,6 +270,7 @@ def create_app(
             llm_default_model=cfg.llm_model,
             guru_tracker=active_guru,
         )
+        app.state.start_scheduler = start_scheduler
         if start_scheduler:
             await scheduler.start()
         try:
@@ -285,12 +298,100 @@ def create_app(
         allow_origins=cfg.cors_allow_origins,
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["content-type"],
+        allow_headers=["content-type", "authorization", "x-signalloom-token"],
     )
+
+    api_token = cfg.api_auth_token.get_secret_value().strip()
+    rate_limit_rpm = cfg.api_rate_limit_per_minute
+    rate_buckets: dict[str, deque[float]] = defaultdict(deque)
+    sensitive_post_prefixes = (
+        "/api/v1/copilot/turn",
+        "/api/v1/orders",
+        "/api/v1/risk/kill-switch",
+    )
+
+    @app.middleware("http")
+    async def _ops_security_guard(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        path = request.url.path
+        if path.startswith("/api/v1/"):
+            # Optional constant-time API bearer/header token protection (P1-16)
+            if api_token:
+                provided = request.headers.get("x-signalloom-token", "").strip()
+                if not provided:
+                    auth_header = request.headers.get("authorization", "").strip()
+                    if auth_header.lower().startswith("bearer "):
+                        provided = auth_header[7:].strip()
+                if not provided or not hmac.compare_digest(provided, api_token):
+                    return JSONResponse(
+                        status_code=401,
+                        content={
+                            "code": "unauthorized",
+                            "message": "Missing or invalid API authentication token.",
+                            "detail": None,
+                        },
+                    )
+            # Lightweight sliding-window rate limiter on sensitive/expensive POST routes (P1-16)
+            if rate_limit_rpm > 0 and request.method.upper() == "POST":
+                is_sensitive = any(path.startswith(p) for p in sensitive_post_prefixes) or (
+                    path.startswith("/api/v1/ai/providers/") and path.endswith("/test")
+                )
+                if is_sensitive:
+                    client_key = f"{request.client.host if request.client else 'unknown'}:{path}"
+                    now_m = time.monotonic()
+                    bucket = rate_buckets[client_key]
+                    while bucket and now_m - bucket[0] > 60.0:
+                        bucket.popleft()
+                    if len(bucket) >= rate_limit_rpm:
+                        return JSONResponse(
+                            status_code=429,
+                            content={
+                                "code": "rate_limit_exceeded",
+                                "message": "Too many requests to sensitive endpoint.",
+                                "detail": None,
+                            },
+                        )
+                    bucket.append(now_m)
+        return await call_next(request)
 
     @app.get("/health")
     async def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/health/live")
+    async def health_live() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/health/ready")
+    async def health_ready(request: Request) -> Response:
+        """Readiness probe checking SQLite ping and scheduler heartbeat freshness (P1-12)."""
+        container: AppContainer | None = getattr(request.app.state, "container", None)
+        if container is None:
+            return JSONResponse(
+                status_code=503,
+                content={"status": "starting", "db_ok": False, "scheduler_ok": False},
+            )
+        db_ok = await container.store.ping()
+        scheduler_required = bool(getattr(request.app.state, "start_scheduler", True))
+        sched = container.scheduler
+        hb = sched.last_heartbeat_utc
+        hb_age = (datetime.now(UTC) - hb).total_seconds() if hb is not None else None
+        max_hb_age = max(60.0, sched.tick_seconds * 4.0)
+        scheduler_ok = (
+            not scheduler_required
+            or (sched.is_running and hb_age is not None and hb_age <= max_hb_age)
+        )
+        ready = db_ok and scheduler_ok
+        payload = {
+            "status": "ok" if ready else "degraded",
+            "db_ok": db_ok,
+            "scheduler_required": scheduler_required,
+            "scheduler_running": sched.is_running,
+            "scheduler_heartbeat_age_seconds": round(hb_age, 2) if hb_age is not None else None,
+        }
+        return JSONResponse(status_code=200 if ready else 503, content=payload)
 
     @app.exception_handler(KillSwitchActiveError)
     async def _on_kill_switch(_request: Request, exc: KillSwitchActiveError) -> JSONResponse:

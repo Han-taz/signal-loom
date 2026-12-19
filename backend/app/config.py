@@ -46,6 +46,11 @@ class Settings(BaseSettings):
     mattermost_channel: str = ""
     mattermost_username: str = "SignalLoom"
 
+    # Optional operational hardening (Wave 4: P1-13, P1-16)
+    heartbeat_ping_url: str = ""
+    api_auth_token: SecretStr = SecretStr("")
+    api_rate_limit_per_minute: int = Field(default=60, ge=0, le=10000)
+
     # Optional OpenAI/LiteLLM gateway for AI research nodes (ai_signal)
     llm_api_base_url: str = ""
     llm_api_key: SecretStr = SecretStr("")
