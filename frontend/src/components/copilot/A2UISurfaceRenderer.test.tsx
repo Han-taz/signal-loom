@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { A2UISurfaceRenderer } from "@/components/copilot/A2UISurfaceRenderer";
+import { CopilotMarkdown } from "@/components/copilot/CopilotMarkdown";
 import { CopilotPanel } from "@/components/copilot/CopilotPanel";
 import { I18nProvider } from "@/design-system/i18n";
 import { ThemeProvider } from "@/design-system/theme-provider";
@@ -134,14 +135,23 @@ describe("A2UI v1.0 RFC 6901 pointer security & SurfaceRenderer guarantees", () 
     expect(screen.getByTestId("a2ui-confirm-delete-btn")).toHaveAttribute("aria-disabled", "true");
   });
 
-  it("renders interactive A2UI diff card in CopilotPanel and applies validated proposal on click", async () => {
+  it("renders interactive A2UI diff card in CopilotPanel, sends chosen model, and applies proposal", async () => {
     const user = userEvent.setup();
     const appliedGraphs: unknown[] = [];
+    const sentTurns: Array<{ model?: string | null }> = [];
     const baseGraph = STRATEGY_PRESETS[0]!.graph;
 
     const client = new SignalLoomApiClient("http://test", async (input, init) => {
       const url = String(input);
+      if (url.includes("/llm/models")) {
+        return jsonResponse({
+          configured: true,
+          default_model: "litellm/solar-pro4",
+          models: ["litellm/solar-pro4", "ollama/qwen3:32b", "codex/gpt-5.4"],
+        });
+      }
       if (url.endsWith("/copilot/turn") && init?.method === "POST") {
+        sentTurns.push(JSON.parse(String(init.body)) as { model?: string | null });
         return jsonResponse({
           turn_id: "turn-1",
           intent: "edit_workflow",
@@ -210,13 +220,45 @@ describe("A2UI v1.0 RFC 6901 pointer security & SurfaceRenderer guarantees", () 
       />,
     );
 
+    const modelSelect = await screen.findByTestId("copilot-model-select");
+    await waitFor(() => expect(modelSelect).toHaveTextContent("qwen3:32b"));
+    await user.selectOptions(modelSelect, "ollama/qwen3:32b");
+
     const input = screen.getByTestId("copilot-input");
     fireEvent.change(input, { target: { value: "RSI 35 조건 추가해줘" } });
     await user.click(screen.getByTestId("copilot-send-btn"));
 
     expect(await screen.findByTestId("a2ui-workflow-diff-card")).toHaveTextContent("+ 노드 추가: rsi_14");
+    expect(sentTurns[0]?.model).toBe("ollama/qwen3:32b");
     await user.click(screen.getByTestId("a2ui-apply-proposal-btn"));
     await waitFor(() => expect(appliedGraphs).toHaveLength(1));
     expect(screen.getByText("캔버스에 적용했어요.")).toBeVisible();
+  });
+
+  it("renders structured GFM Markdown safely without executing raw HTML", () => {
+    const md = [
+      "### RSI 전략 가이드",
+      "",
+      "- **과매도 구간**: `RSI <= 30` 매수 신호",
+      "- **위험 관리**: <script>alert(1)</script> 안전 텍스트",
+      "",
+      "| 지표 | 기준값 |",
+      "| --- | --- |",
+      "| RSI | 30 |",
+      "",
+      "```json",
+      '{"period": 14}',
+      "```",
+    ].join("\n");
+
+    const { container } = wrap(<CopilotMarkdown content={md} />);
+    expect(screen.getByRole("heading", { name: "RSI 전략 가이드" })).toBeVisible();
+    expect(screen.getByText("과매도 구간")).toBeVisible();
+    expect(screen.getByText("RSI <= 30")).toBeVisible();
+    expect(screen.getByRole("table")).toBeVisible();
+    expect(screen.getByText('{"period": 14}')).toBeVisible();
+    // Raw HTML script tag must NEVER be injected into the DOM
+    expect(container.querySelector("script")).toBeNull();
+    expect(container.textContent).toContain("<script>alert(1)</script>");
   });
 });

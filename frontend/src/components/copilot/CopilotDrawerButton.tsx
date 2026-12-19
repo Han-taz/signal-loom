@@ -78,18 +78,26 @@ export function CopilotDrawerButton({
 
       {open && (
         <div
-          role="dialog"
-          aria-modal="false"
-          aria-label={ko ? "SignalLoom AI 도우미" : "SignalLoom AI Copilot"}
-          data-testid="copilot-drawer"
-          className="fixed bottom-4 right-4 top-16 z-40 w-[min(420px,calc(100vw-2rem))] shadow-2xl"
+          className="fixed inset-0 z-50 flex justify-end bg-canvas/55 backdrop-blur-[2px]"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setOpen(false);
+          }}
         >
-          <CopilotPanel
-            client={client}
-            context={context}
-            initialPrompt={initialPrompt}
-            onClose={() => setOpen(false)}
-          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={ko ? "SignalLoom AI" : "SignalLoom AI"}
+            data-testid="copilot-drawer"
+            className="h-full w-[min(460px,100vw)] border-l border-border-strong bg-surface shadow-2xl"
+          >
+            <CopilotPanel
+              client={client}
+              context={context}
+              initialPrompt={initialPrompt}
+              variant="sheet"
+              onClose={() => setOpen(false)}
+            />
+          </div>
         </div>
       )}
     </>

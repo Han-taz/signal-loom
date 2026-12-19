@@ -573,6 +573,7 @@ export class SignalLoomApiClient {
       page: "/" | "/studio" | "/gurus" | "/settings";
       locale: "ko" | "en";
       model?: string | null;
+      history?: Array<{ role: "user" | "assistant"; text: string }>;
       active_workflow?: WorkflowGraph | null;
       selected_node_id?: string | null;
       active_symbol?: string | null;

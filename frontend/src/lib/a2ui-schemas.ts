@@ -79,6 +79,7 @@ export const CopilotTurnResponseSchema = z.object({
   intent: z.string(),
   reply_text: z.string(),
   surfaces: z.array(A2UIEnvelopeSchema).default([]),
+  suggestions: z.array(z.string()).default([]),
   proposal_id: z.string().nullable().optional(),
   proposal_signature: z.string().nullable().optional(),
   candidate_graph: WorkflowGraphSchema.nullable().optional(),
@@ -86,6 +87,7 @@ export const CopilotTurnResponseSchema = z.object({
   order_draft: OrderDraftPayloadSchema.nullable().optional(),
   delete_target_id: z.string().nullable().optional(),
   llm_used: z.boolean().default(false),
+  model_used: z.string().nullable().optional(),
 });
 export type CopilotTurnResponse = z.infer<typeof CopilotTurnResponseSchema>;
 
