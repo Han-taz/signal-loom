@@ -26,9 +26,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  verify-release-candidate:
-    name: verify-release-candidate
-    runs-on: ubuntu-latest
+  verify-harness:
+    name: verify-harness
+    timeout-minutes: 10
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -39,10 +40,29 @@ jobs:
           python3 scripts/verify_docs.py
           python3 scripts/verify_invariants.py
           python3 scripts/test_harness_gates.py
+
+  verify-backend:
+    name: verify-backend
+    timeout-minutes: 15
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: Set up uv
         uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
+          cache-dependency-glob: "backend/uv.lock"
+      - name: Restore mypy and ruff caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            backend/.mypy_cache
+            backend/.ruff_cache
+          key: backend-lint-${{ runner.os }}-${{ hashFiles('backend/uv.lock', 'backend/pyproject.toml') }}
+          restore-keys: backend-lint-${{ runner.os }}-
       - name: Verify backend suite
         working-directory: backend
         run: |
@@ -50,6 +70,13 @@ jobs:
           uv run ruff check .
           uv run mypy --strict app
           uv run pytest
+
+  verify-frontend:
+    name: verify-frontend
+    timeout-minutes: 15
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
         with:
@@ -60,18 +87,17 @@ jobs:
           node-version: "22"
           cache: "pnpm"
           cache-dependency-path: frontend/pnpm-lock.yaml
-      - name: Verify frontend suite
+      - name: Verify frontend lint, types, and tests
         working-directory: frontend
         run: |
           pnpm install --frozen-lockfile
           pnpm lint
           pnpm typecheck
           pnpm test
-          pnpm build
 
   build-images:
     name: build-${{ matrix.component }}-${{ matrix.arch }}
-    needs: verify-release-candidate
+    needs: [verify-harness, verify-backend, verify-frontend]
     timeout-minutes: 20
     strategy:
       fail-fast: false

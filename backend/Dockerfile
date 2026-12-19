@@ -13,11 +13,13 @@ WORKDIR /app
 
 # Install production dependencies from frozen lockfile first for layer caching
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev --no-install-project
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev --no-install-project
 
 COPY app ./app
 COPY scripts ./scripts
-RUN uv sync --frozen --no-dev
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev
 
 # Run as non-root user with writable data directory for SQLite WAL
 RUN useradd --create-home --shell /usr/sbin/nologin signalloom \
