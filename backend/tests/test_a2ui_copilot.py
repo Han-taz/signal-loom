@@ -434,3 +434,43 @@ def test_copilot_end_to_end_crud_revisions_schedule_guard_and_zero_broker_orders
         assert "### " in hi_data["reply_text"]
         assert "- **" in hi_data["reply_text"]
         assert len(hi_data["suggestions"]) >= 2
+        tid = hi_data["thread_id"]
+        assert isinstance(tid, str) and tid.startswith("thr-")
+
+        # 9. Thread persistence: follow-up turn appends to same thread, survives list/get, and deletes cleanly
+        r_follow = client.post(
+            "/api/v1/copilot/turn",
+            json={
+                "message": "삼성전자 지금 얼마야? 100만원 안에서 지정가로 살 준비해줘",
+                "page": "/",
+                "locale": "ko",
+                "thread_id": tid,
+            },
+        )
+        assert r_follow.status_code == 200
+        assert r_follow.json()["thread_id"] == tid
+
+        r_threads = client.get("/api/v1/copilot/threads")
+        assert r_threads.status_code == 200
+        matching = [t for t in r_threads.json() if t["thread_id"] == tid]
+        assert len(matching) == 1
+        assert matching[0]["message_count"] == 4
+
+        r_detail = client.get(f"/api/v1/copilot/threads/{tid}")
+        assert r_detail.status_code == 200
+        detail = r_detail.json()
+        assert len(detail["messages"]) == 4
+        assert detail["messages"][0]["role"] == "user"
+        assert detail["messages"][0]["text"] == "ㅎㅇ"
+        assert detail["messages"][3]["order_draft"]["ticker"] == "005930"
+        assert len(detail["messages"][3]["surfaces"]) == 3
+
+        # Nonexistent thread rejected with 404
+        assert client.get("/api/v1/copilot/threads/thr-does-not-exist").status_code == 404
+        assert client.delete("/api/v1/copilot/threads/thr-does-not-exist").status_code == 404
+
+        # Delete thread cascades cleanly
+        r_del_thread = client.delete(f"/api/v1/copilot/threads/{tid}")
+        assert r_del_thread.status_code == 200
+        assert r_del_thread.json()["deleted"] is True
+        assert client.get(f"/api/v1/copilot/threads/{tid}").status_code == 404

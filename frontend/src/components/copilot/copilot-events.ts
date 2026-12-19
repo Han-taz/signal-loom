@@ -6,6 +6,44 @@ export const COPILOT_APPLY_GRAPH_EVENT = "signalloom:copilot-apply-graph";
 export const COPILOT_FILL_ORDER_EVENT = "signalloom:copilot-fill-order";
 export const COPILOT_WORKFLOW_DELETED_EVENT = "signalloom:copilot-workflow-deleted";
 export const COPILOT_OPEN_EVENT = "signalloom:copilot-open";
+export const COPILOT_THREAD_SYNC_EVENT = "signalloom:copilot-thread-sync";
+
+export interface CopilotThreadSyncDetail {
+  sourceId: string;
+  activeThreadId: string | null;
+}
+
+const STORAGE_PREFIX = "signalloom.copilot.";
+
+export function readCopilotPref(key: "activeThreadId" | "selectedModel" | "draftInput"): string {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return "";
+    return window.localStorage.getItem(`${STORAGE_PREFIX}${key}`) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function writeCopilotPref(
+  key: "activeThreadId" | "selectedModel" | "draftInput",
+  value: string,
+): void {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return;
+    if (!value) window.localStorage.removeItem(`${STORAGE_PREFIX}${key}`);
+    else window.localStorage.setItem(`${STORAGE_PREFIX}${key}`, value);
+  } catch {
+    // Ignore storage quota or restricted-context errors
+  }
+}
+
+export function emitCopilotThreadSync(detail: CopilotThreadSyncDetail) {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent<CopilotThreadSyncDetail>(COPILOT_THREAD_SYNC_EVENT, { detail }),
+    );
+  }
+}
 
 export interface CopilotPageContext {
   page: "/" | "/studio" | "/gurus" | "/settings";

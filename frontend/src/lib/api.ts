@@ -2,8 +2,13 @@ import type { z } from "zod";
 
 import {
   CopilotActionResponseSchema,
+  CopilotThreadDeleteResponseSchema,
+  CopilotThreadDetailSchema,
+  CopilotThreadSummaryListSchema,
   CopilotTurnResponseSchema,
   type CopilotActionResponse,
+  type CopilotThreadDetail,
+  type CopilotThreadSummary,
   type CopilotTurnResponse,
 } from "@/lib/a2ui-schemas";
 import {
@@ -573,6 +578,7 @@ export class SignalLoomApiClient {
       page: "/" | "/studio" | "/gurus" | "/settings";
       locale: "ko" | "en";
       model?: string | null;
+      thread_id?: string | null;
       history?: Array<{ role: "user" | "assistant"; text: string }>;
       active_workflow?: WorkflowGraph | null;
       selected_node_id?: string | null;
@@ -598,6 +604,7 @@ export class SignalLoomApiClient {
         context: Record<string, unknown>;
       };
       locale: "ko" | "en";
+      thread_id?: string | null;
       active_workflow?: WorkflowGraph | null;
     },
     signal?: AbortSignal,
@@ -607,5 +614,32 @@ export class SignalLoomApiClient {
       body: JSON.stringify(payload),
       signal,
     });
+  }
+
+  listCopilotThreads(limit = 30, signal?: AbortSignal): Promise<CopilotThreadSummary[]> {
+    return this.request(
+      `/api/v1/copilot/threads?limit=${encodeURIComponent(String(limit))}`,
+      CopilotThreadSummaryListSchema,
+      { method: "GET", signal },
+    );
+  }
+
+  getCopilotThread(threadId: string, signal?: AbortSignal): Promise<CopilotThreadDetail> {
+    return this.request(
+      `/api/v1/copilot/threads/${encodeURIComponent(threadId)}`,
+      CopilotThreadDetailSchema,
+      { method: "GET", signal },
+    );
+  }
+
+  deleteCopilotThread(
+    threadId: string,
+    signal?: AbortSignal,
+  ): Promise<{ deleted: boolean; thread_id: string }> {
+    return this.request(
+      `/api/v1/copilot/threads/${encodeURIComponent(threadId)}`,
+      CopilotThreadDeleteResponseSchema,
+      { method: "DELETE", signal },
+    );
   }
 }
