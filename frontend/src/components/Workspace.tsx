@@ -142,7 +142,10 @@ export function Workspace({ page, safety, children }: WorkspaceProps) {
         />
       }
       sideNav={
-        <SideNav collapsible={{ defaultIsCollapsed: page === "/studio", buttonLabel: workspace.navToggle }}>
+        <SideNav
+          id="signalloom-side-nav"
+          collapsible={{ defaultIsCollapsed: page === "/studio", buttonLabel: workspace.navToggle }}
+        >
           {links.map(({ href, label, icon }) => (
             <SideNavItem key={href} href={href} label={label} icon={icon} isSelected={page === href} />
           ))}
