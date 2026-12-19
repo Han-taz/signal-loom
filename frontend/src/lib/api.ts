@@ -1,6 +1,12 @@
 import type { z } from "zod";
 
 import {
+  CopilotActionResponseSchema,
+  CopilotTurnResponseSchema,
+  type CopilotActionResponse,
+  type CopilotTurnResponse,
+} from "@/lib/a2ui-schemas";
+import {
   AIProvidersOverviewSchema,
   AISettingsPublicSchema,
   CodexDevicePendingSchema,
@@ -557,6 +563,47 @@ export class SignalLoomApiClient {
   signOutCodexDevice(signal?: AbortSignal): Promise<CodexDeviceStatus> {
     return this.request("/api/v1/ai/providers/codex/device", CodexDeviceStatusSchema, {
       method: "DELETE",
+      signal,
+    });
+  }
+
+  sendCopilotTurn(
+    payload: {
+      message: string;
+      page: "/" | "/studio" | "/gurus" | "/settings";
+      locale: "ko" | "en";
+      model?: string | null;
+      active_workflow?: WorkflowGraph | null;
+      selected_node_id?: string | null;
+      active_symbol?: string | null;
+    },
+    signal?: AbortSignal,
+  ): Promise<CopilotTurnResponse> {
+    return this.request("/api/v1/copilot/turn", CopilotTurnResponseSchema, {
+      method: "POST",
+      body: JSON.stringify(payload),
+      signal,
+    });
+  }
+
+  sendCopilotAction(
+    payload: {
+      action: {
+        version: "1.0";
+        name: string;
+        surfaceId: string;
+        sourceComponentId: string;
+        timestamp: string;
+        context: Record<string, unknown>;
+      };
+      locale: "ko" | "en";
+      active_workflow?: WorkflowGraph | null;
+    },
+    signal?: AbortSignal,
+  ): Promise<CopilotActionResponse> {
+    return this.request("/api/v1/copilot/action", CopilotActionResponseSchema, {
+      method: "POST",
+      body: JSON.stringify(payload),
       signal,
     });
   }

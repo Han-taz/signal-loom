@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Request, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.backtest import BacktestConfig, BacktestEngine, BacktestResult
@@ -56,9 +56,14 @@ from app.workflow import (
     OHLCVBar,
     WorkflowGraph,
     describe_registered_nodes,
-    validate_graph_nodes,
 )
 from app.workflow.llm import LLMClient, SymbolNLResolver
+from app.workflow.patch_ops import (
+    WorkflowPatchOp,
+    WorkflowPatchPreview,
+    apply_workflow_patch,
+)
+from app.workflow.semantic_validator import full_document_hash, validate_workflow_semantics
 
 
 @dataclass(frozen=True)
@@ -417,6 +422,35 @@ async def list_workflows(
     return [WorkflowGraph.model_validate_json(raw) for raw in raw_list]
 
 
+class WorkflowScheduleDependency(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    schedule_id: str
+    name: str
+    enabled: bool
+    execution_policy: str
+
+
+class WorkflowDependenciesResponse(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    workflow_id: str
+    exists: bool
+    revision: int | None = None
+    full_document_hash: str | None = None
+    schedules: list[WorkflowScheduleDependency] = Field(default_factory=list)
+    has_active_schedule: bool = False
+    can_delete: bool = True
+
+
+class WorkflowPatchRequest(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    graph: WorkflowGraph
+    operations: list[WorkflowPatchOp] = Field(min_length=1)
+    allow_policy_escalation: bool = False
+
+
 @router.post(
     "/workflows",
     response_model=WorkflowGraph,
@@ -424,16 +458,59 @@ async def list_workflows(
 )
 async def save_workflow(
     graph: WorkflowGraph,
+    response: Response,
+    expected_revision: int | None = Query(default=None, ge=0),
     container: AppContainer = Depends(get_container),  # noqa: B008
 ) -> WorkflowGraph:
-    validate_graph_nodes(graph)
-    await container.store.save_workflow(
+    validate_workflow_semantics(graph)
+    new_rev = await container.store.save_workflow(
         workflow_id=graph.id,
         name=graph.name,
         schema_version=graph.schema_version,
         graph_json=graph.model_dump_json(),
+        expected_revision=expected_revision,
     )
+    response.headers["x-workflow-revision"] = str(new_rev)
     return graph
+
+
+@router.get("/workflows/{workflow_id}/dependencies", response_model=WorkflowDependenciesResponse)
+async def get_workflow_dependencies(
+    workflow_id: str,
+    container: AppContainer = Depends(get_container),  # noqa: B008
+) -> WorkflowDependenciesResponse:
+    rec = await container.store.get_workflow_record(workflow_id)
+    deps_raw = await container.store.list_workflow_schedule_deps(workflow_id)
+    deps = [WorkflowScheduleDependency.model_validate(d) for d in deps_raw]
+    has_active = any(d.enabled for d in deps)
+    if rec is None:
+        return WorkflowDependenciesResponse(
+            workflow_id=workflow_id,
+            exists=False,
+            schedules=deps,
+            has_active_schedule=has_active,
+            can_delete=False,
+        )
+    raw_json, rev, _ = rec
+    parsed = WorkflowGraph.model_validate_json(raw_json)
+    return WorkflowDependenciesResponse(
+        workflow_id=workflow_id,
+        exists=True,
+        revision=rev,
+        full_document_hash=full_document_hash(parsed),
+        schedules=deps,
+        has_active_schedule=has_active,
+        can_delete=not has_active,
+    )
+
+
+@router.post("/workflows/validate-patch", response_model=WorkflowPatchPreview)
+async def validate_workflow_patch(body: WorkflowPatchRequest) -> WorkflowPatchPreview:
+    return apply_workflow_patch(
+        body.graph,
+        body.operations,
+        allow_policy_escalation=body.allow_policy_escalation,
+    )
 
 
 @router.get("/workflows/{workflow_id}", response_model=WorkflowGraph)

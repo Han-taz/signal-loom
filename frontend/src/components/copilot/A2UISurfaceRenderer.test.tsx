@@ -1,0 +1,222 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { A2UISurfaceRenderer } from "@/components/copilot/A2UISurfaceRenderer";
+import { CopilotPanel } from "@/components/copilot/CopilotPanel";
+import { I18nProvider } from "@/design-system/i18n";
+import { ThemeProvider } from "@/design-system/theme-provider";
+import { resolvePointer, setFormPointer } from "@/lib/a2ui-pointer";
+import type { A2UISurfaceState } from "@/lib/a2ui-schemas";
+import { SignalLoomApiClient } from "@/lib/api";
+import { STRATEGY_PRESETS } from "@/lib/workflow-graph";
+
+afterEach(() => {
+  cleanup();
+});
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+function wrap(ui: React.ReactNode) {
+  return render(
+    <I18nProvider>
+      <ThemeProvider>{ui}</ThemeProvider>
+    </I18nProvider>,
+  );
+}
+
+describe("A2UI v1.0 RFC 6901 pointer security & SurfaceRenderer guarantees", () => {
+  it("restricts JSON Pointer reads to /view & /form and writes strictly to /form leaves", () => {
+    const model = { view: { title: "Safe" }, form: { equityFraction: "0.15" }, secrets: { key: "nope" } };
+    expect(resolvePointer(model, "/view/title")).toBe("Safe");
+    expect(resolvePointer(model, "/form/equityFraction")).toBe("0.15");
+    expect(resolvePointer(model, "/secrets/key")).toBeUndefined();
+    expect(resolvePointer(model, "/__proto__/polluted")).toBeUndefined();
+    expect(resolvePointer(model, "/")).toBeUndefined();
+
+    // Writing to /view or prototype keys must be a no-op
+    const unchangedView = setFormPointer(model, "/view/title", "hacked");
+    expect(unchangedView).toBe(model);
+    const unchangedProto = setFormPointer(model, "/form/__proto__", "hacked");
+    expect(unchangedProto).toBe(model);
+
+    // Writing to a /form leaf updates immutably
+    const updated = setFormPointer(model, "/form/equityFraction", "0.25");
+    expect(resolvePointer(updated, "/form/equityFraction")).toBe("0.25");
+    expect(resolvePointer(model, "/form/equityFraction")).toBe("0.15");
+  });
+
+  it("safely ignores unknown components and locks stale WorkflowDiffCard apply button", () => {
+    const unknownSurface: A2UISurfaceState = {
+      surfaceId: "s_unknown",
+      catalogId: "signalloom.v1",
+      components: {
+        root: { id: "root", component: "ArbitraryScriptWidget", children: [], props: {} },
+      },
+      dataModel: {},
+    };
+    const { container } = wrap(
+      <A2UISurfaceRenderer
+        surface={unknownSurface}
+        onUpdateDataModel={vi.fn()}
+        onDispatchAction={vi.fn()}
+      />,
+    );
+    expect(container.querySelector('[data-testid="a2ui-surface-s_unknown"]')).toBeNull();
+    cleanup();
+
+    const diffSurface: A2UISurfaceState = {
+      surfaceId: "s_diff",
+      catalogId: "signalloom.v1",
+      components: {
+        root: {
+          id: "root",
+          component: "WorkflowDiffCard",
+          children: [],
+          props: {
+            title: "워크플로우 변경 미리보기",
+            workflowName: "삼성전자 전략",
+            changes: ["+ 노드 추가: rsi_14 (indicator)"],
+            proposalId: "prop-1",
+            proposalSignature: "sig-1",
+          },
+        },
+      },
+      dataModel: {},
+    };
+
+    wrap(
+      <A2UISurfaceRenderer
+        surface={diffSurface}
+        stale={true}
+        onUpdateDataModel={vi.fn()}
+        onDispatchAction={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("a2ui-apply-proposal-btn")).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByText(/이전 규칙 기준/)).toBeVisible();
+  });
+
+  it("blocks ConfirmDangerCard deletion when active schedule dependency exists", () => {
+    const blockedSurface: A2UISurfaceState = {
+      surfaceId: "s_del",
+      catalogId: "signalloom.v1",
+      components: {
+        root: {
+          id: "root",
+          component: "ConfirmDangerCard",
+          children: [],
+          props: {
+            title: "워크플로우 삭제 확인",
+            targetId: "wf-1",
+            targetName: "테스트 전략",
+            warning: "실행 중인 스케줄이 있어 삭제할 수 없어요.",
+            blocked: true,
+            proposalId: "prop-del",
+            proposalSignature: "sig-del",
+          },
+        },
+      },
+      dataModel: {},
+    };
+    wrap(
+      <A2UISurfaceRenderer
+        surface={blockedSurface}
+        onUpdateDataModel={vi.fn()}
+        onDispatchAction={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("a2ui-confirm-delete-btn")).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("renders interactive A2UI diff card in CopilotPanel and applies validated proposal on click", async () => {
+    const user = userEvent.setup();
+    const appliedGraphs: unknown[] = [];
+    const baseGraph = STRATEGY_PRESETS[0]!.graph;
+
+    const client = new SignalLoomApiClient("http://test", async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/copilot/turn") && init?.method === "POST") {
+        return jsonResponse({
+          turn_id: "turn-1",
+          intent: "edit_workflow",
+          reply_text: "RSI 35 조건과 손절 -5% 가드 변경안을 만들었어요.",
+          proposal_id: "prop-abc",
+          proposal_signature: "sig-abc",
+          candidate_graph: baseGraph,
+          surfaces: [
+            { version: "1.0", createSurface: { surfaceId: "diff_1", catalogId: "signalloom.v1", sendDataModel: false } },
+            {
+              version: "1.0",
+              updateComponents: {
+                surfaceId: "diff_1",
+                components: [
+                  {
+                    id: "root",
+                    component: "WorkflowDiffCard",
+                    children: [],
+                    props: {
+                      title: "워크플로우 변경 미리보기",
+                      workflowName: { "@path": "/view/workflowName" },
+                      changes: { "@path": "/view/changes" },
+                      proposalId: { "@path": "/view/proposalId" },
+                      proposalSignature: { "@path": "/view/proposalSignature" },
+                    },
+                  },
+                ],
+              },
+            },
+            {
+              version: "1.0",
+              updateDataModel: {
+                surfaceId: "diff_1",
+                path: "/",
+                value: {
+                  view: {
+                    workflowName: baseGraph.name,
+                    changes: ["+ 노드 추가: rsi_14 (indicator)", "+ 노드 추가: pos_guard (position_guard)"],
+                    proposalId: "prop-abc",
+                    proposalSignature: "sig-abc",
+                  },
+                },
+              },
+            },
+          ],
+          llm_used: false,
+        });
+      }
+      if (url.endsWith("/copilot/action") && init?.method === "POST") {
+        return jsonResponse({
+          ok: true,
+          action_name: "apply_proposal",
+          reply_text: "캔버스에 적용했어요.",
+          surfaces: [{ version: "1.0", deleteSurface: { surfaceId: "diff_1" } }],
+          applied_graph: baseGraph,
+        });
+      }
+      return jsonResponse({});
+    });
+
+    wrap(
+      <CopilotPanel
+        client={client}
+        context={{ page: "/studio", activeWorkflow: baseGraph, activeWorkflowKey: "k1" }}
+        onApplyGraphDirect={(g) => appliedGraphs.push(g)}
+      />,
+    );
+
+    const input = screen.getByTestId("copilot-input");
+    fireEvent.change(input, { target: { value: "RSI 35 조건 추가해줘" } });
+    await user.click(screen.getByTestId("copilot-send-btn"));
+
+    expect(await screen.findByTestId("a2ui-workflow-diff-card")).toHaveTextContent("+ 노드 추가: rsi_14");
+    await user.click(screen.getByTestId("a2ui-apply-proposal-btn"));
+    await waitFor(() => expect(appliedGraphs).toHaveLength(1));
+    expect(screen.getByText("캔버스에 적용했어요.")).toBeVisible();
+  });
+});

@@ -22,9 +22,15 @@ import {
   type Connection,
   type NodeTypes,
 } from "@xyflow/react";
-import { ArrowRight, History, ListOrdered, Plus, RotateCcw, Save, Trash2, Workflow } from "lucide-react";
+import { ArrowRight, History, ListOrdered, Plus, RotateCcw, Save, Sparkles, Trash2, Undo2, Workflow } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import {
+  COPILOT_APPLY_GRAPH_EVENT,
+  COPILOT_WORKFLOW_DELETED_EVENT,
+  publishCopilotContext,
+} from "@/components/copilot/copilot-events";
+import { CopilotPanel } from "@/components/copilot/CopilotPanel";
 import { AutopilotActions } from "@/components/AutopilotActions";
 import { useTradingStatus, Workspace } from "@/components/Workspace";
 import { AI_PROVIDERS_CHANGED_EVENT } from "@/components/settings/AIProvidersPanel";
@@ -127,6 +133,8 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
   const activationRequest = useRef<AbortController | null>(null);
   useEffect(() => () => activationRequest.current?.abort(), []);
   const [mode, setMode] = useState("guided");
+  const [splitCopilot, setSplitCopilot] = useState(false);
+  const [undoStack, setUndoStack] = useState<WorkflowGraph[]>([]);
   const [panel, setPanel] = useState("results");
   const [inspect, setInspect] = useState(false);
   const [revision, setRevision] = useState(0);
@@ -238,6 +246,63 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
       );
     }
   }, [client, messages.errors.apiReachFailed]);
+
+  const applyCopilotGraph = useCallback(
+    (nextGraph: WorkflowGraph) => {
+      const current = flowToWorkflowGraph(
+        {
+          id: workflowId,
+          name: workflowName,
+          description: workflowDesc,
+          execution_policy: executionPolicy,
+        },
+        nodes,
+        edges,
+      );
+      if (current) {
+        setUndoStack((prev) => [...prev.slice(-9), current]);
+      }
+      applySavedWorkflow(nextGraph);
+      if (!resolveSamples(workflowGraphToFlow(nextGraph).nodes)) {
+        setBarSource("kis");
+      }
+    },
+    [nodes, edges, workflowId, workflowName, workflowDesc, executionPolicy, applySavedWorkflow],
+  );
+
+  function handleUndoCopilot() {
+    setUndoStack((prev) => {
+      const last = prev[prev.length - 1];
+      if (!last) return prev;
+      applySavedWorkflow(last);
+      return prev.slice(0, -1);
+    });
+  }
+
+  useEffect(() => {
+    publishCopilotContext({
+      page: "/studio",
+      activeWorkflow: graph,
+      activeWorkflowKey: graphKey,
+      selectedNodeId,
+    });
+  }, [graph, graphKey, selectedNodeId]);
+
+  useEffect(() => {
+    function onApply(e: Event) {
+      const detail = (e as CustomEvent<WorkflowGraph>).detail;
+      if (detail) applyCopilotGraph(detail);
+    }
+    function onDeleted() {
+      void refreshCatalogAndSaved();
+    }
+    window.addEventListener(COPILOT_APPLY_GRAPH_EVENT, onApply);
+    window.addEventListener(COPILOT_WORKFLOW_DELETED_EVENT, onDeleted);
+    return () => {
+      window.removeEventListener(COPILOT_APPLY_GRAPH_EVENT, onApply);
+      window.removeEventListener(COPILOT_WORKFLOW_DELETED_EVENT, onDeleted);
+    };
+  }, [applyCopilotGraph, refreshCatalogAndSaved]);
 
   useEffect(() => {
     void refreshCatalogAndSaved();
@@ -773,6 +838,22 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
           <p className="mt-1 text-sm text-muted-foreground">{s.subtitle}</p>
         </div>
         <HStack wrap="wrap" gap={2}>
+          <Button
+            variant={splitCopilot ? "primary" : "secondary"}
+            icon={<Sparkles size={15} />}
+            label={ko ? "AI 분할 편집" : "Split AI Copilot"}
+            data-testid="toggle-split-copilot"
+            onClick={() => setSplitCopilot((prev) => !prev)}
+          />
+          {undoStack.length > 0 && (
+            <Button
+              variant="secondary"
+              icon={<Undo2 size={15} />}
+              label={ko ? `되돌리기 (${undoStack.length})` : `Undo (${undoStack.length})`}
+              data-testid="studio-undo-btn"
+              onClick={handleUndoCopilot}
+            />
+          )}
           <Button label={ko ? "주린이 모드" : "Easy mode"} data-testid="easy-mode" onClick={() => setEasy(true)} />
           <Button variant="primary" icon={<Save size={16} />} label={saving ? s.savingWorkflow : s.saveWorkflow}
             isDisabled={saving} data-testid="save-workflow-btn" onClick={() => void handleSaveWorkflow()} />
@@ -820,6 +901,7 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
           </div>
         </div>
       </div>
+      <div className={splitCopilot ? "grid gap-4 xl:grid-cols-[minmax(0,1fr)_390px]" : ""}>
       <Card padding={5}>
         <div className="space-y-5">
           <div className="grid gap-3 md:grid-cols-[2fr_1fr_1fr]">
@@ -914,6 +996,24 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
           )}
         </div>
       </Card>
+      {splitCopilot && (
+        <div className="h-[720px] xl:sticky xl:top-20" data-testid="studio-split-copilot">
+          <CopilotPanel
+            client={client}
+            title={ko ? "전략 함께 만들기 (전문가 A2UI)" : "Co-create Workflow (A2UI)"}
+            context={{
+              page: "/studio",
+              activeWorkflow: graph,
+              activeWorkflowKey: graphKey,
+              selectedNodeId,
+            }}
+            onClose={() => setSplitCopilot(false)}
+            onApplyGraphDirect={applyCopilotGraph}
+            onWorkflowDeletedDirect={() => void refreshCatalogAndSaved()}
+          />
+        </div>
+      )}
+      </div>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <TabList role="tablist" value={panel} onChange={setPanel} hasDivider>
           {Object.entries(tabs).map(([key, label]) => (

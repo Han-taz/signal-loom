@@ -7,6 +7,7 @@ import { TopNav } from "@astryxdesign/core/TopNav";
 import { ChartNoAxesCombined, LayoutDashboard, Users, Workflow } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
+import { CopilotDrawerButton } from "@/components/copilot/CopilotDrawerButton";
 import { KillSwitchControl } from "@/components/KillSwitchControl";
 import { RiskShieldPill } from "@/components/risk/RiskShieldPill";
 import { AIProvidersButton } from "@/components/settings/AIProvidersModal";
@@ -133,6 +134,7 @@ export function Workspace({ page, safety, children }: WorkspaceProps) {
           }
           endContent={
             <div className="flex items-center gap-2">
+              <CopilotDrawerButton page={page} />
               <AIProvidersButton />
               <ThemeControls />
             </div>

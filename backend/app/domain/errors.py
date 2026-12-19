@@ -69,3 +69,19 @@ class WorkflowValidationError(SignalLoomError):
     def __init__(self, reasons: list[str]) -> None:
         self.reasons = reasons
         super().__init__("; ".join(reasons))
+
+
+class WorkflowRevisionConflictError(SignalLoomError):
+    """Raised when a conditional workflow save encounters a stale revision (optimistic concurrency)."""
+
+    code = "workflow_revision_conflict"
+
+
+class WorkflowDependencyConflictError(SignalLoomError):
+    """Raised when deleting a workflow that still has active schedules referencing it."""
+
+    code = "workflow_has_active_schedules"
+
+    def __init__(self, message: str, schedule_ids: list[str]) -> None:
+        self.schedule_ids = schedule_ids
+        super().__init__(message)

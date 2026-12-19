@@ -153,6 +153,28 @@ class TestStaticInvariantGate(unittest.TestCase):
             violations, _, _ = run_checks(root)
             self.assertEqual(violations, [])
 
+    def test_b1_rejects_copilot_importing_broker_or_execution(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(
+                root,
+                "backend/app/copilot/bad.py",
+                "from app.brokers.kis.adapter import KISAdapter\nfrom app.engine.execution import ExecutionEngine\n",
+            )
+            violations, _, _ = run_checks(root)
+            b1 = [v for v in violations if "[B.1]" in v]
+            self.assertEqual(len(b1), 2, violations)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(
+                root,
+                "backend/app/copilot/good.py",
+                "from app.workflow.patch_ops import apply_workflow_patch\n",
+            )
+            violations, _, _ = run_checks(root)
+            self.assertEqual(violations, [])
+
 
 class TestGitConventionGate(unittest.TestCase):
     def test_branch_names_accept_valid_and_reject_invalid(self) -> None:
