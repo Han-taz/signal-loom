@@ -99,6 +99,7 @@ def check_python_file(root: Path, path: Path, violations: list[str]) -> None:
 
     in_financial_area = len(rel.parts) >= 3 and rel.parts[2] in FINANCIAL_DIRS
     in_shadow_dir = len(rel.parts) >= 3 and rel.parts[2] == "shadow"
+    in_copilot_dir = len(rel.parts) >= 3 and rel.parts[2] == "copilot"
 
     for node in ast.walk(tree):
         # Shadow Arena structural isolation: must NEVER import KISAdapter / app.brokers.kis
@@ -116,6 +117,23 @@ def check_python_file(root: Path, path: Path, violations: list[str]) -> None:
                     if alias.name.startswith("app.brokers.kis"):
                         violations.append(
                             f"[B.1] {rel}:{node.lineno}: shadow module must not import KIS broker adapter ({alias.name})"
+                        )
+        # Copilot structural isolation: must NEVER import broker adapters, execution engine, or scheduler
+        if in_copilot_dir:
+            forbidden_prefixes = ("app.brokers", "app.engine.execution", "app.scheduler")
+            if (
+                isinstance(node, ast.ImportFrom)
+                and node.module
+                and node.module.startswith(forbidden_prefixes)
+            ):
+                violations.append(
+                    f"[B.1] {rel}:{node.lineno}: copilot module must not import trading/execution module ({node.module})"
+                )
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.startswith(forbidden_prefixes):
+                        violations.append(
+                            f"[B.1] {rel}:{node.lineno}: copilot module must not import trading/execution module ({alias.name})"
                         )
         # B.1: Direct broker order calls outside ExecutionEngine
         if (

@@ -10,6 +10,10 @@ from typing import Literal, cast
 
 import aiosqlite
 
+from app.domain.errors import (
+    WorkflowDependencyConflictError,
+    WorkflowRevisionConflictError,
+)
 from app.domain.models import (
     ApprovalStatus,
     Currency,
@@ -267,6 +271,10 @@ class StateStore:
             await conn.execute("ALTER TABLE orders ADD COLUMN avg_fill_price TEXT")
         if "reference_price" not in order_cols:
             await conn.execute("ALTER TABLE orders ADD COLUMN reference_price TEXT")
+        async with conn.execute("PRAGMA table_info(workflows)") as cur:
+            workflow_cols = {str(r["name"]) for r in await cur.fetchall()}
+        if "revision" not in workflow_cols:
+            await conn.execute("ALTER TABLE workflows ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
         now_iso = datetime.now(UTC).isoformat()
         await conn.execute(
             """
@@ -502,31 +510,103 @@ class StateStore:
         name: str,
         schema_version: int,
         graph_json: str,
-    ) -> None:
+        expected_revision: int | None = None,
+    ) -> int:
         conn = self._require_conn()
         now = datetime.now(UTC).isoformat()
+        if expected_revision is not None:
+            if expected_revision == 0:
+                try:
+                    await conn.execute(
+                        """
+                        INSERT INTO workflows (
+                            id, name, schema_version, graph_json, revision, created_at_utc, updated_at_utc
+                        ) VALUES (?, ?, ?, ?, 1, ?, ?)
+                        """,
+                        (workflow_id, name, schema_version, graph_json, now, now),
+                    )
+                    await conn.commit()
+                    return 1
+                except aiosqlite.IntegrityError as exc:
+                    raise WorkflowRevisionConflictError(
+                        f"Workflow {workflow_id!r} already exists."
+                    ) from exc
+            cur = await conn.execute(
+                """
+                UPDATE workflows
+                SET name = ?,
+                    schema_version = ?,
+                    graph_json = ?,
+                    revision = revision + 1,
+                    updated_at_utc = ?
+                WHERE id = ? AND revision = ?
+                """,
+                (name, schema_version, graph_json, now, workflow_id, expected_revision),
+            )
+            await conn.commit()
+            if cur.rowcount == 0:
+                raise WorkflowRevisionConflictError(
+                    f"Workflow {workflow_id!r} changed since revision {expected_revision}."
+                )
+            return expected_revision + 1
+
         await conn.execute(
             """
             INSERT INTO workflows (
-                id, name, schema_version, graph_json, created_at_utc, updated_at_utc
-            ) VALUES (?, ?, ?, ?, ?, ?)
+                id, name, schema_version, graph_json, revision, created_at_utc, updated_at_utc
+            ) VALUES (?, ?, ?, ?, 1, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 schema_version = excluded.schema_version,
                 graph_json = excluded.graph_json,
+                revision = workflows.revision + 1,
                 updated_at_utc = excluded.updated_at_utc
             """,
             (workflow_id, name, schema_version, graph_json, now, now),
         )
         await conn.commit()
-
-    async def get_workflow_json(self, workflow_id: str) -> str | None:
-        conn = self._require_conn()
         async with conn.execute(
-            "SELECT graph_json FROM workflows WHERE id = ?", (workflow_id,)
+            "SELECT revision FROM workflows WHERE id = ?", (workflow_id,)
         ) as cur:
             row = await cur.fetchone()
-        return str(row["graph_json"]) if row is not None else None
+        return int(row["revision"]) if row is not None else 1
+
+    async def get_workflow_record(self, workflow_id: str) -> tuple[str, int, str] | None:
+        conn = self._require_conn()
+        async with conn.execute(
+            "SELECT graph_json, revision, updated_at_utc FROM workflows WHERE id = ?",
+            (workflow_id,),
+        ) as cur:
+            row = await cur.fetchone()
+        if row is None:
+            return None
+        return (str(row["graph_json"]), int(row["revision"]), str(row["updated_at_utc"]))
+
+    async def get_workflow_json(self, workflow_id: str) -> str | None:
+        rec = await self.get_workflow_record(workflow_id)
+        return rec[0] if rec is not None else None
+
+    async def list_workflow_schedule_deps(self, workflow_id: str) -> list[dict[str, str | bool]]:
+        conn = self._require_conn()
+        async with conn.execute(
+            """
+            SELECT schedule_id, name, enabled, execution_policy
+            FROM strategy_schedules
+            WHERE workflow_id = ?
+            ORDER BY created_at_utc ASC
+            """,
+            (workflow_id,),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [
+            {
+                "schedule_id": str(r["schedule_id"]),
+                "name": str(r["name"]),
+                "enabled": bool(r["enabled"]),
+                "execution_policy": str(r["execution_policy"]),
+            }
+            for r in rows
+        ]
 
     async def list_workflow_jsons(self, limit: int = 100) -> list[str]:
         conn = self._require_conn()
@@ -537,8 +617,21 @@ class StateStore:
             rows = await cur.fetchall()
         return [str(r["graph_json"]) for r in rows]
 
-    async def delete_workflow(self, workflow_id: str) -> bool:
+    async def delete_workflow(
+        self,
+        workflow_id: str,
+        *,
+        allow_active_schedules: bool = False,
+    ) -> bool:
         conn = self._require_conn()
+        if not allow_active_schedules:
+            deps = await self.list_workflow_schedule_deps(workflow_id)
+            active = [str(d["schedule_id"]) for d in deps if bool(d["enabled"])]
+            if active:
+                raise WorkflowDependencyConflictError(
+                    f"Cannot delete workflow {workflow_id!r} while enabled schedule(s) reference it: {', '.join(active)}. Pause or delete those schedules first.",
+                    schedule_ids=active,
+                )
         cur = await conn.execute("DELETE FROM workflows WHERE id = ?", (workflow_id,))
         await conn.commit()
         return cur.rowcount > 0

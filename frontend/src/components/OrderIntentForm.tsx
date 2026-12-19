@@ -12,9 +12,11 @@ import { Minus, Plus, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { SymbolSearchBox } from "@/components/SymbolSearchBox";
+import { COPILOT_FILL_ORDER_EVENT } from "@/components/copilot/copilot-events";
 import { OrderRiskPreviewPill } from "@/components/risk/OrderRiskPreviewPill";
 import { Alert, Label, Select } from "@/components/ui";
 import { useI18n } from "@/design-system/i18n";
+import type { OrderDraftPayload } from "@/lib/a2ui-schemas";
 import { ApiRequestError, type SignalLoomApiClient } from "@/lib/api";
 import { decimalSign, productMoney } from "@/lib/format";
 import { stockName } from "@/lib/plain-strategy";
@@ -57,6 +59,30 @@ export function OrderIntentForm({ client, blocked, mode, onSubmitIntent }: Order
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   useEffect(() => () => quoteAbort.current?.abort(), []);
+  useEffect(() => {
+    function onFillDraft(event: Event) {
+      const draft = (event as CustomEvent<OrderDraftPayload>).detail;
+      if (!draft) return;
+      quoteAbort.current?.abort();
+      setQuoting(false);
+      setCustom(false);
+      setExchange(draft.exchange);
+      setTicker(draft.ticker);
+      setSelectedLabel(draft.name);
+      setSide(draft.side);
+      setOrderKind(draft.order_kind === "market" && draft.exchange === "KRX" ? "market" : "limit");
+      setQuantity(draft.quantity);
+      if (draft.limit_price) {
+        setLimitPrice(draft.limit_price);
+        setReferencePrice(draft.limit_price);
+      }
+      setQuoteAsOf(draft.quote_as_of_utc ?? null);
+      setSuccessMsg(null);
+      setError(null);
+    }
+    window.addEventListener(COPILOT_FILL_ORDER_EVENT, onFillDraft);
+    return () => window.removeEventListener(COPILOT_FILL_ORDER_EVENT, onFillDraft);
+  }, []);
   const name = selectedLabel || stockName({ exchange, ticker: ticker.trim().toUpperCase() }, locale) || "—";
   const whole = /^\d+$/.test(quantity) ? BigInt(quantity) : null;
   const currency = exchange === "KRX" ? "KRW" : "USD";

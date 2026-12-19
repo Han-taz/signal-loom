@@ -1,6 +1,28 @@
 import type { z } from "zod";
 
 import {
+  CopilotActionResponseSchema,
+  CopilotTurnResponseSchema,
+  type CopilotActionResponse,
+  type CopilotTurnResponse,
+} from "@/lib/a2ui-schemas";
+import {
+  AIProvidersOverviewSchema,
+  AISettingsPublicSchema,
+  CodexDevicePendingSchema,
+  CodexDeviceStatusSchema,
+  ProviderConnectionTestResultSchema,
+  ProviderStatusPublicSchema,
+  type AIProviderId,
+  type AIProvidersOverview,
+  type AISettingsPublic,
+  type CodexDevicePending,
+  type CodexDeviceStatus,
+  type ProviderConnectionTestResult,
+  type ProviderCredentialsPatch,
+  type ProviderStatusPublic,
+} from "@/lib/ai-provider-schemas";
+import {
   AccountSnapshotSchema,
   ApiErrorBodySchema,
   ApprovalExecuteResponseSchema,
@@ -462,5 +484,127 @@ export class SignalLoomApiClient {
         `Request failed with HTTP ${response.status}`,
       );
     }
+  }
+
+  listAiProviders(
+    refresh = false,
+    signal?: AbortSignal,
+  ): Promise<AIProvidersOverview> {
+    const query = refresh ? "?refresh=true" : "";
+    return this.request(
+      `/api/v1/ai/providers${query}`,
+      AIProvidersOverviewSchema,
+      { method: "GET", signal },
+    );
+  }
+
+  updateAiProviderCredentials(
+    providerId: AIProviderId,
+    patch: ProviderCredentialsPatch,
+    signal?: AbortSignal,
+  ): Promise<ProviderStatusPublic> {
+    return this.request(
+      `/api/v1/ai/providers/${encodeURIComponent(providerId)}/credentials`,
+      ProviderStatusPublicSchema,
+      { method: "PUT", body: JSON.stringify(patch), signal },
+    );
+  }
+
+  testAiProviderConnection(
+    providerId: AIProviderId,
+    candidate?: ProviderCredentialsPatch,
+    signal?: AbortSignal,
+  ): Promise<ProviderConnectionTestResult> {
+    return this.request(
+      `/api/v1/ai/providers/${encodeURIComponent(providerId)}/test`,
+      ProviderConnectionTestResultSchema,
+      {
+        method: "POST",
+        body: candidate ? JSON.stringify(candidate) : undefined,
+        signal,
+      },
+    );
+  }
+
+  updateAiSettings(
+    defaultModel: string | null,
+    signal?: AbortSignal,
+  ): Promise<AISettingsPublic> {
+    return this.request("/api/v1/ai/settings", AISettingsPublicSchema, {
+      method: "PUT",
+      body: JSON.stringify({ default_model: defaultModel }),
+      signal,
+    });
+  }
+
+  getCodexDeviceStatus(signal?: AbortSignal): Promise<CodexDeviceStatus> {
+    return this.request("/api/v1/ai/providers/codex/device", CodexDeviceStatusSchema, {
+      method: "GET",
+      signal,
+    });
+  }
+
+  startCodexDeviceSignIn(signal?: AbortSignal): Promise<CodexDevicePending> {
+    return this.request(
+      "/api/v1/ai/providers/codex/device/start",
+      CodexDevicePendingSchema,
+      { method: "POST", body: "{}", signal },
+    );
+  }
+
+  cancelCodexDeviceSignIn(signal?: AbortSignal): Promise<CodexDeviceStatus> {
+    return this.request(
+      "/api/v1/ai/providers/codex/device/cancel",
+      CodexDeviceStatusSchema,
+      { method: "POST", body: "{}", signal },
+    );
+  }
+
+  signOutCodexDevice(signal?: AbortSignal): Promise<CodexDeviceStatus> {
+    return this.request("/api/v1/ai/providers/codex/device", CodexDeviceStatusSchema, {
+      method: "DELETE",
+      signal,
+    });
+  }
+
+  sendCopilotTurn(
+    payload: {
+      message: string;
+      page: "/" | "/studio" | "/gurus" | "/settings";
+      locale: "ko" | "en";
+      model?: string | null;
+      active_workflow?: WorkflowGraph | null;
+      selected_node_id?: string | null;
+      active_symbol?: string | null;
+    },
+    signal?: AbortSignal,
+  ): Promise<CopilotTurnResponse> {
+    return this.request("/api/v1/copilot/turn", CopilotTurnResponseSchema, {
+      method: "POST",
+      body: JSON.stringify(payload),
+      signal,
+    });
+  }
+
+  sendCopilotAction(
+    payload: {
+      action: {
+        version: "1.0";
+        name: string;
+        surfaceId: string;
+        sourceComponentId: string;
+        timestamp: string;
+        context: Record<string, unknown>;
+      };
+      locale: "ko" | "en";
+      active_workflow?: WorkflowGraph | null;
+    },
+    signal?: AbortSignal,
+  ): Promise<CopilotActionResponse> {
+    return this.request("/api/v1/copilot/action", CopilotActionResponseSchema, {
+      method: "POST",
+      body: JSON.stringify(payload),
+      signal,
+    });
   }
 }

@@ -9,6 +9,10 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.ai.hub import MultiProviderLLMHub
+from app.ai.models import AIProviderError
+from app.api.ai_routes import ai_router
+from app.api.copilot_routes import copilot_router
 from app.api.dna_routes import router as dna_router
 from app.api.radar_routes import router as radar_router
 from app.api.receipt_routes import router as receipt_router
@@ -21,6 +25,8 @@ from app.api.smart_money_routes import router as smart_money_router
 from app.brokers.base import BrokerAdapter
 from app.brokers.kis.adapter import KISAdapter, KISCredentials
 from app.config import Settings
+from app.copilot.proposals import WorkflowPatchProposalStore
+from app.copilot.service import CopilotService
 from app.db.store import StateStore
 from app.domain.errors import (
     BrokerAuthError,
@@ -30,6 +36,8 @@ from app.domain.errors import (
     KillSwitchActiveError,
     LiveTradingDisabledError,
     RiskRejectedError,
+    WorkflowDependencyConflictError,
+    WorkflowRevisionConflictError,
     WorkflowValidationError,
 )
 from app.domain.models import TradingMode
@@ -46,7 +54,7 @@ from app.radar.service import MarketRadarService, ensure_radar_schema
 from app.scheduler import LiveBrokerMarketDataProvider, StrategyScheduler
 from app.scheduler.sleep_digest import SleepMorningDigestService
 from app.shadow.service import ShadowArenaService, ensure_shadow_schema
-from app.workflow.llm import LLMClient, OpenAICompatibleLLMClient
+from app.workflow.llm import LLMClient
 
 
 def _build_default_broker(settings: Settings, store: StateStore) -> BrokerAdapter:
@@ -122,15 +130,15 @@ def create_app(
             store=active_store,
             notifier=active_notifier,
         )
-        owns_llm = llm is None and bool(cfg.llm_api_base_url.strip())
-        active_llm: LLMClient | None = llm
-        if active_llm is None and cfg.llm_api_base_url.strip():
-            active_llm = OpenAICompatibleLLMClient(
-                base_url=cfg.llm_api_base_url,
-                api_key=cfg.llm_api_key.get_secret_value(),
-                default_model=cfg.llm_model,
-                timeout_seconds=cfg.llm_timeout_seconds,
-            )
+        ai_hub = MultiProviderLLMHub(
+            data_dir=cfg.database_path.parent,
+            env_litellm_base_url=cfg.llm_api_base_url,
+            env_litellm_api_key=cfg.llm_api_key.get_secret_value(),
+            env_default_model=cfg.llm_model,
+            timeout_seconds=cfg.llm_timeout_seconds,
+        )
+        owns_llm = False
+        active_llm: LLMClient | None = llm if llm is not None else ai_hub
 
         owns_guru = guru_tracker is None
         active_guru: GuruTracker = guru_tracker or SecEdgarGuruTracker()
@@ -165,6 +173,13 @@ def create_app(
             shadow_service=shadow_service,
             sleep_digest=sleep_digest_service,
         )
+        app.state.ai_hub = ai_hub
+        app.state.copilot_service = CopilotService(
+            store=active_store,
+            proposals=WorkflowPatchProposalStore(),
+            llm=active_llm,
+            quote_lookup=active_broker.get_quote,
+        )
         app.state.risk_limits_service = risk_limits_service
         app.state.risk_xray_service = risk_xray_service
         app.state.radar = radar_service
@@ -191,6 +206,7 @@ def create_app(
             await close_smart_money_trackers(app)
             if owns_guru:
                 await active_guru.close()
+            await ai_hub.close()
             if owns_llm and active_llm is not None:
                 await active_llm.close()
             if owns_broker:
@@ -206,7 +222,7 @@ def create_app(
         CORSMiddleware,
         allow_origins=cfg.cors_allow_origins,
         allow_credentials=False,
-        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["content-type"],
     )
 
@@ -235,6 +251,24 @@ def create_app(
         return JSONResponse(
             status_code=422,
             content={"code": exc.code, "message": str(exc), "detail": exc.reasons},
+        )
+
+    @app.exception_handler(WorkflowRevisionConflictError)
+    async def _on_workflow_revision_conflict(
+        _request: Request, exc: WorkflowRevisionConflictError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            content={"code": exc.code, "message": str(exc), "detail": None},
+        )
+
+    @app.exception_handler(WorkflowDependencyConflictError)
+    async def _on_workflow_dependency_conflict(
+        _request: Request, exc: WorkflowDependencyConflictError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            content={"code": exc.code, "message": str(exc), "detail": exc.schedule_ids},
         )
 
     @app.exception_handler(LiveTradingDisabledError)
@@ -274,6 +308,15 @@ def create_app(
             content={"code": exc.code, "message": str(exc), "detail": None},
         )
 
+    @app.exception_handler(AIProviderError)
+    async def _on_ai_provider_error(
+        _request: Request, exc: AIProviderError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"code": exc.code, "message": exc.message, "detail": None},
+        )
+
     @app.exception_handler(KeyError)
     async def _on_not_found(_request: Request, exc: KeyError) -> JSONResponse:
         return JSONResponse(
@@ -282,6 +325,8 @@ def create_app(
         )
 
     app.include_router(router)
+    app.include_router(ai_router)
+    app.include_router(copilot_router)
     app.include_router(radar_router)
     app.include_router(receipt_router)
     app.include_router(dna_router)

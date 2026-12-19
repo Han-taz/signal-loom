@@ -8,8 +8,12 @@ import { HStack } from "@astryxdesign/core/HStack";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
 import { ArrowRight, Briefcase, ChevronDown, CircleDollarSign, CirclePlus, ReceiptText, RefreshCw, Sparkles, Wallet } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
+import {
+  COPILOT_FILL_ORDER_EVENT,
+  publishCopilotContext,
+} from "@/components/copilot/copilot-events";
 import { AutopilotPanel } from "@/components/AutopilotPanel";
 import { OrderIntentForm } from "@/components/OrderIntentForm";
 import { PendingApprovalsPanel } from "@/components/PendingApprovalsPanel";
@@ -149,6 +153,17 @@ export function DashboardClient({
   }
 
   const error = safety.error ?? bannerError;
+  const [orderSectionOpen, setOrderSectionOpen] = useState(false);
+
+  useEffect(() => {
+    publishCopilotContext({ page: "/" });
+    function onFillDraft() {
+      setOrderSectionOpen(true);
+    }
+    window.addEventListener(COPILOT_FILL_ORDER_EVENT, onFillDraft);
+    return () => window.removeEventListener(COPILOT_FILL_ORDER_EVENT, onFillDraft);
+  }, []);
+
   const mode = safety.status?.trading_mode;
   const title = mode === "paper" ? (locale === "ko" ? "내 모의투자 계좌" : "My paper account")
     : mode === "live" ? (locale === "ko" ? "내 실전매매 계좌" : "My live account") : (locale === "ko" ? "내 계좌" : "My account");
@@ -226,7 +241,11 @@ export function DashboardClient({
         }
       />
       <Card padding={0}>
-        <details className="group">
+        <details
+          className="group"
+          open={orderSectionOpen}
+          onToggle={(e) => setOrderSectionOpen(e.currentTarget.open)}
+        >
           <summary className="flex items-center gap-3 px-5 py-4 text-sm font-semibold">
             <span className="sl-icon-pill bg-backtest-surface text-backtest"><CirclePlus size={18} /></span>
             <VStack gap={0}>

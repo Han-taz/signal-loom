@@ -22,6 +22,22 @@ export async function POST(
   return forwardApiRequest(request, path);
 }
 
+export async function PUT(
+  request: Request,
+  context: RouteContext,
+): Promise<Response> {
+  const { path } = await context.params;
+  return forwardApiRequest(request, path);
+}
+
+export async function PATCH(
+  request: Request,
+  context: RouteContext,
+): Promise<Response> {
+  const { path } = await context.params;
+  return forwardApiRequest(request, path);
+}
+
 export async function DELETE(
   request: Request,
   context: RouteContext,
