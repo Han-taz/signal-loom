@@ -11,6 +11,8 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
+import httpx
+
 from app.brokers.base import BrokerAdapter
 from app.db.store import StateStore
 from app.domain.errors import BrokerError, KillSwitchActiveError, RiskRejectedError
@@ -28,6 +30,7 @@ from app.workflow.models import ExecutionPolicy, WorkflowGraph
 from app.workflow.runner import WorkflowRunner
 
 if TYPE_CHECKING:
+    from app.notifications.outbox import DurableOutboxNotifier
     from app.radar.service import MarketRadarService
     from app.scheduler.sleep_digest import SleepMorningDigestService
     from app.shadow.service import ShadowArenaService
@@ -86,6 +89,8 @@ class StrategyScheduler:
         radar: MarketRadarService | None = None,
         shadow_service: ShadowArenaService | None = None,
         sleep_digest: SleepMorningDigestService | None = None,
+        outbox_notifier: DurableOutboxNotifier | None = None,
+        heartbeat_ping_url: str = "",
         tick_seconds: float = 5.0,
         reconcile_interval_seconds: float = 30.0,
     ) -> None:
@@ -99,11 +104,14 @@ class StrategyScheduler:
         self._radar = radar
         self._shadow_service = shadow_service
         self._sleep_digest = sleep_digest
+        self._outbox_notifier = outbox_notifier
+        self._heartbeat_ping_url = heartbeat_ping_url.strip()
         self._tick_seconds = max(0.05, tick_seconds)
         self._reconcile_interval = max(1.0, reconcile_interval_seconds)
         self._last_reconcile_mono = 0.0
         self._last_moonshot_mono = 0.0
         self._last_prune_mono = 0.0
+        self._last_heartbeat_utc: datetime | None = None
         self._stop_event: asyncio.Event | None = None
         self._task: asyncio.Task[None] | None = None
         self._locks: dict[str, asyncio.Lock] = {}
@@ -112,10 +120,19 @@ class StrategyScheduler:
     def is_running(self) -> bool:
         return self._task is not None and not self._task.done()
 
+    @property
+    def last_heartbeat_utc(self) -> datetime | None:
+        return self._last_heartbeat_utc
+
+    @property
+    def tick_seconds(self) -> float:
+        return self._tick_seconds
+
     async def start(self) -> None:
         """Start the background scheduler loop (must be paired with await stop() in lifespan)."""
         if self.is_running:
             return
+        self._last_heartbeat_utc = datetime.now(UTC)
         self._stop_event = asyncio.Event()
         self._task = asyncio.create_task(self._loop(), name="signalloom-strategy-scheduler")
 
@@ -137,6 +154,7 @@ class StrategyScheduler:
     async def _loop(self) -> None:
         assert self._stop_event is not None
         while not self._stop_event.is_set():
+            self._last_heartbeat_utc = datetime.now(UTC)
             now_mono = time.monotonic()
             # Reconcile open orders BEFORE evaluating due schedules (P0-01)
             if (
@@ -184,14 +202,30 @@ class StrategyScheduler:
                         raise
                     except Exception:
                         logger.exception("Unhandled error in SleepMorningDigest")
+                if self._outbox_notifier is not None:
+                    try:
+                        await self._outbox_notifier.drain_due(now_utc)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        logger.exception("Unhandled error draining alert outbox")
+                if self._heartbeat_ping_url:
+                    try:
+                        async with httpx.AsyncClient(timeout=5.0) as hb_client:
+                            await hb_client.get(self._heartbeat_ping_url)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        logger.warning("External dead-man's switch heartbeat ping failed")
             if now_mono - self._last_prune_mono >= 3600.0:
                 self._last_prune_mono = now_mono
                 try:
                     await self._store.prune_receipts()
+                    await self._store.prune_operational_history()
                 except asyncio.CancelledError:
                     raise
                 except Exception:
-                    logger.exception("Unhandled error pruning old decision receipts")
+                    logger.exception("Unhandled error pruning operational history")
             try:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=self._tick_seconds)
             except TimeoutError:
@@ -200,9 +234,9 @@ class StrategyScheduler:
     async def tick_due_schedules(
         self, *, now_utc: datetime | None = None
     ) -> list[StrategyRunSummary]:
-        """Evaluate all enabled schedules whose interval has elapsed."""
+        """Evaluate ALL enabled schedules whose interval has elapsed with per-schedule isolation (P1-08)."""
         now = (now_utc or datetime.now(UTC)).astimezone(UTC)
-        rows = await self._store.list_schedules(limit=200)
+        rows = await self._store.list_enabled_schedules()
         summaries: list[StrategyRunSummary] = []
 
         for row in rows:
@@ -213,8 +247,16 @@ class StrategyScheduler:
                 elapsed = (now - sched.last_run_at_utc).total_seconds()
                 if elapsed < sched.interval_seconds:
                     continue
-            summary = await self.execute_schedule(sched.schedule_id, now_utc=now, force=False)
-            summaries.append(summary)
+            try:
+                summary = await self.execute_schedule(sched.schedule_id, now_utc=now, force=False)
+                summaries.append(summary)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception(
+                    "Schedule %s failed during tick; continuing remaining schedules",
+                    sched.schedule_id,
+                )
         return summaries
 
     async def execute_schedule(

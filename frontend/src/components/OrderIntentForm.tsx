@@ -56,6 +56,10 @@ export function OrderIntentForm({ client, blocked, mode, onSubmitIntent }: Order
   const [quoting, setQuoting] = useState(false);
   const [quoteAsOf, setQuoteAsOf] = useState<string | null>(null);
   const quoteAbort = useRef<AbortController | null>(null);
+  const quoteRevRef = useRef(0);
+  // Logical order run_id lock (P0-04): stays stable across retries of the same order draft
+  const draftRunIdRef = useRef<string>(`manual-${Date.now()}`);
+  const lastDraftSigRef = useRef<string>("");
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   useEffect(() => () => quoteAbort.current?.abort(), []);
@@ -64,6 +68,7 @@ export function OrderIntentForm({ client, blocked, mode, onSubmitIntent }: Order
       const draft = (event as CustomEvent<OrderDraftPayload>).detail;
       if (!draft) return;
       quoteAbort.current?.abort();
+      quoteRevRef.current++;
       setQuoting(false);
       setCustom(false);
       setExchange(draft.exchange);
@@ -72,11 +77,17 @@ export function OrderIntentForm({ client, blocked, mode, onSubmitIntent }: Order
       setSide(draft.side);
       setOrderKind(draft.order_kind === "market" && draft.exchange === "KRX" ? "market" : "limit");
       setQuantity(draft.quantity);
+      // Always clear stale prices from previous symbol even if Copilot draft has no price (P1-20)
       if (draft.limit_price) {
         setLimitPrice(draft.limit_price);
         setReferencePrice(draft.limit_price);
+      } else {
+        setLimitPrice("");
+        setReferencePrice("");
       }
       setQuoteAsOf(draft.quote_as_of_utc ?? null);
+      draftRunIdRef.current = `manual-${Date.now()}`;
+      lastDraftSigRef.current = "";
       setSuccessMsg(null);
       setError(null);
     }
@@ -93,6 +104,7 @@ export function OrderIntentForm({ client, blocked, mode, onSubmitIntent }: Order
 
   function selectSymbol(nextExchange: Exchange, nextTicker: string, displayName: string | null = null) {
     quoteAbort.current?.abort();
+    quoteRevRef.current++;
     setQuoting(false);
     setQuoteAsOf(null);
     setExchange(nextExchange);
@@ -101,6 +113,8 @@ export function OrderIntentForm({ client, blocked, mode, onSubmitIntent }: Order
     setLimitPrice("");
     setReferencePrice("");
     setOrderKind("limit");
+    draftRunIdRef.current = `manual-${Date.now()}`;
+    lastDraftSigRef.current = "";
     setSuccessMsg(null);
     setError(null);
   }
@@ -118,32 +132,36 @@ export function OrderIntentForm({ client, blocked, mode, onSubmitIntent }: Order
     const cleanTicker = ticker.trim().toUpperCase();
     if (!client || !cleanTicker || quoting || submitting) return;
     quoteAbort.current?.abort();
+    const reqRev = ++quoteRevRef.current;
+    const reqExchange = exchange;
+    const reqOrderKind = orderKind;
     const controller = new AbortController();
     quoteAbort.current = controller;
     setQuoting(true);
     setError(null);
     setQuoteAsOf(null);
     try {
-      const quote = await client.getQuote(exchange, cleanTicker, controller.signal);
-      if (controller.signal.aborted) return;
+      const quote = await client.getQuote(reqExchange, cleanTicker, controller.signal);
+      // Discard stale quote if user changed symbol or typed a price while request was in flight (P1-20)
+      if (controller.signal.aborted || reqRev !== quoteRevRef.current) return;
       if (
-        quote.symbol.exchange !== exchange ||
+        quote.symbol.exchange !== reqExchange ||
         quote.symbol.ticker !== cleanTicker ||
-        quote.currency !== currency ||
+        quote.currency !== (reqExchange === "KRX" ? "KRW" : "USD") ||
         decimalSign(quote.last_price) <= 0
       ) {
         setError(ko ? "현재가를 불러오지 못했어요. 직접 가격을 입력해 주세요." : "Could not load live quote. Enter a price manually.");
         return;
       }
-      if (orderKind === "limit") setLimitPrice(quote.last_price);
+      if (reqOrderKind === "limit") setLimitPrice(quote.last_price);
       else setReferencePrice(quote.last_price);
       setQuoteAsOf(quote.as_of_utc);
     } catch {
-      if (!controller.signal.aborted) {
+      if (!controller.signal.aborted && reqRev === quoteRevRef.current) {
         setError(ko ? "현재가를 불러오지 못했어요. 직접 가격을 입력해 주세요." : "Could not load live quote. Enter a price manually.");
       }
     } finally {
-      if (!controller.signal.aborted) setQuoting(false);
+      if (!controller.signal.aborted && reqRev === quoteRevRef.current) setQuoting(false);
     }
   }
 
@@ -153,19 +171,27 @@ export function OrderIntentForm({ client, blocked, mode, onSubmitIntent }: Order
     setError(null);
     setSuccessMsg(null);
 
-    const runId = `manual-${Date.now()}`;
+    const normalizedTicker = ticker.trim().toUpperCase();
+    const effectivePrice = orderKind === "limit" ? limitPrice.trim() : referencePrice.trim();
+    const draftSig = `${exchange}:${normalizedTicker}:${side}:${orderKind}:${quantity.trim()}:${effectivePrice}`;
+    if (lastDraftSigRef.current && lastDraftSigRef.current !== draftSig) {
+      // Only mint a fresh run_id when the user actually changed the logical order parameters (P0-04)
+      draftRunIdRef.current = `manual-${Date.now()}`;
+    }
+    lastDraftSigRef.current = draftSig;
+    const runId = draftRunIdRef.current;
+
     const candidate = {
       strategy_id: "manual-dashboard",
       run_id: runId,
-      symbol: { exchange, ticker: ticker.trim().toUpperCase() },
+      symbol: { exchange, ticker: normalizedTicker },
       side,
       quantity: quantity.trim(),
       spec:
         orderKind === "limit"
           ? { kind: "limit" as const, limit_price: limitPrice.trim() }
           : { kind: "market" as const },
-      reference_price:
-        orderKind === "limit" ? limitPrice.trim() : referencePrice.trim(),
+      reference_price: effectivePrice,
       rationale: rationale.trim() || t.defaultRationale,
     };
 
@@ -178,19 +204,30 @@ export function OrderIntentForm({ client, blocked, mode, onSubmitIntent }: Order
     setSubmitting(true);
     try {
       await onSubmitIntent(parsed.data);
+      // Confirmed submission: rotate run_id for the next distinct order
+      draftRunIdRef.current = `manual-${Date.now()}`;
+      lastDraftSigRef.current = "";
       setSuccessMsg(
         `${t.submittedPrefix} (${parsed.data.symbol.exchange}:${parsed.data.symbol.ticker})`,
       );
     } catch (err) {
+      const uncertainTransport =
+        !(err instanceof ApiRequestError) ||
+        err.status === 0 ||
+        err.status === 408 ||
+        err.status >= 500;
+      const syncHint = ko
+        ? " (중복 주문 방지를 위해 동일 주문 키를 유지합니다. 먼저 '체결 동기화'로 접수 여부를 확인하세요.)"
+        : " (Keeping the same order key to prevent duplicates. Sync fills before retrying.)";
       if (err instanceof ApiRequestError) {
         const detail = Array.isArray(err.detail)
           ? err.detail.join("; ")
           : err.detail;
-        setError(
-          detail ? `${err.code}: ${detail}` : `${err.code}: ${err.message}`,
-        );
+        const base = detail ? `${err.code}: ${detail}` : `${err.code}: ${err.message}`;
+        setError(uncertainTransport ? `${base}${syncHint}` : base);
       } else {
-        setError(err instanceof Error ? err.message : t.submitFailed);
+        const base = err instanceof Error ? err.message : t.submitFailed;
+        setError(`${base}${syncHint}`);
       }
     } finally {
       setSubmitting(false);
@@ -282,9 +319,9 @@ export function OrderIntentForm({ client, blocked, mode, onSubmitIntent }: Order
             <TextInput id="order-qty" inputMode="decimal" label={t.quantity} value={quantity} onChange={setQuantity} />
             <VStack gap={2}>
               {orderKind === "limit" ? (
-                <TextInput id="order-limit-price" inputMode="decimal" label={t.limitPrice} value={limitPrice} onChange={(val) => { setQuoteAsOf(null); setLimitPrice(val); }} />
+                <TextInput id="order-limit-price" inputMode="decimal" label={t.limitPrice} value={limitPrice} onChange={(val) => { quoteRevRef.current++; setQuoteAsOf(null); setLimitPrice(val); }} />
               ) : (
-                <TextInput id="order-ref-price" inputMode="decimal" label={t.referencePrice} value={referencePrice} onChange={(val) => { setQuoteAsOf(null); setReferencePrice(val); }} />
+                <TextInput id="order-ref-price" inputMode="decimal" label={t.referencePrice} value={referencePrice} onChange={(val) => { quoteRevRef.current++; setQuoteAsOf(null); setReferencePrice(val); }} />
               )}
               {client && (
                 <HStack align="center" gap={2} wrap="wrap">

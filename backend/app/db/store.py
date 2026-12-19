@@ -9,9 +9,12 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import Literal, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 import aiosqlite
+
+if TYPE_CHECKING:
+    from app.notifications.base import AlertEvent
 
 from app.domain.errors import (
     LiveTradingDisabledError,
@@ -298,6 +301,25 @@ CREATE TABLE IF NOT EXISTS schedule_claims (
     updated_at_utc TEXT NOT NULL,
     PRIMARY KEY (schedule_id, bucket_epoch)
 );
+
+CREATE TABLE IF NOT EXISTS alert_outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    title TEXT NOT NULL,
+    message TEXT NOT NULL,
+    details_json TEXT NOT NULL DEFAULT '{}',
+    occurred_at_utc TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 1,
+    max_attempts INTEGER NOT NULL DEFAULT 5,
+    next_retry_at_utc TEXT NOT NULL,
+    last_error TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    delivered_at_utc TEXT,
+    created_at_utc TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_alert_outbox_due
+    ON alert_outbox(status, next_retry_at_utc);
 """
 
 
@@ -312,7 +334,7 @@ class StateStore:
     async def open(self) -> None:
         if str(self._db_path) != ":memory:":
             self._db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = await aiosqlite.connect(self._db_path)
+        conn = await aiosqlite.connect(self._db_path, isolation_level=None)
         conn.row_factory = aiosqlite.Row
         await conn.execute("PRAGMA journal_mode=WAL;")
         await conn.execute("PRAGMA synchronous=FULL;")
@@ -531,29 +553,36 @@ class StateStore:
             rows = await cur.fetchall()
         return [_row_to_order(r) for r in rows]
 
-    async def list_reconcilable_orders(self, limit: int = 100) -> list[OrderRecord]:
-        """Return orders in non-terminal statuses eligible for broker fill reconciliation."""
+    async def list_reconcilable_orders(self, limit: int | None = None) -> list[OrderRecord]:
+        """Return orders in non-terminal statuses eligible for broker fill reconciliation (P1-01)."""
         conn = self._require_conn()
-        async with conn.execute(
+        statuses = (
+            OrderStatus.PENDING_SUBMIT.value,
+            OrderStatus.SUBMITTED.value,
+            OrderStatus.PARTIALLY_FILLED.value,
+            OrderStatus.UNKNOWN_SUBMIT.value,
+        )
+        if limit is None:
+            sql = """
+                SELECT * FROM orders
+                WHERE status IN (?, ?, ?, ?)
+                ORDER BY created_at_utc DESC
             """
-            SELECT * FROM orders
-            WHERE status IN (?, ?, ?, ?)
-            ORDER BY created_at_utc DESC
-            LIMIT ?
-            """,
-            (
-                OrderStatus.PENDING_SUBMIT.value,
-                OrderStatus.SUBMITTED.value,
-                OrderStatus.PARTIALLY_FILLED.value,
-                OrderStatus.UNKNOWN_SUBMIT.value,
-                limit,
-            ),
-        ) as cur:
+            params: tuple[object, ...] = statuses
+        else:
+            sql = """
+                SELECT * FROM orders
+                WHERE status IN (?, ?, ?, ?)
+                ORDER BY created_at_utc DESC
+                LIMIT ?
+            """
+            params = (*statuses, limit)
+        async with conn.execute(sql, params) as cur:
             rows = await cur.fetchall()
         return [_row_to_order(r) for r in rows]
 
-    async def list_open_orders_for_risk(self, limit: int = 500) -> list[OrderRecord]:
-        """Return non-terminal orders whose unfilled exposure must be reserved by RiskManager."""
+    async def list_open_orders_for_risk(self, limit: int | None = None) -> list[OrderRecord]:
+        """Return ALL non-terminal orders whose unfilled exposure must be reserved by RiskManager (P1-01)."""
         return await self.list_reconcilable_orders(limit=limit)
 
     async def insert_order(self, record: OrderRecord) -> bool:
@@ -599,30 +628,59 @@ class StateStore:
         filled_qty: Decimal | None = None,
         avg_fill_price: Decimal | None = None,
         rejection_reason: str | None = None,
+        only_if_non_terminal: bool = False,
     ) -> OrderRecord:
         conn = self._require_conn()
         now = datetime.now(UTC)
-        await conn.execute(
-            """
-            UPDATE orders
-            SET status = ?,
-                broker_order_id = COALESCE(?, broker_order_id),
-                filled_qty = COALESCE(?, filled_qty),
-                avg_fill_price = COALESCE(?, avg_fill_price),
-                rejection_reason = COALESCE(?, rejection_reason),
-                updated_at_utc = ?
-            WHERE idempotency_key = ?
-            """,
-            (
-                status.value,
-                broker_order_id,
-                str(filled_qty) if filled_qty is not None else None,
-                str(avg_fill_price) if avg_fill_price is not None else None,
-                rejection_reason,
-                now.isoformat(),
-                idempotency_key,
-            ),
-        )
+        if only_if_non_terminal:
+            # CAS guard: never overwrite terminal states (FILLED/CANCELLED/REJECTED) from stale reconciliation (P1-02)
+            await conn.execute(
+                """
+                UPDATE orders
+                SET status = ?,
+                    broker_order_id = COALESCE(?, broker_order_id),
+                    filled_qty = COALESCE(?, filled_qty),
+                    avg_fill_price = COALESCE(?, avg_fill_price),
+                    rejection_reason = COALESCE(?, rejection_reason),
+                    updated_at_utc = ?
+                WHERE idempotency_key = ?
+                  AND status NOT IN (?, ?, ?)
+                """,
+                (
+                    status.value,
+                    broker_order_id,
+                    str(filled_qty) if filled_qty is not None else None,
+                    str(avg_fill_price) if avg_fill_price is not None else None,
+                    rejection_reason,
+                    now.isoformat(),
+                    idempotency_key,
+                    OrderStatus.FILLED.value,
+                    OrderStatus.CANCELLED.value,
+                    OrderStatus.REJECTED.value,
+                ),
+            )
+        else:
+            await conn.execute(
+                """
+                UPDATE orders
+                SET status = ?,
+                    broker_order_id = COALESCE(?, broker_order_id),
+                    filled_qty = COALESCE(?, filled_qty),
+                    avg_fill_price = COALESCE(?, avg_fill_price),
+                    rejection_reason = COALESCE(?, rejection_reason),
+                    updated_at_utc = ?
+                WHERE idempotency_key = ?
+                """,
+                (
+                    status.value,
+                    broker_order_id,
+                    str(filled_qty) if filled_qty is not None else None,
+                    str(avg_fill_price) if avg_fill_price is not None else None,
+                    rejection_reason,
+                    now.isoformat(),
+                    idempotency_key,
+                ),
+            )
         await conn.commit()
         updated = await self.get_order(idempotency_key)
         if updated is None:
@@ -952,6 +1010,15 @@ class StateStore:
         async with conn.execute(
             "SELECT * FROM strategy_schedules ORDER BY updated_at_utc DESC LIMIT ?",
             (limit,),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [_row_to_schedule_dict(r) for r in rows]
+
+    async def list_enabled_schedules(self) -> list[dict[str, object]]:
+        """Return ALL enabled schedules without starvation behind disabled rows (P1-08)."""
+        conn = self._require_conn()
+        async with conn.execute(
+            "SELECT * FROM strategy_schedules WHERE enabled = 1 ORDER BY updated_at_utc DESC"
         ) as cur:
             rows = await cur.fetchall()
         return [_row_to_schedule_dict(r) for r in rows]
@@ -1315,6 +1382,63 @@ class StateStore:
             "last_equity": str(row["last_equity"]),
             "updated_at_utc": str(row["updated_at_utc"]),
         }
+
+    async def hydrate_equity_hwm(
+        self,
+        *,
+        mode: TradingMode,
+        currency: Currency,
+        trading_date: str,
+        candidate_peak: Decimal,
+        current_equity: Decimal,
+        updated_at_utc: datetime,
+    ) -> tuple[Decimal, Decimal]:
+        """Atomically read, monotonically raise peak_equity, and persist equity HWM (P1-07)."""
+        async with self.transaction() as conn:
+            async with conn.execute(
+                """
+                SELECT trading_date, opening_equity, peak_equity
+                FROM equity_high_water_marks
+                WHERE mode = ? AND currency = ?
+                """,
+                (mode.value, currency.value),
+            ) as cur:
+                row = await cur.fetchone()
+
+            if row is None:
+                opening = current_equity
+                peak = max(candidate_peak, current_equity)
+            else:
+                if str(row["trading_date"]) != trading_date:
+                    opening = current_equity
+                else:
+                    opening = Decimal(str(row["opening_equity"]))
+                peak = max(Decimal(str(row["peak_equity"])), candidate_peak, current_equity)
+
+            await conn.execute(
+                """
+                INSERT INTO equity_high_water_marks (
+                    mode, currency, trading_date, opening_equity, peak_equity,
+                    last_equity, updated_at_utc
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(mode, currency) DO UPDATE SET
+                    trading_date = excluded.trading_date,
+                    opening_equity = excluded.opening_equity,
+                    peak_equity = excluded.peak_equity,
+                    last_equity = excluded.last_equity,
+                    updated_at_utc = excluded.updated_at_utc
+                """,
+                (
+                    mode.value,
+                    currency.value,
+                    trading_date,
+                    str(opening),
+                    str(peak),
+                    str(current_equity),
+                    updated_at_utc.astimezone(UTC).isoformat(),
+                ),
+            )
+            return opening, peak
 
     async def upsert_equity_hwm(
         self,
@@ -1719,6 +1843,153 @@ class StateStore:
         )
         await conn.commit()
         return deleted
+
+    async def ping(self) -> bool:
+        """Verify SQLite connection health for /health/ready (P1-12)."""
+        try:
+            conn = self._require_conn()
+            async with conn.execute("SELECT 1") as cur:
+                row = await cur.fetchone()
+            return row is not None and int(row[0]) == 1
+        except Exception:
+            return False
+
+    async def enqueue_alert_outbox(
+        self,
+        event: AlertEvent,
+        *,
+        max_attempts: int = 5,
+        next_retry_at_utc: datetime,
+        last_error: str = "",
+    ) -> int:
+        """Persist a failed alert for exponential-backoff retry (P1-13)."""
+        now_iso = datetime.now(UTC).isoformat()
+        async with self.transaction() as conn:
+            cur = await conn.execute(
+                """
+                INSERT INTO alert_outbox (
+                    kind, severity, title, message, details_json, occurred_at_utc,
+                    attempts, max_attempts, next_retry_at_utc, last_error, status, created_at_utc
+                ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, 'pending', ?)
+                """,
+                (
+                    event.kind,
+                    event.severity.value,
+                    event.title,
+                    event.message,
+                    json.dumps(event.details, ensure_ascii=False),
+                    event.occurred_at_utc.astimezone(UTC).isoformat(),
+                    max_attempts,
+                    next_retry_at_utc.astimezone(UTC).isoformat(),
+                    last_error,
+                    now_iso,
+                ),
+            )
+            return int(cur.lastrowid or 0)
+
+    async def list_due_alert_outbox(
+        self, *, now_utc: datetime, limit: int = 20
+    ) -> list[tuple[int, AlertEvent, int, int]]:
+        """Fetch pending outbox alerts whose retry time has arrived (P1-13)."""
+        from app.notifications.base import AlertEvent, AlertSeverity
+
+        conn = self._require_conn()
+        async with conn.execute(
+            """
+            SELECT id, kind, severity, title, message, details_json, occurred_at_utc,
+                   attempts, max_attempts
+            FROM alert_outbox
+            WHERE status = 'pending' AND next_retry_at_utc <= ?
+            ORDER BY id ASC
+            LIMIT ?
+            """,
+            (now_utc.astimezone(UTC).isoformat(), limit),
+        ) as cur:
+            rows = await cur.fetchall()
+        out: list[tuple[int, AlertEvent, int, int]] = []
+        for r in rows:
+            raw_details = json.loads(str(r["details_json"]))
+            details = (
+                {str(k): str(v) for k, v in raw_details.items()}
+                if isinstance(raw_details, dict)
+                else {}
+            )
+            ev = AlertEvent(
+                kind=str(r["kind"]),
+                severity=AlertSeverity(str(r["severity"])),
+                title=str(r["title"]),
+                message=str(r["message"]),
+                details=details,
+                occurred_at_utc=datetime.fromisoformat(str(r["occurred_at_utc"])),
+            )
+            out.append((int(r["id"]), ev, int(r["attempts"]), int(r["max_attempts"])))
+        return out
+
+    async def mark_alert_outbox_delivered(
+        self, row_id: int, *, delivered_at_utc: datetime
+    ) -> None:
+        async with self.transaction() as conn:
+            await conn.execute(
+                """
+                UPDATE alert_outbox
+                SET status = 'delivered', delivered_at_utc = ?
+                WHERE id = ?
+                """,
+                (delivered_at_utc.astimezone(UTC).isoformat(), row_id),
+            )
+
+    async def mark_alert_outbox_retry(
+        self,
+        row_id: int,
+        *,
+        attempts: int,
+        next_retry_at_utc: datetime,
+        last_error: str,
+        exhausted: bool,
+    ) -> None:
+        status = "dead_letter" if exhausted else "pending"
+        async with self.transaction() as conn:
+            await conn.execute(
+                """
+                UPDATE alert_outbox
+                SET attempts = ?, next_retry_at_utc = ?, last_error = ?, status = ?
+                WHERE id = ?
+                """,
+                (
+                    attempts,
+                    next_retry_at_utc.astimezone(UTC).isoformat(),
+                    last_error,
+                    status,
+                    row_id,
+                ),
+            )
+
+    async def prune_operational_history(
+        self,
+        *,
+        now_utc: datetime | None = None,
+        retention_days: int = 30,
+    ) -> dict[str, int]:
+        """Bound disk growth for high-frequency operational logs while preserving order audit rows (P1-15)."""
+        cutoff = (
+            (now_utc or datetime.now(UTC)).astimezone(UTC) - timedelta(days=retention_days)
+        ).isoformat()
+        async with self.transaction() as conn:
+            c1 = await conn.execute(
+                "DELETE FROM workflow_runs WHERE created_at_utc < ?", (cutoff,)
+            )
+            c2 = await conn.execute(
+                "DELETE FROM schedule_claims WHERE created_at_utc < ?", (cutoff,)
+            )
+            c3 = await conn.execute(
+                "DELETE FROM alert_outbox WHERE status IN ('delivered', 'dead_letter') AND created_at_utc < ?",
+                (cutoff,),
+            )
+            return {
+                "workflow_runs": max(0, c1.rowcount),
+                "schedule_claims": max(0, c2.rowcount),
+                "alert_outbox": max(0, c3.rowcount),
+            }
 
     # --- A2UI Copilot Thread Persistence ---
 

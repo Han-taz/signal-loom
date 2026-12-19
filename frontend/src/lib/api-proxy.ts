@@ -90,6 +90,10 @@ export async function forwardApiRequest(
   if (contentType) {
     headers.set("content-type", contentType);
   }
+  const apiToken = process.env.SIGNALLOOM_API_AUTH_TOKEN?.trim();
+  if (apiToken) {
+    headers.set("x-signalloom-token", apiToken);
+  }
 
   const maxBytes = options?.maxBodyBytes ?? MAX_PROXY_BODY_BYTES;
   const contentLengthHeader = request.headers.get("content-length");

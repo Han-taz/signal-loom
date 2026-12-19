@@ -228,12 +228,9 @@ class RiskManager:
                     )
                 )
 
-                # Post-trade single-symbol concentration weight cap (including open buy exposure)
-                existing_pos = account.position_for(intent.symbol)
-                existing_value = (
-                    existing_pos.market_value if existing_pos is not None else Decimal("0")
-                )
-                reserved_sym = exposure.reserved_buy_symbol(canonical)
+                # Post-trade single-symbol concentration weight cap across venues (KRX+NXT, P1-05)
+                existing_value = account.underlying_market_value(intent.symbol)
+                reserved_sym = exposure.reserved_buy_underlying(intent.symbol)
                 projected_value = existing_value + reserved_sym + intent.estimated_notional
                 if balance.total_equity <= Decimal("0"):
                     reasons.append("non_positive_total_equity")
