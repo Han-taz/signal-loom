@@ -474,3 +474,103 @@ def test_copilot_end_to_end_crud_revisions_schedule_guard_and_zero_broker_orders
         assert r_del_thread.status_code == 200
         assert r_del_thread.json()["deleted"] is True
         assert client.get(f"/api/v1/copilot/threads/{tid}").status_code == 404
+
+        # 10. Capabilities endpoint exposes modular Skills & read-only Tools
+        r_caps = client.get("/api/v1/copilot/capabilities")
+        assert r_caps.status_code == 200
+        caps = r_caps.json()
+        skill_ids = {s["id"] for s in caps["skills"]}
+        tool_names = {t["name"] for t in caps["tools"]}
+        assert {"stock_analysis", "portfolio_audit", "strategy_workbench", "market_radar_and_gurus"} <= skill_ids
+        assert {"search_symbol", "get_live_quote", "get_technical_analysis", "get_portfolio_summary"} <= tool_names
+
+
+def test_copilot_agent_multi_step_tool_calling_and_unknown_tool_rejection(tmp_path: Path) -> None:
+    """Prove the ReAct agent loop calls live read-only tools, persists traces, and rejects unknown tools."""
+
+    class _ToolCallingFakeLLM:
+        def __init__(self) -> None:
+            self.json_calls = 0
+
+        def has_any_provider(self) -> bool:
+            return True
+
+        def resolve_effective_model_ref(self, requested_model: str | None) -> str:
+            return requested_model or "fake/agent-model"
+
+        async def evaluate_signal(self, **kwargs: object) -> object:  # pragma: no cover
+            raise NotImplementedError
+
+        async def list_models(self, *, refresh: bool = False) -> list[str]:
+            return ["fake/agent-model"]
+
+        async def close(self) -> None:
+            return None
+
+        async def complete_json(
+            self,
+            *,
+            system_prompt: str,
+            user_prompt: str,
+            model: str | None = None,
+            max_tokens: int = 1200,
+        ) -> str:
+            self.json_calls += 1
+            if "classify Korean/English" in system_prompt:
+                return json.dumps({"intent": "general_help", "reply_hint": "조회합니다."})
+            payload = json.loads(user_prompt)
+            obs = payload.get("tool_observations") or []
+            if not obs:
+                return json.dumps(
+                    {
+                        "type": "tool_calls",
+                        "calls": [
+                            {"name": "search_symbol", "arguments": {"query": "삼성전자"}},
+                            {"name": "get_live_quote", "arguments": {"exchange": "KRX", "ticker": "005930"}},
+                            {"name": "nonexistent_order_submit", "arguments": {}},
+                        ],
+                    }
+                )
+            return json.dumps(
+                {
+                    "type": "final",
+                    "markdown": "### 삼성전자 (`KRX:005930`) 실시간 점검\n\n- **현재가**: 70,000원",
+                    "suggestions": ["삼성전자 100만원 안에서 지정가로 살 준비해줘"],
+                }
+            )
+
+    broker = _QuoteRecordingBroker()
+    cfg = Settings(
+        trading_mode=TradingMode.PAPER,
+        database_path=tmp_path / "agent.db",
+        llm_api_base_url="",
+    )
+    app = create_app(
+        settings=cfg,
+        broker=broker,
+        llm=_ToolCallingFakeLLM(),  # type: ignore[arg-type]
+        start_scheduler=False,
+    )
+    with TestClient(app) as client:
+        r = client.post(
+            "/api/v1/copilot/turn",
+            json={"message": "삼성전자 좀 봐줘", "page": "/", "locale": "ko"},
+        )
+        assert r.status_code == 200
+        body = r.json()
+        assert body["llm_used"] is True
+        assert "stock_analysis" in body["skills_used"]
+        assert "70,000원" in body["reply_text"]
+        by_tool = {tc["tool"]: tc for tc in body["tool_calls"]}
+        assert by_tool["search_symbol"]["ok"] is True
+        assert by_tool["get_live_quote"]["ok"] is True
+        assert "70,000원" in by_tool["get_live_quote"]["summary"]
+        # Unknown/disallowed tool MUST be rejected cleanly with ok=False
+        assert by_tool["nonexistent_order_submit"]["ok"] is False
+        assert broker.submitted_orders == []
+
+        # Tool traces persist in SQLite and reload cleanly
+        tid = body["thread_id"]
+        detail = client.get(f"/api/v1/copilot/threads/{tid}").json()
+        assert len(detail["messages"][1]["tool_calls"]) == 3
+        assert "stock_analysis" in detail["messages"][1]["skills_used"]

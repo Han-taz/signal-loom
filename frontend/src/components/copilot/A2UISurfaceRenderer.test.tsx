@@ -324,6 +324,27 @@ describe("A2UI v1.0 RFC 6901 pointer security & SurfaceRenderer guarantees", () 
               model_used: "codex/gpt-6.3-astra",
               surfaces: [],
               suggestions: ["엔비디아 200만원어치 RSI 과매도 전략 만들어줘"],
+              tool_calls: [
+                {
+                  tool: "search_symbol",
+                  label_ko: "종목 검색",
+                  label_en: "Symbol Search",
+                  arguments: { query: "엔비디아" },
+                  ok: true,
+                  summary: "엔비디아 → NASDAQ:NVDA",
+                  latency_ms: 4,
+                },
+                {
+                  tool: "get_live_quote",
+                  label_ko: "실시간 시세 조회",
+                  label_en: "Live Quote",
+                  arguments: { exchange: "NASDAQ", ticker: "NVDA" },
+                  ok: true,
+                  summary: "NASDAQ:NVDA $138.20",
+                  latency_ms: 312,
+                },
+              ],
+              skills_used: ["stock_analysis"],
               proposal_expired: false,
               created_at_utc: "2026-12-19T03:01:00Z",
             },
@@ -339,9 +360,13 @@ describe("A2UI v1.0 RFC 6901 pointer security & SurfaceRenderer guarantees", () 
     // Mount simulates reopening the Copilot sheet after closing it
     wrap(<CopilotPanel client={client} context={{ page: "/" }} />);
 
-    // Automatically restores saved thread messages without user clicking anything
+    // Automatically restores saved thread messages & tool call trace without user clicking anything
     expect(await screen.findByText("엔비디아 전략 알려줘")).toBeVisible();
     expect(await screen.findByRole("heading", { name: "엔비디아 추천" })).toBeVisible();
+    const traceBar = screen.getByTestId("copilot-tool-trace");
+    expect(traceBar).toHaveTextContent("2개 도구 조회");
+    await user.click(traceBar.querySelector("button")!);
+    expect(traceBar).toHaveTextContent("NASDAQ:NVDA $138.20");
 
     // Open history panel, see saved thread, and delete it
     await user.click(screen.getByTestId("copilot-history-btn"));

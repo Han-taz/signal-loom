@@ -267,6 +267,8 @@ CREATE TABLE IF NOT EXISTS copilot_messages (
     model_used TEXT,
     surfaces_json TEXT NOT NULL DEFAULT '[]',
     suggestions_json TEXT NOT NULL DEFAULT '[]',
+    tool_calls_json TEXT NOT NULL DEFAULT '[]',
+    skills_used_json TEXT NOT NULL DEFAULT '[]',
     order_draft_json TEXT,
     proposal_id TEXT,
     created_at_utc TEXT NOT NULL
@@ -306,6 +308,16 @@ class StateStore:
             workflow_cols = {str(r["name"]) for r in await cur.fetchall()}
         if "revision" not in workflow_cols:
             await conn.execute("ALTER TABLE workflows ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
+        async with conn.execute("PRAGMA table_info(copilot_messages)") as cur:
+            cm_cols = {str(r["name"]) for r in await cur.fetchall()}
+        if "tool_calls_json" not in cm_cols:
+            await conn.execute(
+                "ALTER TABLE copilot_messages ADD COLUMN tool_calls_json TEXT NOT NULL DEFAULT '[]'"
+            )
+        if "skills_used_json" not in cm_cols:
+            await conn.execute(
+                "ALTER TABLE copilot_messages ADD COLUMN skills_used_json TEXT NOT NULL DEFAULT '[]'"
+            )
         now_iso = datetime.now(UTC).isoformat()
         await conn.execute(
             """
@@ -1602,6 +1614,8 @@ class StateStore:
         model_used: str | None = None,
         surfaces_json: str = "[]",
         suggestions_json: str = "[]",
+        tool_calls_json: str = "[]",
+        skills_used_json: str = "[]",
         order_draft_json: str | None = None,
         proposal_id: str | None = None,
     ) -> None:
@@ -1618,8 +1632,9 @@ class StateStore:
             """
             INSERT OR REPLACE INTO copilot_messages (
                 message_id, thread_id, seq, role, text, intent, model_used,
-                surfaces_json, suggestions_json, order_draft_json, proposal_id, created_at_utc
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                surfaces_json, suggestions_json, tool_calls_json, skills_used_json,
+                order_draft_json, proposal_id, created_at_utc
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 message_id,
@@ -1631,6 +1646,8 @@ class StateStore:
                 model_used,
                 surfaces_json,
                 suggestions_json,
+                tool_calls_json,
+                skills_used_json,
                 order_draft_json,
                 proposal_id,
                 now_iso,
@@ -1707,7 +1724,8 @@ class StateStore:
         async with conn.execute(
             """
             SELECT message_id, seq, role, text, intent, model_used,
-                   surfaces_json, suggestions_json, order_draft_json, proposal_id, created_at_utc
+                   surfaces_json, suggestions_json, tool_calls_json, skills_used_json,
+                   order_draft_json, proposal_id, created_at_utc
             FROM copilot_messages
             WHERE thread_id = ?
             ORDER BY seq ASC
@@ -1726,6 +1744,8 @@ class StateStore:
                 "model_used": str(m["model_used"]) if m["model_used"] is not None else None,
                 "surfaces_json": str(m["surfaces_json"]),
                 "suggestions_json": str(m["suggestions_json"]),
+                "tool_calls_json": str(m["tool_calls_json"]),
+                "skills_used_json": str(m["skills_used_json"]),
                 "order_draft_json": (
                     str(m["order_draft_json"]) if m["order_draft_json"] is not None else None
                 ),
