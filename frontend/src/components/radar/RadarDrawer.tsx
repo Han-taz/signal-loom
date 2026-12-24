@@ -357,8 +357,8 @@ export function RadarDrawer({
                   data-testid={`radar-drawer-item-${sig.symbol.ticker}-${sig.signal_kind}`}
                 >
                   <VStack gap={3}>
-                    <HStack align="start" justify="between" gap={2} wrap="wrap">
-                      <VStack gap={1}>
+                    <HStack align="start" justify="between" gap={2}>
+                      <VStack gap={1} className="min-w-0">
                         <HStack align="center" gap={2} wrap="wrap">
                           <Badge
                             label={RADAR_SIGNAL_LABELS[locale][sig.signal_kind]}
@@ -384,7 +384,7 @@ export function RadarDrawer({
                         </Text>
                       </VStack>
 
-                      <VStack gap={1} align="end">
+                      <VStack gap={1} align="end" className="shrink-0">
                         <span className="sl-tabular rounded-md border border-paper-border bg-paper-surface px-2 py-0.5 text-xs font-semibold text-paper">
                           {ko ? `${sig.score}점` : `Score ${sig.score}`}
                         </span>

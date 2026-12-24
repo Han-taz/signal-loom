@@ -34,6 +34,8 @@ import {
 const NODE_TYPES: NodeTypes = { strategyNode: StrategyNodeCard };
 const DELETE_KEYS = ["Backspace", "Delete"];
 const FIT = { padding: "6%", maxZoom: 1.15 } as const;
+// A whole strategy is illegible at phone width, so a phone opens on its first blocks.
+const leftmost = (nodes: readonly StrategyFlowNode[]) => [...nodes].sort((a, b) => a.position.x - b.position.x).slice(0, 2);
 
 interface WorkflowCanvasProps extends CanvasContextValue {
   editor: WorkflowEditor;
@@ -111,7 +113,8 @@ export function WorkflowCanvas({ editor, onNodeOpen, catalog, issues, onAddAfter
           onNodeClick={(_, node) => { selectNode(node.id); onNodeOpen(); }}
           connectionRadius={32}
           onInit={(instance) => { flow.current = instance; }}
-          fitView fitViewOptions={FIT}>
+          minZoom={0.2} fitView
+          fitViewOptions={window.innerWidth < 640 ? { ...FIT, nodes: leftmost(nodes) } : FIT}>
           {/* Inside the canvas, so a refused drag never shifts the page under the pointer. */}
           {refusal && <Panel position="top-center" className="max-w-[80%]">
             <Alert role="status" tone="warning" data-testid="connection-refused">{localized(refusal, locale === "ko")}</Alert>

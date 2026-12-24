@@ -986,6 +986,20 @@ class _Draft:
         op_index = self._field_ops.get((node_id, issue.field or ""), self._node_ops.get(node_id))
         return issue.model_copy(update={"op_index": op_index})
 
+    def _canonicalize_integers(self) -> None:
+        """Store integer settings as integers; chat models often send them as strings."""
+        for node in self.nodes.values():
+            try:
+                parsed = NODE_REGISTRY[node["type"]].config_model.model_validate(node["config"])
+            except (KeyError, ValidationError):
+                continue  # semantic validation reports it
+            fixed = {
+                key: getattr(parsed, key)
+                for key, value in node["config"].items()
+                if isinstance(value, str) and type(getattr(parsed, key)) is int
+            }
+            node["config"] = {**node["config"], **fixed}
+
     def finish(self, build: Callable[[dict[str, Any]], WorkflowGraph]) -> WorkflowGraph:
         """Settle removals, derive edges, and return the validated graph or raise every issue."""
         if not self.issues:
@@ -995,6 +1009,7 @@ class _Draft:
         if self.issues:
             raise WorkflowValidationError(issues=self.issues)
         self._choose_output_fields()
+        self._canonicalize_integers()
         self._derive_edges()
         self._place_added_nodes()
         if not self.nodes:

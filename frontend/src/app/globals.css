@@ -90,6 +90,45 @@ summary, button:not(:disabled) { cursor: pointer; }
   container-type: inline-size;
 }
 
+/* Dialogs, drawers and popovers reset inherited text rules, so Korean words need this again. */
+dialog,
+[popover] {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+/* Fingers need 40px targets, and iOS zooms the page on focus when a field is under 16px. */
+@media (max-width: 639px), (pointer: coarse) {
+  :is(button, summary, select, nav a, [role="tab"], .astryx-button, .astryx-text-input, input):not([role="switch"], [type="checkbox"], [type="radio"], [type="range"], .react-flow *) {
+    min-height: 2.5rem;
+  }
+
+  summary {
+    align-content: center;
+  }
+
+  input[type="range"] {
+    height: 2.5rem;
+  }
+
+  .sl-flow-surface .react-flow__controls-button {
+    width: 2.5rem;
+    height: 2.5rem;
+  }
+
+  .astryx-segmented-control-item,
+  .astryx-button:has(> span:only-of-type > svg),
+  button[aria-label]:has(> svg:only-child) {
+    min-width: 2.5rem;
+  }
+
+  input:not([type="checkbox"], [type="radio"], [type="range"]),
+  textarea,
+  select {
+    font-size: 1rem;
+  }
+}
+
 /* Phones: show the labelled header buttons as icons; the label stays as the accessible name. */
 @media (max-width: 639px) {
   .sl-header-labeled-actions > button span:has(> svg) + span {
@@ -99,6 +138,124 @@ summary, button:not(:disabled) { cursor: pointer; }
     overflow: hidden;
     clip-path: inset(50%);
     white-space: nowrap;
+  }
+
+  /* Mode, trading state and kill switch share the first row; the two status pills share the second. */
+  .sl-safety-bar > div {
+    display: contents;
+  }
+
+  .sl-safety-bar > div:first-child > button {
+    order: 1;
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+
+  .sl-safety-bar > div:last-child > :first-child {
+    margin-inline-start: auto;
+  }
+
+  .astryx-badge {
+    flex-shrink: 0;
+    max-width: 100%;
+  }
+
+  .sl-flow-surface .react-flow__minimap {
+    display: none;
+  }
+
+  /* Side panels fill the phone. Every panel header carries its own close button. */
+  dialog.astryx-drawer {
+    width: 100dvw;
+    max-width: 100dvw;
+    border-inline-width: 0;
+  }
+
+  /* A header placed straight in the panel body already sits inside the panel padding. */
+  dialog.astryx-drawer .astryx-layout-header:not(.astryx-drawer .astryx-layout *) > div {
+    padding-inline: 0;
+    padding-block-start: 0;
+  }
+
+  /* Long option labels wrap onto a second line instead of ending in an ellipsis. */
+  .astryx-segmented-control {
+    flex-wrap: wrap;
+    height: auto;
+    max-width: 100%;
+  }
+
+  .astryx-segmented-control-item {
+    flex: 1 1 auto;
+    height: auto;
+  }
+
+  .astryx-segmented-control-item [data-astryx-segment-title] {
+    overflow: visible;
+    white-space: normal;
+  }
+}
+
+/* Phones: each table row becomes a card. The first cell is the title, and every other
+   cell shows its column name (data-label, set by the shared Table) above its value. */
+@media (max-width: 639px) {
+  .sl-table {
+    background: none;
+  }
+
+  .sl-table .astryx-table-scroll-wrapper {
+    width: 100%;
+    margin-inline: 0;
+  }
+
+  .sl-table :is(table, tbody) {
+    display: block;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .sl-table thead {
+    display: none;
+  }
+
+  .sl-table tbody {
+    display: grid;
+    gap: 0.75rem;
+  }
+
+  .sl-table tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.625rem 0.75rem;
+    padding: 0.875rem;
+    border: 1px solid var(--sl-border-strong);
+    border-radius: var(--sl-radius-lg);
+  }
+
+  .sl-table td {
+    display: block;
+    min-width: 0;
+    height: auto;
+    padding: 0;
+    border: 0;
+    text-align: start;
+    word-break: keep-all;
+    overflow: visible;
+  }
+
+  .sl-table td:not(:first-child)::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 0.125rem;
+    color: var(--sl-muted-foreground);
+    font: 400 0.75rem/1rem var(--font-family-body), system-ui, sans-serif;
+  }
+
+  .sl-table td:is(:first-child, :has(button)) {
+    grid-column: 1 / -1;
+  }
+
+  .sl-table td:has(button):not(:first-child)::before {
+    content: none;
   }
 }
 
