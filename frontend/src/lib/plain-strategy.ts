@@ -63,6 +63,14 @@ export interface PlainRules {
   tag: string;
   symbol?: SymbolId;
   fraction?: string;
+  /** The single comparison behind the signal, as configured. */
+  condition?: {
+    closeOnLeft: boolean;
+    operator: z.infer<typeof conditionSchema>["operator"];
+    threshold: string | null;
+    /** Buys when true and sells everything when not. */
+    holdsWhileTrue: boolean;
+  };
   windows?: { left: string; right?: string; indicators: z.infer<typeof indicatorSchema>[] };
   orderKind?: "market" | "limit";
   aiEnabled?: boolean;
@@ -104,7 +112,7 @@ function indicatorName({ indicator, period }: z.infer<typeof indicatorSchema>, k
   const words = ko
     ? {
         sma: "평균",
-        ema: "최근 가격에 무게를 둔 평균",
+        ema: "지수평균",
         rsi: "상승 강도(RSI)",
         momentum_pct: "수익률",
         bollinger_upper: "볼린저 상단",
@@ -135,9 +143,15 @@ function indicatorName({ indicator, period }: z.infer<typeof indicatorSchema>, k
   return `${period}${ko ? "일" : "-day"} ${words[indicator]}`;
 }
 
+/** Korean subject particle for the last Hangul syllable, ignoring a trailing "(...)". */
+function withSubjectParticle(noun: string) {
+  const last = noun.replace(/\s*\([^)]*\)$/, "").at(-1)!.charCodeAt(0);
+  return `${noun}${last >= 0xac00 && last <= 0xd7a3 && (last - 0xac00) % 28 === 0 ? "가" : "이"}`;
+}
+
 function comparison(left: string, right: string, operator: z.infer<typeof conditionSchema>["operator"], ko: boolean, pass: boolean) {
   if (ko && right.endsWith("평균") && operator === "gt") {
-    return `${left}이 ${right}${pass ? "보다 높을 때" : "과 같거나 낮을 때"}`;
+    return `${withSubjectParticle(left)} ${right}${pass ? "보다 높을 때" : "과 같거나 낮을 때"}`;
   }
   const words = ko ? {
     gt: ["초과", "이하"], gte: ["이상", "미만"], lt: ["미만", "이상"], lte: ["이하", "초과"],
@@ -149,7 +163,7 @@ function comparison(left: string, right: string, operator: z.infer<typeof condit
     crosses_above: ["crosses above", "does not cross above"], crosses_below: ["crosses below", "does not cross below"],
   };
   const verb = words[operator][pass ? 0 : 1];
-  return ko ? `${left}이 ${right} ${verb}${operator.startsWith("crosses") ? "" : "일 때"}` : `${left} ${verb} ${right}`;
+  return ko ? `${withSubjectParticle(left)} ${right} ${verb}${operator.startsWith("crosses") ? "" : "일 때"}` : `${left} ${verb} ${right}`;
 }
 
 export function translateStrategy(graph: WorkflowGraph | null, locale: Locale): PlainRules {
@@ -242,7 +256,7 @@ export function translateStrategy(graph: WorkflowGraph | null, locale: Locale): 
   const tag = ai
     ? (ko ? "AI 하이브리드" : "AI Hybrid")
     : primaryInd === "rsi"
-      ? (ko ? "RSI 역추세" : "RSI Mean Reversion")
+      ? (rule.operator.startsWith("g") ? (ko ? "RSI 추세" : "RSI Trend") : (ko ? "RSI 역추세" : "RSI Mean Reversion"))
       : primaryInd === "bollinger_pct_b" || primaryInd === "bollinger_lower" || primaryInd === "bollinger_upper"
         ? (ko ? "볼린저 밴드" : "Bollinger Bands")
         : primaryInd === "macd_hist"
@@ -262,6 +276,10 @@ export function translateStrategy(graph: WorkflowGraph | null, locale: Locale): 
     supported: true, symbol: symbol.data, tag, buy, size, sell, fraction: target ?? undefined,
     windows: left ? { left: rule.left_node_id, right: rule.right_node_id ?? undefined, indicators }
       : right ? { left: rule.right_node_id!, indicators } : undefined,
+    condition: {
+      closeOnLeft: leftIsClose, operator: rule.operator, threshold: rule.threshold ?? null,
+      holdsWhileTrue: rule.emit_direction === "bullish" && rule.else_direction === "bearish" && sizeConfig.exit_on_bearish,
+    },
     orderKind: kind.data,
     aiEnabled: Boolean(ai),
     aiModel: ai ? aiModel : undefined,

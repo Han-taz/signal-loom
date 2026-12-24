@@ -185,6 +185,38 @@ describe("saving and opening", () => {
     await waitFor(() => expect(name()).toBe("Taken"));
   });
 
+  it("browses strategies by category and search, opens one and explains it", async () => {
+    const { user, name } = await openExpert();
+    const browse = async () => {
+      await user.click(screen.getByRole("button", { name: "전략 둘러보기" }));
+      return within(await screen.findByTestId("preset-picker"));
+    };
+    const cards = (picker: Awaited<ReturnType<typeof browse>>) =>
+      picker.queryAllByTestId(/^preset-/).map((card: HTMLElement) => card.dataset.testid);
+
+    let picker = await browse();
+    expect(cards(picker)).toHaveLength(STRATEGY_PRESETS.length);
+    await user.click(picker.getByRole("button", { name: /^손절·익절/ }));
+    expect(cards(picker)).toEqual(STRATEGY_PRESETS.filter(({ category }) => category === "guard").map(({ key }) => `preset-${key}`));
+    await user.type(picker.getByRole("searchbox"), "없는전략");
+    expect(picker.getByRole("status")).toHaveTextContent(/맞는 전략이 없어요/);
+    await user.clear(picker.getByRole("searchbox"));
+    await user.type(picker.getByRole("searchbox"), "오닐 미국");
+    await user.click(picker.getByTestId("preset-us-pltr-oneil-breakout"));
+
+    expect(screen.queryByTestId("preset-picker")).not.toBeInTheDocument();
+    expect(name()).toMatch(/팔란티어 오닐식 돌파/);
+    expect(screen.getByRole("combobox", { name: /^실행 정책/ })).toHaveValue("APPROVAL_REQUIRED");
+    expect(screen.getByTestId("expert-summary")).toHaveTextContent(/50일 최고가.*8% 내리거나 20% 오르면/);
+    expect(screen.getByTestId("run-backtest-btn")).toBeEnabled();
+
+    await user.type(screen.getByLabelText("전략 이름"), "!");
+    picker = await browse();
+    await user.click(picker.getByTestId("preset-krx-sma-crossover"));
+    await user.click(await screen.findByTestId("unsaved-discard"));
+    await waitFor(() => expect(name()).toBe("삼성전자 SMA 추세 추종"));
+  });
+
   it("asks before opening another strategy over unsaved changes", async () => {
     const { user, server, load, name } = await openExpert();
     await load("mine");

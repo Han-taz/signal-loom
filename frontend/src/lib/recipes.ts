@@ -1,5 +1,7 @@
+import { compactDecimal } from "@/lib/format";
 import { STOCKS, type PlainRules } from "@/lib/plain-strategy";
 import { SymbolSchema, type SymbolId } from "@/lib/schemas";
+import type { PresetCategory } from "@/lib/strategy-library";
 import { STRATEGY_PRESETS } from "@/lib/workflow-graph";
 import { WorkflowGraphSchema, type ExecutionPolicy, type WorkflowGraph } from "@/lib/workflow-schemas";
 
@@ -9,117 +11,191 @@ export const PACES = [
   { key: "fast", pair: [1, 3], single: [1] },
 ] as const;
 
-export type StrategyTechniqueKey =
-  | "sma_cross"
-  | "rsi_reversion"
-  | "bollinger_reversion"
-  | "macd_momentum"
-  | "turtle_breakout"
-  | "dip_buy"
-  | "disparity_reversion"
-  | "momentum";
+type TechniqueReading = readonly [indicator: string, period: number];
 
-export interface StrategyTechniqueMeta {
-  key: StrategyTechniqueKey;
-  labelKo: string;
-  labelEn: string;
-  hintKo: string;
-  hintEn: string;
-  supportsPace: boolean;
+/** One comparison: buys while it is true and sells everything when it is not. */
+interface TechniqueRule {
+  /** `null` reads the daily close. */
+  readonly left: TechniqueReading | null;
+  readonly operator: "gt" | "gte" | "lt" | "lte";
+  readonly right: TechniqueReading | string;
+  readonly lookback: number;
 }
 
-export const STRATEGY_TECHNIQUES: readonly StrategyTechniqueMeta[] = [
+interface TechniqueSpec {
+  readonly key: string;
+  readonly category: PresetCategory;
+  readonly labelKo: string;
+  readonly labelEn: string;
+  readonly hintKo: string;
+  readonly hintEn: string;
+  /** The periods follow the chosen pace, so any period still counts as this technique. */
+  readonly supportsPace: boolean;
+  readonly rule: TechniqueRule;
+}
+
+export const STRATEGY_TECHNIQUES = [
   {
     key: "sma_cross",
+    category: "trend",
     labelKo: "골든크로스 추세 추종 (SMA)",
     labelEn: "Golden Cross Trend (SMA)",
-    hintKo: "단기 이동평균이 장기 이동평균 위로 올라오면 매수, 내려가면 청산",
-    hintEn: "Buy when short SMA rises above long SMA, exit when below",
+    hintKo: "단기 이동평균이 장기 이동평균보다 높으면 매수, 같거나 낮아지면 전부 매도",
+    hintEn: "Buy while the short average is above the long average, sell all when it is not",
     supportsPace: true,
+    rule: { left: ["sma", 2], operator: "gt", right: ["sma", 5], lookback: 20 },
   },
   {
-    key: "rsi_reversion",
-    labelKo: "RSI 과매도 저점 매수",
-    labelEn: "RSI Oversold Reversion",
-    hintKo: "14일 RSI가 35 이하로 과매도되면 저점 매수, 회복 시 청산",
-    hintEn: "Buy oversold dips when RSI(14) <= 35, exit on recovery",
+    key: "ema_cross",
+    category: "trend",
+    labelKo: "지수평균 추세 추종 (EMA 12·26)",
+    labelEn: "EMA Trend (12/26)",
+    hintKo: "최근 가격에 더 무게를 둔 12일 평균이 26일 평균보다 높으면 매수, 같거나 낮아지면 전부 매도",
+    hintEn: "Buy while the 12-day EMA is above the 26-day EMA, sell all when it is not",
     supportsPace: false,
+    rule: { left: ["ema", 12], operator: "gt", right: ["ema", 26], lookback: 104 },
   },
   {
-    key: "bollinger_reversion",
-    labelKo: "볼린저 밴드 하단 반등 (%B)",
-    labelEn: "Bollinger Band Lower Bounce (%B)",
-    hintKo: "주가가 20일 볼린저 밴드 하단(%B ≤ 0.20)에 닿으면 반등 매수",
-    hintEn: "Buy near 20-day Bollinger lower band (%B <= 0.20)",
+    key: "price_above_60",
+    category: "trend",
+    labelKo: "60일선 위에서만 보유",
+    labelEn: "Hold Above the 60-Day Line",
+    hintKo: "종가가 60일 평균보다 높으면 매수, 60일 평균 이하로 내려오면 전부 매도",
+    hintEn: "Buy while the close is above its 60-day average, sell all at or below it",
     supportsPace: false,
+    rule: { left: null, operator: "gt", right: ["sma", 60], lookback: 62 },
   },
   {
     key: "macd_momentum",
+    category: "trend",
     labelKo: "MACD 추세 전환 (12/26/9)",
     labelEn: "MACD Momentum Shift (12/26/9)",
-    hintKo: "MACD 히스토그램이 0선 위로 양전하면 매수, 음전 시 손절·익절",
-    hintEn: "Enter when MACD histogram turns positive, exit when negative",
+    hintKo: "MACD 히스토그램이 0보다 크면 매수, 0 이하면 전부 매도",
+    hintEn: "Buy while the MACD histogram is above 0, sell all at 0 or below",
     supportsPace: false,
-  },
-  {
-    key: "turtle_breakout",
-    labelKo: "터틀 20일 신고가 돌파 (돈치안)",
-    labelEn: "Turtle 20-Day Breakout (Donchian)",
-    hintKo: "종가가 최근 20일 최고가를 돌파하면 추세 탑승 (리처드 데니스 기법)",
-    hintEn: "Classic Turtle breakout when close exceeds prior 20-day high",
-    supportsPace: false,
-  },
-  {
-    key: "dip_buy",
-    labelKo: "고점 대비 -7% 눌림목 매수",
-    labelEn: "Buy the Dip (-7% Drawdown)",
-    hintKo: "최근 20일 고점 대비 -7% 이하로 조정받으면 저가 분할 매수",
-    hintEn: "Buy pullbacks >= 7% below the 20-day rolling peak",
-    supportsPace: false,
-  },
-  {
-    key: "disparity_reversion",
-    labelKo: "20일 이격도 과매도 반등 (-5%)",
-    labelEn: "SMA Disparity Reversion (-5%)",
-    hintKo: "20일 평균보다 -5% 이상 벌어지면 과매도 반등을 노려 매수",
-    hintEn: "Buy when price drops >= 5% below its 20-day moving average",
-    supportsPace: false,
+    rule: { left: ["macd_hist", 12], operator: "gt", right: "0", lookback: 60 },
   },
   {
     key: "momentum",
-    labelKo: "단기 모멘텀 돌파 (+1.5%)",
+    category: "trend",
+    labelKo: "단기 모멘텀 (+1.5%)",
     labelEn: "Short-Term Momentum (+1.5%)",
-    hintKo: "단기 수익률 모멘텀이 +1.5%를 넘으면 상승세 탑승",
-    hintEn: "Ride short-term momentum when return exceeds +1.5%",
+    hintKo: "단기 수익률이 1.5%를 넘으면 매수, 1.5% 이하면 전부 매도",
+    hintEn: "Buy while the short-term return is above 1.5%, sell all at 1.5% or below",
     supportsPace: true,
+    rule: { left: ["momentum_pct", 3], operator: "gt", right: "0.015", lookback: 20 },
   },
-] as const;
+  {
+    key: "momentum_60",
+    category: "trend",
+    labelKo: "3개월 절대 모멘텀 (60일)",
+    labelEn: "3-Month Absolute Momentum (60-Day)",
+    hintKo: "최근 60거래일 수익률이 0%보다 높으면 매수, 0% 이하면 전부 매도",
+    hintEn: "Buy while the 60-day return is above 0%, sell all at 0% or below",
+    supportsPace: false,
+    rule: { left: ["momentum_pct", 60], operator: "gt", right: "0", lookback: 62 },
+  },
+  {
+    key: "rsi_trend",
+    category: "trend",
+    labelKo: "RSI 50 위 상승 추세",
+    labelEn: "RSI Above 50 Trend",
+    hintKo: "14일 RSI가 50을 넘으면 매수, 50 이하면 전부 매도",
+    hintEn: "Buy while the 14-day RSI is above 50, sell all at 50 or below",
+    supportsPace: false,
+    rule: { left: ["rsi", 14], operator: "gt", right: "50", lookback: 98 },
+  },
+  {
+    key: "rsi_reversion",
+    category: "reversion",
+    labelKo: "RSI 과매도 저점 매수",
+    labelEn: "RSI Oversold Reversion",
+    hintKo: "14일 RSI가 35 이하면 매수, 35를 넘어 회복하면 전부 매도",
+    hintEn: "Buy while the 14-day RSI is at or below 35, sell all once it recovers above 35",
+    supportsPace: false,
+    rule: { left: ["rsi", 14], operator: "lte", right: "35", lookback: 40 },
+  },
+  {
+    key: "rsi2_reversion",
+    category: "reversion",
+    labelKo: "RSI(2) 초단기 과매도",
+    labelEn: "RSI(2) Very Short-Term Dip",
+    hintKo: "2일 RSI가 10 이하면 매수, 10을 넘으면 전부 매도. 보통 며칠 안에 팔아요",
+    hintEn: "Buy while the 2-day RSI is at or below 10, sell all above 10. Usually held for days",
+    supportsPace: false,
+    rule: { left: ["rsi", 2], operator: "lte", right: "10", lookback: 30 },
+  },
+  {
+    key: "bollinger_reversion",
+    category: "reversion",
+    labelKo: "볼린저 밴드 하단 반등 (%B)",
+    labelEn: "Bollinger Band Lower Bounce (%B)",
+    hintKo: "종가가 20일 볼린저 밴드 하단 근처(%B 0.20 이하)면 매수, 0.20을 넘으면 전부 매도",
+    hintEn: "Buy near the 20-day lower Bollinger band (%B at or below 0.20), sell all above 0.20",
+    supportsPace: false,
+    rule: { left: ["bollinger_pct_b", 20], operator: "lte", right: "0.20", lookback: 40 },
+  },
+  {
+    key: "disparity_reversion",
+    category: "reversion",
+    labelKo: "20일 이격도 과매도 반등 (-5%)",
+    labelEn: "SMA Disparity Reversion (-5%)",
+    hintKo: "종가가 20일 평균보다 5% 이상 낮으면 매수, 차이가 5% 안으로 줄면 전부 매도",
+    hintEn: "Buy while the close is 5% or more below its 20-day average, sell all once the gap is smaller",
+    supportsPace: false,
+    rule: { left: ["disparity_pct", 20], operator: "lte", right: "-0.05", lookback: 40 },
+  },
+  {
+    key: "turtle_breakout",
+    category: "breakout",
+    labelKo: "터틀 20일 신고가 돌파 (돈치안)",
+    labelEn: "Turtle 20-Day Breakout (Donchian)",
+    hintKo: "종가가 직전 20일 최고가를 넘으면 매수, 넘지 못한 날 전부 매도",
+    hintEn: "Buy while the close is above the prior 20-day high, sell all when it is not",
+    supportsPace: false,
+    rule: { left: null, operator: "gt", right: ["donchian_high", 20], lookback: 40 },
+  },
+  {
+    key: "bollinger_ride",
+    category: "breakout",
+    labelKo: "볼린저 상단 밴드 타기 (%B)",
+    labelEn: "Bollinger Upper Band Ride (%B)",
+    hintKo: "종가가 20일 볼린저 밴드 상단 근처(%B 0.80 이상)면 매수, 0.80보다 낮아지면 전부 매도",
+    hintEn: "Buy near the 20-day upper Bollinger band (%B at or above 0.80), sell all below 0.80",
+    supportsPace: false,
+    rule: { left: ["bollinger_pct_b", 20], operator: "gte", right: "0.80", lookback: 40 },
+  },
+  {
+    key: "dip_buy",
+    category: "dip",
+    labelKo: "고점 대비 -7% 눌림목 매수",
+    labelEn: "Buy the Dip (-7% Drawdown)",
+    hintKo: "최근 20일 고점보다 7% 이상 낮으면 매수, 차이가 7% 안으로 줄면 전부 매도",
+    hintEn: "Buy while the close is 7% or more below the 20-day high, sell all once the gap is smaller",
+    supportsPace: false,
+    rule: { left: ["drawdown_pct", 20], operator: "lte", right: "-0.07", lookback: 40 },
+  },
+] as const satisfies readonly TechniqueSpec[];
 
+export type StrategyTechniqueKey = (typeof STRATEGY_TECHNIQUES)[number]["key"];
+
+/** The technique whose rule is exactly the one configured. An edited rule is a custom one. */
 export function detectTechnique(rules: PlainRules): StrategyTechniqueKey | null {
-  const inds = rules.windows?.indicators;
-  if (!inds?.length) return null;
-  if (inds.length === 2 && inds[0]?.indicator === "sma" && inds[1]?.indicator === "sma") {
-    return "sma_cross";
-  }
-  switch (inds[0]?.indicator) {
-    case "rsi":
-      return "rsi_reversion";
-    case "bollinger_pct_b":
-    case "bollinger_lower":
-      return "bollinger_reversion";
-    case "macd_hist":
-      return "macd_momentum";
-    case "donchian_high":
-      return "turtle_breakout";
-    case "drawdown_pct":
-      return "dip_buy";
-    case "disparity_pct":
-      return "disparity_reversion";
-    case "momentum_pct":
-      return "momentum";
-    default:
-      return null;
-  }
+  const { condition, windows } = rules;
+  if (!condition?.holdsWhileTrue || !windows) return null;
+  const technique = STRATEGY_TECHNIQUES.find((spec) => {
+    const { left, operator, right }: TechniqueRule = spec.rule;
+    const readings = [left, right].filter((side): side is TechniqueReading => side !== null && typeof side !== "string");
+    return condition.closeOnLeft === (left === null)
+      && condition.operator === operator
+      && (typeof right === "string"
+        ? condition.threshold !== null && compactDecimal(condition.threshold) === compactDecimal(right)
+        : condition.threshold === null)
+      && windows.indicators.length === readings.length
+      && readings.every(([indicator, period], index) => windows.indicators[index]?.indicator === indicator
+        && (spec.supportsPace || windows.indicators[index]?.period === period));
+  });
+  return technique?.key ?? null;
 }
 
 export function currentPace(rules: PlainRules) {
@@ -175,55 +251,9 @@ export function buildTechniqueGraph(
     return aiModel !== null ? withAiGuard(graph, aiModel) : graph;
   }
 
-  if (technique === "turtle_breakout") {
-    const graph = WorkflowGraphSchema.parse({
-      schema_version: 1,
-      id: baseId,
-      name: baseName,
-      description: `${symbol.exchange}:${symbol.ticker} · ${meta.hintKo}`,
-      execution_policy: policy,
-      nodes: [
-        { id: "data", type: "ohlcv_data", config: { symbol: { ...symbol }, lookback: 40 }, ui_position: { x: 40, y: 120 } },
-        { id: "dc_high", type: "indicator", config: { source_node_id: "data", indicator: "donchian_high", period: 20 }, ui_position: { x: 300, y: 180 } },
-        {
-          id: "signal",
-          type: "condition_filter",
-          config: {
-            left_node_id: "data",
-            left_field: "latest_close",
-            operator: "gt",
-            right_node_id: "dc_high",
-            right_field: "value",
-            emit_direction: "bullish",
-            else_direction: "bearish",
-          },
-          ui_position: { x: 560, y: 120 },
-        },
-        { id: "sizer", type: "position_sizer", config: { signal_node_id: "signal", sizing_mode: "percent_of_equity", equity_fraction: fraction, exit_on_bearish: true }, ui_position: { x: 820, y: 120 } },
-        { id: "intent", type: "order_intent", config: { source_node_id: "sizer", order_kind: orderKind }, ui_position: { x: 1080, y: 120 } },
-      ],
-      edges: [
-        { id: "e-d-dc", source: "data", target: "dc_high" },
-        { id: "e-d-sig", source: "data", target: "signal" },
-        { id: "e-dc-sig", source: "dc_high", target: "signal" },
-        { id: "e-sig-sz", source: "signal", target: "sizer" },
-        { id: "e-sz-in", source: "sizer", target: "intent" },
-      ],
-    });
-    return aiModel !== null ? withAiGuard(graph, aiModel) : graph;
-  }
-
-  const singleSpecs: Record<
-    Exclude<StrategyTechniqueKey, "sma_cross" | "momentum" | "turtle_breakout">,
-    { lookback: number; indicator: string; period: number; operator: "gt" | "gte" | "lt" | "lte"; threshold: string }
-  > = {
-    rsi_reversion: { lookback: 40, indicator: "rsi", period: 14, operator: "lte", threshold: "35" },
-    bollinger_reversion: { lookback: 40, indicator: "bollinger_pct_b", period: 20, operator: "lte", threshold: "0.20" },
-    macd_momentum: { lookback: 60, indicator: "macd_hist", period: 12, operator: "gt", threshold: "0" },
-    dip_buy: { lookback: 40, indicator: "drawdown_pct", period: 20, operator: "lte", threshold: "-0.07" },
-    disparity_reversion: { lookback: 40, indicator: "disparity_pct", period: 20, operator: "lte", threshold: "-0.05" },
-  };
-  const spec = singleSpecs[technique];
+  const { left, operator, right, lookback }: TechniqueRule = meta.rule;
+  const readings = [left, right].filter((side): side is TechniqueReading => side !== null && typeof side !== "string");
+  const readingId = ([indicator, period]: TechniqueReading) => `${indicator}_${period}`;
   const graph = WorkflowGraphSchema.parse({
     schema_version: 1,
     id: baseId,
@@ -231,15 +261,20 @@ export function buildTechniqueGraph(
     description: `${symbol.exchange}:${symbol.ticker} · ${meta.hintKo}`,
     execution_policy: policy,
     nodes: [
-      { id: "data", type: "ohlcv_data", config: { symbol: { ...symbol }, lookback: spec.lookback }, ui_position: { x: 40, y: 120 } },
-      { id: "ind", type: "indicator", config: { source_node_id: "data", indicator: spec.indicator, period: spec.period }, ui_position: { x: 300, y: 120 } },
+      { id: "data", type: "ohlcv_data", config: { symbol: { ...symbol }, lookback }, ui_position: { x: 40, y: 120 } },
+      ...readings.map((reading, index) => ({
+        id: readingId(reading),
+        type: "indicator",
+        config: { source_node_id: "data", indicator: reading[0], period: reading[1] },
+        ui_position: { x: 300, y: 120 + index * 140 },
+      })),
       {
         id: "signal",
         type: "condition_filter",
         config: {
-          left_node_id: "ind",
-          operator: spec.operator,
-          threshold: spec.threshold,
+          ...(left ? { left_node_id: readingId(left) } : { left_node_id: "data", left_field: "latest_close" }),
+          operator,
+          ...(typeof right === "string" ? { threshold: right } : { right_node_id: readingId(right), right_field: "value" }),
           emit_direction: "bullish",
           else_direction: "bearish",
         },
@@ -249,10 +284,13 @@ export function buildTechniqueGraph(
       { id: "intent", type: "order_intent", config: { source_node_id: "sizer", order_kind: orderKind }, ui_position: { x: 1080, y: 120 } },
     ],
     edges: [
-      { id: "e-d-i", source: "data", target: "ind" },
-      { id: "e-i-s", source: "ind", target: "signal" },
-      { id: "e-s-z", source: "signal", target: "sizer" },
-      { id: "e-z-i", source: "sizer", target: "intent" },
+      ...readings.flatMap((reading) => [
+        { id: `e-data-${readingId(reading)}`, source: "data", target: readingId(reading) },
+        { id: `e-${readingId(reading)}-signal`, source: readingId(reading), target: "signal" },
+      ]),
+      ...(left ? [] : [{ id: "e-data-signal", source: "data", target: "signal" }]),
+      { id: "e-signal-sizer", source: "signal", target: "sizer" },
+      { id: "e-sizer-intent", source: "sizer", target: "intent" },
     ],
   });
   return aiModel !== null ? withAiGuard(graph, aiModel) : graph;
