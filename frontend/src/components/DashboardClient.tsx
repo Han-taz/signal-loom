@@ -230,7 +230,7 @@ export function DashboardClient({
       {safety.status?.kill_switch.active && (
         <Alert tone="error">{messages.killSwitch.statusActive} · {safety.status.kill_switch.reason}</Alert>
       )}
-      <section className="sl-hero-card p-6">
+      <section className="sl-hero-card p-6 max-sm:p-4">
         <VStack gap={5}>
           <HStack wrap="wrap" align="center" justify="between" gap={3}>
             <VStack gap={2}>
@@ -481,7 +481,7 @@ export function DashboardClient({
                             {messages.orderStatus[ord.status]}
                           </Badge>
                         </TableCell>
-                        <TableCell className={`text-xs text-muted-foreground ${ord.broker_order_id ? "font-mono" : ""}`}>
+                        <TableCell className={`text-xs text-muted-foreground max-sm:col-span-full ${ord.broker_order_id ? "font-mono" : ""}`}>
                           {ord.broker_order_id ??
                             (ord.rejection_reason
                               ? humanizeRiskReasons(ord.rejection_reason, { locale, currency: ordCurrency }).join(" ")
@@ -614,7 +614,7 @@ function EquityCard({ currency, balance }: { currency: "KRW" | "USD"; balance?: 
   const domestic = currency === "KRW";
   const sign = decimalSign(balance?.daily_pnl ?? "0");
   return (
-    <div className="sl-wallet-tile p-5">
+    <div className="sl-wallet-tile p-5 max-sm:p-4">
       <div className="sl-tabular space-y-4">
         <div className="flex items-center justify-between gap-2">
           <HStack align="center" gap={2}>

@@ -127,11 +127,11 @@ export function SleepDigestCard({
       <VStack gap={4}>
         <HStack justify="between" align="center" gap={2}>
           <HStack gap={2} align="center">
-            <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-backtest-border bg-backtest-surface text-backtest">
+            <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-backtest-border bg-backtest-surface text-backtest">
               <Moon size={16} aria-hidden="true" />
             </span>
             <VStack gap={0.5}>
-              <HStack gap={2} align="center">
+              <HStack gap={2} align="center" wrap="wrap">
                 <Heading level={3}>{t.heading}</Heading>
                 <Badge variant="info" label={`${digest.kst_date} KST`} />
               </HStack>
@@ -229,7 +229,7 @@ export function SleepDigestCard({
                       key={row.receipt_id}
                       className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface p-2.5 text-xs"
                     >
-                      <HStack gap={2} align="center">
+                      <HStack gap={2} align="center" wrap="wrap">
                         <Badge variant={badge.variant} label={badge.label} />
                         <span className="font-semibold text-foreground">
                           {row.symbol.exchange}:{row.symbol.ticker}
@@ -239,7 +239,7 @@ export function SleepDigestCard({
                         </span>
                       </HStack>
 
-                      <HStack gap={3} align="center" className="sl-tabular">
+                      <HStack gap={3} align="center" wrap="wrap" className="sl-tabular">
                         {row.reference_price && row.morning_price ? (
                           <span className="text-muted-foreground">
                             {t.reference} {row.reference_price} → {t.morning} {row.morning_price}

@@ -856,7 +856,7 @@ export function StudioClient({ apiClient, initialQuery }: StudioClientProps) {
           </div>
         </div>
       </div>
-      <div className={splitCopilot ? "grid gap-4 xl:grid-cols-[minmax(0,1fr)_390px]" : ""}>
+      <div className={splitCopilot ? "grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_390px]" : ""}>
       <Card padding={5}>
         <div className="space-y-5">
           <div className="grid gap-3 md:grid-cols-[2fr_1fr_1fr]">
@@ -950,7 +950,7 @@ export function StudioClient({ apiClient, initialQuery }: StudioClientProps) {
         </div>
       </Card>
       {splitCopilot && (
-        <div className="h-[720px] xl:sticky xl:top-20" data-testid="studio-split-copilot">
+        <div className="h-[720px] max-sm:order-first max-sm:h-[80dvh] xl:sticky xl:top-20" data-testid="studio-split-copilot">
           <CopilotPanel
             client={client}
             title={ko ? "전략 함께 만들기 (전문가 A2UI)" : "Co-create Workflow (A2UI)"}

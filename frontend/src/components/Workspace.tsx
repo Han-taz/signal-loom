@@ -195,7 +195,7 @@ export function Workspace({ page, safety, children }: WorkspaceProps) {
         height="auto"
         content={
           <div className="sl-workspace">
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface px-3 py-2">
+            <div className="sl-safety-bar flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface px-3 py-2">
               <div className="flex flex-wrap items-center gap-2">
                 <TradingModeBadge mode={safety.status?.trading_mode ?? null} />
                 <SleepModeControl />

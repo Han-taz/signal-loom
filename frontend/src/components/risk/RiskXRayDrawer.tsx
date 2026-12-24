@@ -141,7 +141,7 @@ export function RiskXRayDrawer({
               ) : (
                 <ShieldQuestion size={16} />
               )}
-              <span>{healthLabel(report.health_status, isKo)}</span>
+              <span className="shrink-0">{healthLabel(report.health_status, isKo)}</span>
               <span className="font-normal text-foreground">
                 {isKo ? report.health_summary_ko : report.health_summary_en}
               </span>
@@ -182,7 +182,7 @@ export function RiskXRayDrawer({
           />
         </TabList>
 
-        <div className="min-h-0 flex-1 overflow-y-auto pb-4">
+        <div className="min-h-0 flex-1 overflow-y-auto pb-4 max-sm:flex-none max-sm:overflow-visible">
           {activeTab === "stress" ? (
             <div id="risk-xray-panel-stress" role="tabpanel">
               {report ? (

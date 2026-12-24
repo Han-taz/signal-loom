@@ -42,7 +42,7 @@ export function AlertDialogContent({
           <AlertDialogOverlay />
           <AlertDialogPrimitive.Content
             className={cn(
-              "fixed top-1/2 left-1/2 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border-strong bg-surface p-5 shadow-xl focus:outline-none",
+              "fixed top-1/2 left-1/2 z-50 max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border-strong overflow-y-auto bg-surface p-5 shadow-xl focus:outline-none",
               className,
             )}
             {...props}

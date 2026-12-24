@@ -206,12 +206,12 @@ export function RadarBriefingStrip({
     <section
       aria-label={ko ? "오늘의 기회 레이더" : "Today's opportunity radar"}
       data-testid="radar-briefing-strip"
-      className="rounded-xl border border-border-strong bg-surface p-5"
+      className="rounded-xl border border-border-strong bg-surface p-5 max-sm:p-4"
     >
       <VStack gap={4}>
         <HStack align="center" justify="between" wrap="wrap" gap={3}>
           <HStack align="center" gap={2} wrap="wrap">
-            <span className="sl-icon-pill bg-surface-elevated text-foreground">
+            <span className="sl-icon-pill bg-surface-elevated text-foreground max-sm:hidden!">
               <Radar size={18} />
             </span>
             <VStack gap={1}>
@@ -379,7 +379,7 @@ export function RadarBriefingStrip({
                           {sig.sector_ko ? ` · ${sig.sector_ko}` : ""}
                         </Text>
                       </VStack>
-                      <span className="sl-tabular rounded-md border border-paper-border bg-paper-surface px-2 py-1 text-xs font-semibold text-paper">
+                      <span className="sl-tabular shrink-0 rounded-md border border-paper-border bg-paper-surface px-2 py-1 text-xs font-semibold text-paper">
                         {ko ? `${sig.score}점` : `Score ${sig.score}`}
                       </span>
                     </HStack>
