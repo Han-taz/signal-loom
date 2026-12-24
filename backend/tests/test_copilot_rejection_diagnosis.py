@@ -13,6 +13,7 @@ from app.db.store import StateStore
 from app.domain.models import Symbol, TradingMode
 from app.domain.receipts import DecisionOutcome, DecisionReceipt, ExecutionChannel, ReasonCode
 from app.main import create_app
+from tests.test_api import StubBroker
 
 NOW = datetime(2026, 12, 14, 1, 0, tzinfo=UTC)
 
@@ -41,7 +42,8 @@ async def _seed_receipt(
 
 def _diagnose(db_path: Path, *, message: str, locale: str) -> list[str]:
     cfg = Settings(trading_mode=TradingMode.PAPER, database_path=db_path, llm_api_base_url="")
-    with TestClient(create_app(settings=cfg, start_scheduler=False)) as client:
+    app = create_app(settings=cfg, broker=StubBroker(), start_scheduler=False)
+    with TestClient(app) as client:
         resp = client.post(
             "/api/v1/copilot/turn", json={"message": message, "page": "/", "locale": locale}
         )
