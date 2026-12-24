@@ -1,5 +1,5 @@
 import { STOCKS, type PlainRules } from "@/lib/plain-strategy";
-import type { SymbolId } from "@/lib/schemas";
+import { SymbolSchema, type SymbolId } from "@/lib/schemas";
 import { STRATEGY_PRESETS } from "@/lib/workflow-graph";
 import { WorkflowGraphSchema, type ExecutionPolicy, type WorkflowGraph } from "@/lib/workflow-schemas";
 
@@ -355,6 +355,44 @@ export function recipeForSymbol(
     if (node.type === "condition_filter") delete node.config.rationale;
   }
   return aiModel !== null ? withAiGuard(graph, aiModel) : graph;
+}
+
+export interface StudioQuery {
+  stock?: string | string[];
+  ticker?: string | string[];
+  exchange?: string | string[];
+  technique?: string | string[];
+}
+
+/**
+ * Resolves the `/studio` link contract. A bare ticker must be a built-in stock; any other
+ * stock needs its exchange. Values it cannot honor set `rejected` so the page can say so
+ * instead of presenting the starter recipe as the requested strategy.
+ */
+export function recipeFromQuery(query: StudioQuery): { graph: WorkflowGraph; rejected: boolean } {
+  const ticker = firstParam(query.stock) ?? firstParam(query.ticker);
+  const exchange = firstParam(query.exchange);
+  const requestedTechnique = firstParam(query.technique);
+  const technique = STRATEGY_TECHNIQUES.find(({ key }) => key === requestedTechnique)?.key;
+
+  const known = STOCKS.find((item) => item.ticker === (ticker ?? STOCKS[0].ticker)
+    && (exchange === undefined || item.exchange === exchange));
+  const custom = ticker && /^[A-Z0-9.-]+$/.test(ticker) ? SymbolSchema.safeParse({ exchange, ticker }) : null;
+  const symbol: SymbolId | undefined = known
+    ? { exchange: known.exchange, ticker: known.ticker }
+    : custom?.data;
+  if (!symbol) return { graph: recipeFor(), rejected: true };
+
+  return {
+    graph: technique
+      ? buildTechniqueGraph(technique, symbol, "DRY_RUN", "0.10", null, known?.ko)
+      : recipeForSymbol(symbol),
+    rejected: requestedTechnique !== undefined && !technique,
+  };
+}
+
+function firstParam(value: string | string[] | undefined): string | undefined {
+  return (Array.isArray(value) ? value[0] : value) || undefined;
 }
 
 export function recipeFor(

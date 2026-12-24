@@ -276,6 +276,7 @@ export function BudgetAndLimitsTab({
 
   const requiresReason = confirmAction === "update" && diffAnalysis.loosened;
   const reasonTooShort = requiresReason && auditReason.trim().length < 4;
+  const nothingToSave = confirmAction === "update" && diffAnalysis.diffs.length === 0;
 
   async function handleConfirmSubmit() {
     if (!limits) return;
@@ -805,7 +806,7 @@ export function BudgetAndLimitsTab({
             <Button
               type="button"
               variant={diffAnalysis.loosened ? "danger" : "primary"}
-              disabled={saving || reasonTooShort}
+              disabled={saving || reasonTooShort || nothingToSave}
               data-testid="risk-limits-confirm-submit"
               onClick={() => void handleConfirmSubmit()}
             >

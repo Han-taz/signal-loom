@@ -827,6 +827,14 @@ class StateStore:
             return None
         return (str(row["graph_json"]), int(row["revision"]), str(row["updated_at_utc"]))
 
+    async def get_workflow_created_at(self, workflow_id: str) -> datetime | None:
+        conn = self._require_conn()
+        async with conn.execute(
+            "SELECT created_at_utc FROM workflows WHERE id = ?", (workflow_id,)
+        ) as cur:
+            row = await cur.fetchone()
+        return datetime.fromisoformat(str(row["created_at_utc"])) if row is not None else None
+
     async def get_workflow_json(self, workflow_id: str) -> str | None:
         rec = await self.get_workflow_record(workflow_id)
         return rec[0] if rec is not None else None
@@ -961,6 +969,11 @@ class StateStore:
         market_hours_only: bool,
         execution_policy: str,
     ) -> dict[str, object]:
+        """Create or update a schedule.
+
+        ``created_at_utc`` marks when the schedule was bound to its current workflow, so binding
+        an existing ``schedule_id`` to a different workflow restarts it.
+        """
         conn = self._require_conn()
         now = datetime.now(UTC).isoformat()
         await conn.execute(
@@ -970,6 +983,11 @@ class StateStore:
                 market_hours_only, execution_policy, created_at_utc, updated_at_utc
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(schedule_id) DO UPDATE SET
+                created_at_utc = CASE
+                    WHEN strategy_schedules.workflow_id = excluded.workflow_id
+                    THEN strategy_schedules.created_at_utc
+                    ELSE excluded.created_at_utc
+                END,
                 workflow_id = excluded.workflow_id,
                 name = excluded.name,
                 enabled = excluded.enabled,

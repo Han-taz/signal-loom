@@ -26,21 +26,33 @@ function fmtNum(raw: string | null | undefined, maxFrac = 2): string {
 function fmtPctRatio(raw: string | null | undefined): string {
   if (!raw) return "";
   try {
-    return percent(raw);
+    return percent(raw, 2);
   } catch {
     return raw;
   }
 }
 
+/** Rounds both sides, unless rounding would make an unequal comparison read as "20% > 20%". */
+function fmtPctPair(
+  observed: string | null | undefined,
+  limit: string | null | undefined,
+): [string, string] {
+  const rounded: [string, string] = [fmtPctRatio(observed), fmtPctRatio(limit)];
+  return observed && limit && rounded[0] === rounded[1]
+    ? [percent(observed), percent(limit)]
+    : rounded;
+}
+
 function fmtUnitValue(
   raw: string | null | undefined,
   unit: RiskCheckItem["unit"],
+  locale: ReceiptLocale,
 ): string {
   if (!raw) return "";
   if (unit === "ratio") return fmtPctRatio(raw);
   if (unit === "krw") return formatMoney(raw, "KRW");
   if (unit === "usd") return formatMoney(raw, "USD");
-  if (unit === "qty") return `${fmtNum(raw, 0)}주`;
+  if (unit === "qty") return locale === "ko" ? `${fmtNum(raw)}주` : `${fmtNum(raw)} shares`;
   return raw;
 }
 
@@ -162,8 +174,7 @@ export function formatReceiptHeadline(
   }
 
   if (code === "RISK_SYMBOL_WEIGHT") {
-    const limitPct = fmtPctRatio(p.limit);
-    const obsPct = fmtPctRatio(p.observed);
+    const [obsPct, limitPct] = fmtPctPair(p.observed, p.limit);
     if (limitPct) {
       return locale === "ko"
         ? obsPct
@@ -175,7 +186,7 @@ export function formatReceiptHeadline(
 
   if (code === "RISK_ORDER_NOTIONAL" && p.limit) {
     const unit = p.unit === "usd" ? "usd" : "krw";
-    const limitStr = fmtUnitValue(p.limit, unit);
+    const limitStr = fmtUnitValue(p.limit, unit, locale);
     return locale === "ko"
       ? `1회 주문 한도(${limitStr}) 초과로 보류`
       : `Order exceeds single-order limit (${limitStr})`;
@@ -215,27 +226,52 @@ export function formatReceiptHeadline(
   return locale === "ko" ? entry.ko : entry.en;
 }
 
+/** Neutral rule names for checks that passed; REASON_FALLBACK_LABELS describes the failure. */
+const RISK_CHECK_NAMES: Partial<Record<ReasonCode, { ko: string; en: string }>> = {
+  RISK_KILL_SWITCH: { ko: "긴급 정지(Kill Switch) 상태", en: "Kill Switch status" },
+  RISK_SYMBOL_BLOCKED: { ko: "거래 제한 종목 여부", en: "Blocked-symbol list" },
+  RISK_SYMBOL_NOT_WHITELISTED: { ko: "허용 종목 여부", en: "Allowed-symbol list" },
+  RISK_MARKET_CLOSED: { ko: "정규장 운영 시간", en: "Regular market hours" },
+  RISK_ORDER_NOTIONAL: { ko: "1회 주문 금액 한도", en: "Single-order amount limit" },
+  RISK_DAILY_LOSS: { ko: "일일 손실 한도", en: "Daily loss limit" },
+  RISK_MAX_DRAWDOWN: { ko: "최대 낙폭(MDD) 한도", en: "Max drawdown limit" },
+  RISK_INSUFFICIENT_CASH: { ko: "주문 가능 현금", en: "Available cash" },
+  RISK_SYMBOL_WEIGHT: { ko: "한 종목 비중 한도", en: "Single-symbol weight limit" },
+  RISK_OPEN_ORDER_EXPOSURE: { ko: "미체결 주문 포함 한도", en: "Open-order exposure limit" },
+  RISK_INSUFFICIENT_POSITION: { ko: "매도 가능 수량", en: "Sellable quantity" },
+  RISK_MISSING_BALANCE: { ko: "통화별 잔고 정보", en: "Currency balance data" },
+  RISK_NON_POSITIVE_EQUITY: { ko: "총 자산 평가액", en: "Total equity" },
+  SLEEP_MODE_CAPPED: { ko: "수면모드 수량 한도", en: "Sleep Mode size limit" },
+  SLEEP_MODE_BLOCKED: { ko: "수면모드 보호 시간", en: "Sleep Mode window" },
+  MACRO_BLACKOUT_BLOCKED: { ko: "주요 거시 이벤트 보호 구간", en: "Macro event blackout" },
+};
+
+/** Rules the backend passes only strictly below the limit, so equality already fails. */
+const STRICT_LIMIT_RULES: ReadonlySet<ReasonCode> = new Set(["RISK_DAILY_LOSS", "RISK_MAX_DRAWDOWN"]);
+
 export function formatRiskCheck(
   check: RiskCheckItem,
   locale: ReceiptLocale = "ko",
 ): { label: string; summary: string; passed: boolean } {
-  const base = REASON_FALLBACK_LABELS[check.rule_code];
-  const label = locale === "ko" ? base.ko : base.en;
-  const obs = fmtUnitValue(check.observed, check.unit);
-  const lim = fmtUnitValue(check.limit, check.unit);
+  const { passed } = check;
+  const failure = REASON_FALLBACK_LABELS[check.rule_code];
+  const name = passed
+    ? (RISK_CHECK_NAMES[check.rule_code] ?? { ko: "안전 점검 항목", en: "Safety check" })
+    : failure;
+  const [obs, lim] =
+    check.unit === "ratio"
+      ? fmtPctPair(check.observed, check.limit)
+      : [
+          fmtUnitValue(check.observed, check.unit, locale),
+          fmtUnitValue(check.limit, check.unit, locale),
+        ];
+  const strict = STRICT_LIMIT_RULES.has(check.rule_code);
+  const cmp = passed ? (strict ? "<" : "≤") : strict ? "≥" : ">";
 
-  if (obs && lim) {
-    const cmp = check.passed ? "≤" : ">";
-    return {
-      label,
-      summary: `${obs} ${cmp} ${lim}`,
-      passed: check.passed,
-    };
-  }
   return {
-    label,
-    summary: check.detail || (check.passed ? (locale === "ko" ? "통과" : "Pass") : (locale === "ko" ? "차단" : "Blocked")),
-    passed: check.passed,
+    label: name[locale],
+    summary: obs && lim ? `${obs} ${cmp} ${lim}` : check.detail,
+    passed,
   };
 }
 
@@ -258,11 +294,21 @@ export function formatDivergenceStory(
   };
 }
 
+function koreaDate(iso: string): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Seoul",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date(iso));
+}
+
 export function formatCounterfactualVerdict(
   report: CounterfactualReport,
   locale: ReceiptLocale = "ko",
 ): { headline: string; subtext: string; tone: "profit" | "loss" | "neutral" } {
   if (report.insufficient_data) {
+    const start = koreaDate(report.window_start_utc);
     return {
       headline:
         locale === "ko"
@@ -270,8 +316,8 @@ export function formatCounterfactualVerdict(
           : "Not enough historical bars for a reliable comparison yet",
       subtext:
         locale === "ko"
-          ? "최소 2거래일 이상의 일봉 시세가 쌓이면 평행우주 복기가 활성화됩니다."
-          : "At least 2 trading bars are required to compute a factual counterfactual curve.",
+          ? `전략을 만들기 전 기간은 실제로 거래할 수 없었으므로 비교하지 않습니다. 비교 시작일(${start}) 이후 쌓인 시세는 ${report.bar_count}개이고, 최소 2개가 필요합니다.`
+          : `Days before the strategy existed are left out because it could not have traded then. ${report.bar_count} price bars exist since ${start} (KST); at least 2 are needed.`,
       tone: "neutral",
     };
   }
@@ -299,6 +345,20 @@ export function formatCounterfactualVerdict(
     };
   }
   if (sign < 0) {
+    const intervened = Object.values(report.intervention_counts).some((count) => count > 0);
+    if (!intervened) {
+      return {
+        headline:
+          locale === "ko"
+            ? `실제 결과가 전략 복기보다 ${money} (${pctAbs}%p) 높았습니다`
+            : `Actual results finished ${money} (${pctAbs}%p) ahead of the strategy replay`,
+        subtext:
+          locale === "ko"
+            ? "같은 기간의 실제 체결 결과와 전략 복기를 비교한 차이입니다."
+            : "Difference between actual fills and the strategy replay over the same window.",
+        tone: "loss",
+      };
+    }
     return {
       headline:
         locale === "ko"

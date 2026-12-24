@@ -26,7 +26,7 @@ import { useCallback, useMemo, useState } from "react";
 import {
   buildStudioHandoffUrl,
   formatSignedPct,
-  RADAR_SIGNAL_LABELS_KO,
+  RADAR_SIGNAL_LABELS,
 } from "@/components/radar/RadarBriefingStrip";
 import {
   Alert,
@@ -37,16 +37,19 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui";
+import { useI18n } from "@/design-system/i18n";
 import { SignalLoomApiClient, type FetchLike } from "@/lib/api";
 import { decimalSign, formatMoney } from "@/lib/format";
 import { getEvidenceSnapshot } from "@/lib/radar-api";
 import type {
+  ConditionEvaluation,
   EvidenceSnapshot,
   RadarBriefingResponse,
   RadarMarketFilter,
   RadarSignal,
   RadarSignalKind,
 } from "@/lib/radar-schemas";
+import { orderCurrency, riskRejectionMessage } from "@/lib/risk-reason";
 import type { OrderIntentRequest, OrderRecord } from "@/lib/schemas";
 
 const ALL_SIGNAL_KINDS: readonly RadarSignalKind[] = [
@@ -59,13 +62,16 @@ const ALL_SIGNAL_KINDS: readonly RadarSignalKind[] = [
   "macd_turn",
 ];
 
-const OPERATOR_LABELS_KO: Record<string, string> = {
-  gt: ">",
-  gte: "≥",
-  lt: "<",
-  lte: "≤",
-  crosses_above: "상향 돌파",
-  crosses_below: "하향 돌파",
+const OPERATOR_LABELS: Record<
+  ConditionEvaluation["operator"],
+  Record<"ko" | "en", string>
+> = {
+  gt: { ko: ">", en: ">" },
+  gte: { ko: "≥", en: "≥" },
+  lt: { ko: "<", en: "<" },
+  lte: { ko: "≤", en: "≤" },
+  crosses_above: { ko: "상향 돌파", en: "crosses above" },
+  crosses_below: { ko: "하향 돌파", en: "crosses below" },
 };
 
 export interface RadarDrawerProps {
@@ -95,6 +101,8 @@ export function RadarDrawer({
   baseUrl,
   apiClient,
 }: RadarDrawerProps) {
+  const { locale } = useI18n();
+  const ko = locale === "ko";
   const [marketFilter, setMarketFilter] = useState<RadarMarketFilter>("all");
   const [kindFilter, setKindFilter] = useState<RadarSignalKind | "all">("all");
 
@@ -160,13 +168,15 @@ export function RadarDrawer({
         setEvidenceError(
           err instanceof Error
             ? err.message
-            : "근거 스냅샷을 불러오지 못했습니다.",
+            : ko
+              ? "근거 스냅샷을 불러오지 못했습니다."
+              : "Could not load the evidence snapshot.",
         );
       } finally {
         setLoadingEvidenceHash(null);
       }
     },
-    [baseUrl, evidenceCache, expandedEvidenceHash, fetchImpl],
+    [baseUrl, evidenceCache, expandedEvidenceHash, fetchImpl, ko],
   );
 
   const handlePracticeOrderSubmit = useCallback(
@@ -188,7 +198,9 @@ export function RadarDrawer({
           ? { kind: "market" }
           : { kind: "limit", limit_price: signal.latest_close },
         reference_price: signal.latest_close,
-        rationale: `Market Radar 1주 연습 주문 (${RADAR_SIGNAL_LABELS_KO[signal.signal_kind]})`,
+        rationale: ko
+          ? `Market Radar 1주 연습 주문 (${RADAR_SIGNAL_LABELS.ko[signal.signal_kind]})`
+          : `Market Radar 1-share practice order (${RADAR_SIGNAL_LABELS.en[signal.signal_kind]})`,
       };
 
       try {
@@ -203,9 +215,12 @@ export function RadarDrawer({
         setOrderResult({ hash: signal.evidence_hash, record });
       } catch (err) {
         setOrderError(
-          err instanceof Error
-            ? err.message
-            : "연습 주문 제출에 실패했습니다.",
+          riskRejectionMessage(err, { locale, currency: orderCurrency(signal.symbol) }) ??
+            (err instanceof Error
+              ? err.message
+              : ko
+                ? "연습 주문 제출에 실패했습니다."
+                : "The practice order could not be submitted."),
         );
       } finally {
         setSubmittingOrder(false);
@@ -215,6 +230,8 @@ export function RadarDrawer({
       apiClient,
       baseUrl,
       fetchImpl,
+      ko,
+      locale,
       onSubmitPracticeOrder,
       safetyBlocked,
       submittingOrder,
@@ -222,8 +239,12 @@ export function RadarDrawer({
   );
 
   const scanSubtitle = briefing?.scan
-    ? `총 ${briefing.total_signals}개 신호 · ${briefing.scan.symbols_scored}개 종목 분석 완료`
-    : "스캔을 실행하면 오늘의 기회 종목이 정리됩니다";
+    ? ko
+      ? `총 ${briefing.total_signals}개 신호 · ${briefing.scan.symbols_scored}개 종목 분석 완료`
+      : `${briefing.total_signals} signals · ${briefing.scan.symbols_scored} stocks analyzed`
+    : ko
+      ? "스캔을 실행하면 오늘의 기회 종목이 정리됩니다"
+      : "Run a scan to list today's opportunities";
 
   return (
     <Drawer
@@ -231,12 +252,12 @@ export function RadarDrawer({
       onOpenChange={onOpenChange}
       side="end"
       width={640}
-      label="오늘의 기회 레이더"
+      label={ko ? "오늘의 기회 레이더" : "Today's opportunity radar"}
       data-testid="radar-drawer"
     >
       <VStack gap={4}>
         <DrawerHeader
-          title="오늘의 기회 레이더"
+          title={ko ? "오늘의 기회 레이더" : "Today's opportunity radar"}
           subtitle={scanSubtitle}
           onOpenChange={onOpenChange}
           endContent={
@@ -244,7 +265,7 @@ export function RadarDrawer({
               <Button
                 size="sm"
                 variant="secondary"
-                label={scanning ? "스캔 중..." : "재스캔"}
+                label={scanning ? (ko ? "스캔 중..." : "Scanning...") : ko ? "재스캔" : "Rescan"}
                 isDisabled={scanning}
                 icon={
                   <RefreshCw
@@ -261,7 +282,9 @@ export function RadarDrawer({
         {safetyBlocked && (
           <Alert role="alert" tone="error" data-testid="radar-safety-blocked-banner">
             {safetyReason ||
-              "긴급 정지(Kill Switch)가 켜져 있거나 안전 상태를 확인할 수 없어 연습 주문이 잠겨 있습니다."}
+              (ko
+                ? "긴급 정지(Kill Switch)가 켜져 있거나 안전 상태를 확인할 수 없어 연습 주문이 잠겨 있습니다."
+                : "Practice orders are locked because the Kill Switch is on or the safety status could not be verified.")}
           </Alert>
         )}
 
@@ -269,19 +292,19 @@ export function RadarDrawer({
           <SegmentedControl
             value={marketFilter}
             onChange={(next) => setMarketFilter(next as RadarMarketFilter)}
-            label="시장 필터"
+            label={ko ? "시장 필터" : "Market filter"}
           >
-            <SegmentedControlItem value="all" label="전체" />
-            <SegmentedControlItem value="kr" label="국내" />
-            <SegmentedControlItem value="us" label="미국" />
-            <SegmentedControlItem value="spillover" label="미국→한국 연동" />
+            <SegmentedControlItem value="all" label={ko ? "전체" : "All"} />
+            <SegmentedControlItem value="kr" label={ko ? "국내" : "Korea"} />
+            <SegmentedControlItem value="us" label={ko ? "미국" : "US"} />
+            <SegmentedControlItem value="spillover" label={ko ? "미국→한국 연동" : "US→Korea spillover"} />
           </SegmentedControl>
 
-          <HStack gap={2} wrap="wrap" align="center" aria-label="신호 유형 필터">
+          <HStack gap={2} wrap="wrap" align="center" aria-label={ko ? "신호 유형 필터" : "Signal type filter"}>
             <Button
               size="sm"
               variant={kindFilter === "all" ? "primary" : "secondary"}
-              label="전체 신호"
+              label={ko ? "전체 신호" : "All signals"}
               aria-pressed={kindFilter === "all"}
               data-testid="radar-filter-chip-all"
               onClick={() => setKindFilter("all")}
@@ -291,7 +314,7 @@ export function RadarDrawer({
                 key={kind}
                 size="sm"
                 variant={kindFilter === kind ? "primary" : "secondary"}
-                label={RADAR_SIGNAL_LABELS_KO[kind]}
+                label={RADAR_SIGNAL_LABELS[locale][kind]}
                 aria-pressed={kindFilter === kind}
                 data-testid={`radar-filter-chip-${kind}`}
                 onClick={() => setKindFilter(kind)}
@@ -306,7 +329,7 @@ export function RadarDrawer({
             className="rounded-lg border border-border bg-surface-elevated p-6 text-center"
           >
             <Text size="sm" color="secondary">
-              선택한 필터 조건에 해당하는 신호가 없습니다.
+              {ko ? "선택한 필터 조건에 해당하는 신호가 없습니다." : "No signals match the selected filters."}
             </Text>
           </div>
         ) : (
@@ -338,7 +361,7 @@ export function RadarDrawer({
                       <VStack gap={1}>
                         <HStack align="center" gap={2} wrap="wrap">
                           <Badge
-                            label={RADAR_SIGNAL_LABELS_KO[sig.signal_kind]}
+                            label={RADAR_SIGNAL_LABELS[locale][sig.signal_kind]}
                             variant={
                               sig.signal_kind === "us_kr_spillover"
                                 ? "info"
@@ -346,24 +369,24 @@ export function RadarDrawer({
                             }
                           />
                           <Badge
-                            label={sig.market === "kr" ? "국내" : "미국"}
+                            label={sig.market === "kr" ? (ko ? "국내" : "Korea") : ko ? "미국" : "US"}
                             variant="neutral"
                           />
                           {sig.is_stale && (
-                            <Badge label="지연 데이터" variant="warning" />
+                            <Badge label={ko ? "지연 데이터" : "Delayed data"} variant="warning" />
                           )}
                         </HStack>
-                        <Heading level={3}>{sig.name_ko}</Heading>
+                        <Heading level={3}>{ko ? sig.name_ko : sig.name_en}</Heading>
                         <Text type="supporting" color="secondary">
                           {sig.symbol.exchange}:{sig.symbol.ticker}
                           {sig.sector_ko ? ` · ${sig.sector_ko}` : ""}
-                          {sig.latest_bar_date ? ` · 기준일 ${sig.latest_bar_date}` : ""}
+                          {sig.latest_bar_date ? ` · ${ko ? "기준일" : "As of"} ${sig.latest_bar_date}` : ""}
                         </Text>
                       </VStack>
 
                       <VStack gap={1} align="end">
                         <span className="sl-tabular rounded-md border border-paper-border bg-paper-surface px-2 py-0.5 text-xs font-semibold text-paper">
-                          {sig.score}점
+                          {ko ? `${sig.score}점` : `Score ${sig.score}`}
                         </span>
                         <span className="sl-tabular text-sm font-semibold text-foreground">
                           {formatMoney(sig.latest_close, currency)}
@@ -388,7 +411,7 @@ export function RadarDrawer({
                         size="sm"
                         variant="primary"
                         href={studioHref}
-                        label="스튜디오로 만들기"
+                        label={ko ? "스튜디오로 만들기" : "Build in Studio"}
                         icon={<Sparkles size={14} />}
                         endContent={<ArrowRight size={13} />}
                         data-testid={`radar-drawer-studio-${sig.symbol.ticker}`}
@@ -396,7 +419,7 @@ export function RadarDrawer({
                       <Button
                         size="sm"
                         variant="secondary"
-                        label="1주 연습 주문"
+                        label={ko ? "1주 연습 주문" : "1-share practice order"}
                         icon={<ShoppingCart size={14} />}
                         data-testid={`radar-practice-toggle-${sig.symbol.ticker}`}
                         onClick={() => {
@@ -409,7 +432,7 @@ export function RadarDrawer({
                       <Button
                         size="sm"
                         variant="ghost"
-                        label={isEvidenceOpen ? "근거 접기" : "근거 보기"}
+                        label={isEvidenceOpen ? (ko ? "근거 접기" : "Hide evidence") : ko ? "근거 보기" : "View evidence"}
                         endContent={
                           isEvidenceOpen ? (
                             <ChevronUp size={14} />
@@ -430,19 +453,22 @@ export function RadarDrawer({
                         <VStack gap={2}>
                           <HStack align="center" justify="between" gap={2} wrap="wrap">
                             <Text size="sm" weight="semibold">
-                              1주 연습 주문 ({sig.name_ko})
+                              {ko ? `1주 연습 주문 (${sig.name_ko})` : `1-share practice order (${sig.name_en})`}
                             </Text>
                             <Badge
-                              label={isKr ? "시장가 · 1주" : "지정가 · 1주"}
+                              label={isKr ? (ko ? "시장가 · 1주" : "Market · 1 share") : ko ? "지정가 · 1주" : "Limit · 1 share"}
                               variant="neutral"
                             />
                           </HStack>
                           <Text type="supporting" color="secondary">
-                            예상 주문 금액:{" "}
+                            {ko ? "예상 주문 금액:" : "Estimated order value:"}{" "}
                             <span className="sl-tabular font-semibold text-foreground">
                               {formatMoney(sig.latest_close, currency)}
                             </span>
-                            {" · "}모든 주문은 RiskManager와 ExecutionEngine을 거쳐 처리됩니다.
+                            {" · "}
+                            {ko
+                              ? "모든 주문은 RiskManager와 ExecutionEngine을 거쳐 처리됩니다."
+                              : "Every order goes through RiskManager and ExecutionEngine."}
                           </Text>
 
                           {safetyBlocked && (
@@ -450,7 +476,9 @@ export function RadarDrawer({
                               <ShieldAlert size={14} />
                               <span>
                                 {safetyReason ||
-                                  "Kill Switch 활성화 상태에서는 주문을 제출할 수 없습니다."}
+                                  (ko
+                                    ? "Kill Switch 활성화 상태에서는 주문을 제출할 수 없습니다."
+                                    : "Orders cannot be submitted while the Kill Switch is on.")}
                               </span>
                             </div>
                           )}
@@ -467,7 +495,7 @@ export function RadarDrawer({
                                 tone="success"
                                 data-testid="radar-practice-order-result"
                               >
-                                서버 접수 완료 · 상태:{" "}
+                                {ko ? "서버 접수 완료 · 상태:" : "Received by server · Status:"}{" "}
                                 {orderResult.record.status} (
                                 {orderResult.record.symbol.exchange}:
                                 {orderResult.record.symbol.ticker})
@@ -478,7 +506,7 @@ export function RadarDrawer({
                             <Button
                               size="sm"
                               variant="ghost"
-                              label="닫기"
+                              label={ko ? "닫기" : "Close"}
                               onClick={() => setPracticeTargetHash(null)}
                             />
                             <Button
@@ -486,8 +514,12 @@ export function RadarDrawer({
                               variant="primary"
                               label={
                                 submittingOrder
-                                  ? "주문 전송 중..."
-                                  : "1주 매수 제출"
+                                  ? ko
+                                    ? "주문 전송 중..."
+                                    : "Submitting..."
+                                  : ko
+                                    ? "1주 매수 제출"
+                                    : "Buy 1 share"
                               }
                               isDisabled={safetyBlocked || submittingOrder}
                               data-testid="radar-practice-order-submit"
@@ -507,7 +539,7 @@ export function RadarDrawer({
                       >
                         {loadingEvidenceHash === sig.evidence_hash ? (
                           <Text type="supporting" color="secondary">
-                            근거 스냅샷을 불러오는 중입니다...
+                            {ko ? "근거 스냅샷을 불러오는 중입니다..." : "Loading the evidence snapshot..."}
                           </Text>
                         ) : evidenceError ? (
                           <Alert role="alert" tone="warning">
@@ -522,7 +554,8 @@ export function RadarDrawer({
                               gap={2}
                             >
                               <Text type="supporting" weight="semibold">
-                                계산 근거 스냅샷 (기준일 {evidence.latest_bar_date || "—"})
+                                {ko ? "계산 근거 스냅샷 (기준일" : "Evidence snapshot (as of"}{" "}
+                                {evidence.latest_bar_date || "—"})
                               </Text>
                               <Text
                                 type="supporting"
@@ -541,10 +574,10 @@ export function RadarDrawer({
                               <Table>
                                 <TableHeader>
                                   <TableRow>
-                                    <TableHead>조건 항목</TableHead>
-                                    <TableHead>측정값</TableHead>
-                                    <TableHead>기준</TableHead>
-                                    <TableHead>판정</TableHead>
+                                    <TableHead>{ko ? "조건 항목" : "Condition"}</TableHead>
+                                    <TableHead>{ko ? "측정값" : "Measured"}</TableHead>
+                                    <TableHead>{ko ? "기준" : "Threshold"}</TableHead>
+                                    <TableHead>{ko ? "판정" : "Result"}</TableHead>
                                   </TableRow>
                                 </TableHeader>
                                 <TableBody>
@@ -555,13 +588,12 @@ export function RadarDrawer({
                                         {cond.left_value ?? "—"}
                                       </TableCell>
                                       <TableCell className="sl-tabular">
-                                        {OPERATOR_LABELS_KO[cond.operator] ??
-                                          cond.operator}{" "}
+                                        {OPERATOR_LABELS[cond.operator][locale]}{" "}
                                         {cond.right_label}
                                       </TableCell>
                                       <TableCell>
                                         <Badge
-                                          label={cond.passed ? "충족" : "미충족"}
+                                          label={cond.passed ? (ko ? "충족" : "Met") : ko ? "미충족" : "Not met"}
                                           variant={
                                             cond.passed ? "success" : "neutral"
                                           }
@@ -576,10 +608,10 @@ export function RadarDrawer({
                               <Table>
                                 <TableHeader>
                                   <TableRow>
-                                    <TableHead>지표</TableHead>
-                                    <TableHead>기간</TableHead>
-                                    <TableHead>현재값</TableHead>
-                                    <TableHead>직전값</TableHead>
+                                    <TableHead>{ko ? "지표" : "Indicator"}</TableHead>
+                                    <TableHead>{ko ? "기간" : "Period"}</TableHead>
+                                    <TableHead>{ko ? "현재값" : "Current"}</TableHead>
+                                    <TableHead>{ko ? "직전값" : "Previous"}</TableHead>
                                   </TableRow>
                                 </TableHeader>
                                 <TableBody>

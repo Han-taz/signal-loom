@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState } from "react";
 
 import {
   COPILOT_CONTEXT_EVENT,
+  COPILOT_FILL_ORDER_EVENT,
   COPILOT_OPEN_EVENT,
   getLatestCopilotContext,
   type CopilotPageContext,
@@ -54,15 +55,21 @@ export function CopilotDrawerButton({
         setOpen(false);
       }
     }
+    // The order form sits behind this drawer on the dashboard; close so the filled draft is visible.
+    function onFillOrder() {
+      if (page === "/") setOpen(false);
+    }
+    window.addEventListener(COPILOT_FILL_ORDER_EVENT, onFillOrder);
     window.addEventListener(COPILOT_CONTEXT_EVENT, onCtx);
     window.addEventListener(COPILOT_OPEN_EVENT, onOpen);
     window.addEventListener("keydown", onKey);
     return () => {
+      window.removeEventListener(COPILOT_FILL_ORDER_EVENT, onFillOrder);
       window.removeEventListener(COPILOT_CONTEXT_EVENT, onCtx);
       window.removeEventListener(COPILOT_OPEN_EVENT, onOpen);
       window.removeEventListener("keydown", onKey);
     };
-  }, []);
+  }, [page]);
 
   return (
     <>

@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 
 import { decimalSign, formatMoney, percent } from "@/lib/format";
 import { RiskApiClient } from "@/lib/risk-api";
+import { humanizeRiskReasons, orderCurrency } from "@/lib/risk-reason";
 import type { RiskHealthStatus, RiskXRayPreviewResponse } from "@/lib/risk-schemas";
 import type { OrderSide, SymbolId } from "@/lib/schemas";
 
@@ -187,7 +188,10 @@ export function OrderRiskPreviewPill({
 
       {!preview.approved && preview.rejection_reasons.length > 0 ? (
         <div className="text-xs font-medium" data-testid="order-risk-preview-reasons">
-          {preview.rejection_reasons.join(" · ")}
+          {humanizeRiskReasons(preview.rejection_reasons, {
+            locale,
+            currency: orderCurrency(symbol),
+          }).join(" ")}
         </div>
       ) : null}
     </div>

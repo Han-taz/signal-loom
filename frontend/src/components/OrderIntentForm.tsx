@@ -18,8 +18,9 @@ import { Alert, Label, Select } from "@/components/ui";
 import { useI18n } from "@/design-system/i18n";
 import type { OrderDraftPayload } from "@/lib/a2ui-schemas";
 import { ApiRequestError, type SignalLoomApiClient } from "@/lib/api";
-import { decimalSign, productMoney } from "@/lib/format";
+import { compactDecimal, decimalSign, productMoney } from "@/lib/format";
 import { stockName } from "@/lib/plain-strategy";
+import { riskRejectionMessage } from "@/lib/risk-reason";
 import {
   DecimalStringSchema,
   OrderIntentRequestSchema,
@@ -29,6 +30,39 @@ import {
   type TradingMode,
 } from "@/lib/schemas";
 import type { SymbolSearchItem } from "@/lib/workflow-schemas";
+
+/** The backend accepts whole shares only (`OrderIntent.quantity`), written as `3` or `3.0`. */
+function quantityProblem(raw: string, ko: boolean): string | null {
+  const value = raw.trim();
+  if (!value) return ko ? "수량을 입력해 주세요." : "Enter a quantity.";
+  if (!DecimalStringSchema.safeParse(value).success) {
+    return ko ? "수량은 숫자로만 입력해 주세요." : "Quantity must be a number.";
+  }
+  if (decimalSign(value) <= 0) return ko ? "수량은 1주 이상이어야 해요." : "Quantity must be at least 1 share.";
+  if (compactDecimal(value).includes(".")) {
+    return ko ? "수량은 1주 단위로만 주문할 수 있어요." : "Quantity must be a whole number of shares.";
+  }
+  return null;
+}
+
+function priceProblem(raw: string, label: string, ko: boolean): string | null {
+  const value = raw.trim();
+  if (!value) {
+    return ko ? `${label}를 입력하거나 현재가를 불러와 주세요.` : `Enter a ${label.toLowerCase()} or load the live price.`;
+  }
+  if (!DecimalStringSchema.safeParse(value).success) {
+    return ko ? `${label}는 쉼표 없이 숫자로만 입력해 주세요.` : `${label} must be a number without commas.`;
+  }
+  if (decimalSign(value) <= 0) return ko ? `${label}는 0보다 커야 해요.` : `${label} must be greater than 0.`;
+  return null;
+}
+
+function tickerProblem(raw: string, ko: boolean): string | null {
+  const length = raw.trim().length;
+  if (length === 0) return ko ? "종목코드를 입력해 주세요." : "Enter a ticker.";
+  if (length > 16) return ko ? "종목코드는 16자 이하여야 해요." : "Ticker must be 16 characters or fewer.";
+  return null;
+}
 
 interface OrderIntentFormProps {
   client?: SignalLoomApiClient;
@@ -100,7 +134,20 @@ export function OrderIntentForm({ client, blocked, mode, onSubmitIntent }: Order
   const price = orderKind === "limit" ? limitPrice.trim() : referencePrice.trim();
   const total = [price, quantity.trim()].every((value) => DecimalStringSchema.safeParse(value).success && decimalSign(value) > 0)
     ? productMoney(price, quantity.trim(), currency) : null;
-  const disabled = blocked || !mode || submitting;
+  const problems = {
+    ticker: tickerProblem(ticker, ko),
+    quantity: quantityProblem(quantity, ko),
+    price: priceProblem(price, orderKind === "limit" ? t.limitPrice : t.referencePrice, ko),
+  };
+  const invalid = Object.values(problems).some((problem) => problem !== null);
+  const disabled = blocked || !mode || submitting || invalid;
+  // An empty or half-typed price ("410.") is a next step, not a mistake, so it is a hint rather
+  // than an announced error.
+  const priceFeedback = !problems.price
+    ? {}
+    : price && !price.endsWith(".")
+      ? { status: { type: "error" as const, message: problems.price } }
+      : { description: problems.price };
 
   function selectSymbol(nextExchange: Exchange, nextTicker: string, displayName: string | null = null) {
     quoteAbort.current?.abort();
@@ -219,7 +266,14 @@ export function OrderIntentForm({ client, blocked, mode, onSubmitIntent }: Order
       const syncHint = ko
         ? " (중복 주문 방지를 위해 동일 주문 키를 유지합니다. 먼저 '체결 동기화'로 접수 여부를 확인하세요.)"
         : " (Keeping the same order key to prevent duplicates. Sync fills before retrying.)";
-      if (err instanceof ApiRequestError) {
+      const rejection = riskRejectionMessage(err, { locale, currency });
+      if (rejection) {
+        setError(rejection);
+        // The server recorded this key as rejected and would replay that result forever. No order
+        // reached the broker, so the next attempt is a new order with a fresh risk check.
+        lastDraftSigRef.current = "";
+        draftRunIdRef.current = `manual-${Date.now()}`;
+      } else if (err instanceof ApiRequestError) {
         const detail = Array.isArray(err.detail)
           ? err.detail.join("; ")
           : err.detail;
@@ -287,7 +341,8 @@ export function OrderIntentForm({ client, blocked, mode, onSubmitIntent }: Order
               </Select>
             </VStack>
 
-            <TextInput id="order-ticker" label={t.ticker} value={ticker} onChange={(value) => selectSymbol(exchange, value)} placeholder={t.tickerPlaceholder} />
+            <TextInput id="order-ticker" label={t.ticker} value={ticker} onChange={(value) => selectSymbol(exchange, value)}
+              description={problems.ticker ?? undefined} placeholder={t.tickerPlaceholder} />
           </Grid>}
           <HStack wrap="wrap" align="center" gap={4}>
             <SegmentedControl label={t.side} value={side} onChange={(value) => setSide(value === "sell" ? "sell" : "buy")}>
@@ -316,12 +371,13 @@ export function OrderIntentForm({ client, blocked, mode, onSubmitIntent }: Order
               </Select>
             </VStack>
 
-            <TextInput id="order-qty" inputMode="decimal" label={t.quantity} value={quantity} onChange={setQuantity} />
+            <TextInput id="order-qty" inputMode="decimal" label={t.quantity} value={quantity} onChange={setQuantity}
+              status={problems.quantity ? { type: "error", message: problems.quantity } : undefined} />
             <VStack gap={2}>
               {orderKind === "limit" ? (
-                <TextInput id="order-limit-price" inputMode="decimal" label={t.limitPrice} value={limitPrice} onChange={(val) => { quoteRevRef.current++; setQuoteAsOf(null); setLimitPrice(val); }} />
+                <TextInput id="order-limit-price" inputMode="decimal" label={t.limitPrice} value={limitPrice} {...priceFeedback} onChange={(val) => { quoteRevRef.current++; setQuoteAsOf(null); setLimitPrice(val); }} />
               ) : (
-                <TextInput id="order-ref-price" inputMode="decimal" label={t.referencePrice} value={referencePrice} onChange={(val) => { quoteRevRef.current++; setQuoteAsOf(null); setReferencePrice(val); }} />
+                <TextInput id="order-ref-price" inputMode="decimal" label={t.referencePrice} value={referencePrice} {...priceFeedback} onChange={(val) => { quoteRevRef.current++; setQuoteAsOf(null); setReferencePrice(val); }} />
               )}
               {client && (
                 <HStack align="center" gap={2} wrap="wrap">

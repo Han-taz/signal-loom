@@ -31,6 +31,7 @@ from app.copilot.a2ui import (
 )
 from app.copilot.agent import run_copilot_agent
 from app.copilot.proposals import WorkflowPatchProposalStore
+from app.copilot.rejection_reasons import describe_rejection
 from app.copilot.skills import SKILL_CATALOG, CopilotSkillSpec
 from app.copilot.tools import (
     TOOL_DEFINITIONS,
@@ -1476,11 +1477,7 @@ class CopilotService:
             ),
             limit=5,
         )
-        reasons: list[str] = []
-        for item in receipts:
-            code = item.primary_reason_code or "rejected"
-            sym = item.symbol or ""
-            reasons.append(f"{sym}: {code}" if sym else code)
+        reasons = [describe_rejection(item, ko=ko) for item in receipts]
         if not reasons:
             reasons = [
                 "최근 거절된 주문 기록이 없어요. (현재 안전 한도: 단일 주문 100만원 / 종목 비중 20% 기본)"

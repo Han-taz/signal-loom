@@ -171,8 +171,10 @@ export function Workspace({ page, safety, children }: WorkspaceProps) {
           }
           endContent={
             <div className="flex items-center gap-2">
-              <CopilotDrawerButton page={page} />
-              <AIProvidersButton />
+              <div className="sl-header-labeled-actions flex items-center gap-2">
+                <CopilotDrawerButton page={page} />
+                <AIProvidersButton />
+              </div>
               <ThemeControls />
             </div>
           }
