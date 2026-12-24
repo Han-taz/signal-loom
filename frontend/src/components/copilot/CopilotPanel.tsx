@@ -547,9 +547,14 @@ export function CopilotPanel({
         active_workflow: context.activeWorkflow ?? null,
       });
       setSurfaces((prev) => applyA2UIEnvelopes(prev, res.surfaces));
+      let replyText = res.reply_text;
       if (res.applied_graph) {
         if (onApplyGraphDirect) onApplyGraphDirect(res.applied_graph);
-        else emitApplyGraph(res.applied_graph);
+        else if (!emitApplyGraph(res.applied_graph)) {
+          replyText = ko
+            ? "변경안을 준비했어요. **스튜디오**를 열면 캔버스에 올라와요. 영구 반영은 [저장]을 눌러 주세요."
+            : "The draft is ready. Open the **Studio** to load it on the canvas, then Save to keep it.";
+        }
       }
       if (res.deleted_workflow_id) {
         if (onWorkflowDeletedDirect) onWorkflowDeletedDirect(res.deleted_workflow_id);
@@ -560,7 +565,7 @@ export function CopilotPanel({
         {
           id: `act-${Date.now()}`,
           role: "assistant",
-          text: res.reply_text,
+          text: replyText,
           surfaceIds: [],
         },
       ]);

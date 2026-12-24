@@ -311,7 +311,8 @@ async function studio(ctx) {
     await capture(phase, canvas);
   };
   await dag('samsung', 'krx-samsung-sma-cross', 6);
-  await page.selectOption('#preset', 'us-aapl-momentum');
+  await page.click('#preset');
+  await page.click(testId('preset-us-aapl-momentum'));
   await dag('aapl', 'us-aapl-momentum', 5);
   const option = await save(ctx);
   await ctx.load(true);

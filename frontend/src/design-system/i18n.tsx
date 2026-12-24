@@ -41,7 +41,6 @@ export interface Messages {
     builder: string;
     canvas: string;
     view: string;
-    add: string;
     edit: string;
     sample: string;
     noSample: string;
@@ -57,7 +56,6 @@ export interface Messages {
     ema: string;
     momentum: string;
     source: string;
-    infer: string;
     left: string;
     leftField: string;
     right: string;
@@ -239,6 +237,8 @@ export interface Messages {
     subtitle: string;
     backToDashboard: string;
     presetsTitle: string;
+    presetsBrowse: string;
+    presetsSearch: string;
     savedTitle: string;
     savedEmpty: string;
     loadSaved: string;
@@ -285,6 +285,26 @@ export interface Messages {
       sizing: string;
       execution: string;
       rebalance: string;
+    };
+    blocks: {
+      add: string;
+      addAfter: string;
+      search: string;
+      noMatch: string;
+      nextHint: string;
+      layout: string;
+      duplicate: string;
+      undo: string;
+      redo: string;
+      fixTitle: string;
+      noticeTitle: string;
+      all: string;
+      any: string;
+      stopLoss: string;
+      takeProfit: string;
+      trailing: string;
+      tranche: string;
+      ports: Record<string, string>;
     };
     scheduler: {
       title: string;
@@ -340,7 +360,6 @@ export const MESSAGES: Record<Locale, Messages> = {
       builder: "간편 빌더",
       canvas: "노드 캔버스",
       view: "편집 방식",
-      add: "노드 추가",
       edit: "선택한 노드 설정",
       sample: "샘플 데이터 · 실시간 아님",
       noSample: "일치하는 샘플이 없습니다. 삼성전자, AAPL, MSFT 중 같은 통화의 종목을 선택하세요.",
@@ -356,7 +375,6 @@ export const MESSAGES: Record<Locale, Messages> = {
       ema: "지수 이동평균",
       momentum: "모멘텀",
       source: "입력 노드",
-      infer: "연결에서 자동 선택",
       left: "기준 지표",
       leftField: "기준 필드",
       right: "비교 지표",
@@ -554,6 +572,8 @@ export const MESSAGES: Record<Locale, Messages> = {
       subtitle: "전략을 선택하고 단계별 설정을 바꿔 성과를 비교하세요.",
       backToDashboard: "대시보드로",
       presetsTitle: "기본 전략 프리셋",
+      presetsBrowse: "전략 둘러보기",
+      presetsSearch: "이름, 종목, 지표로 찾기",
       savedTitle: "저장된 전략",
       savedEmpty: "저장된 전략이 아직 없습니다.",
       loadSaved: "불러오기",
@@ -601,6 +621,26 @@ export const MESSAGES: Record<Locale, Messages> = {
         sizing: "투자 규모",
         execution: "주문",
         rebalance: "리밸런싱",
+      },
+      blocks: {
+        add: "블록 추가",
+        addAfter: "다음 블록 추가",
+        search: "블록 검색 (예: 이동평균, 손절)",
+        noMatch: "맞는 블록이 없어요. 다른 말로 찾아보세요.",
+        nextHint: "고르면 자동으로 연결돼요.",
+        layout: "자동 정렬",
+        duplicate: "복제",
+        undo: "되돌리기",
+        redo: "다시 하기",
+        fixTitle: "저장하기 전에 고칠 점",
+        noticeTitle: "확인할 점",
+        all: "모두 맞을 때",
+        any: "하나라도 맞을 때",
+        stopLoss: "손절",
+        takeProfit: "익절",
+        trailing: "추적 손절",
+        tranche: "분할 매수",
+        ports: { left_node_id: "기준", right_node_id: "비교" },
       },
       scheduler: {
         title: "자동 실행 설정",
@@ -654,7 +694,6 @@ export const MESSAGES: Record<Locale, Messages> = {
       builder: "Guided builder",
       canvas: "Node canvas",
       view: "Editor mode",
-      add: "Add node",
       edit: "Edit selected node",
       sample: "Sample data · Not live",
       noSample: "No matching samples. Choose Samsung, AAPL or MSFT in one currency.",
@@ -670,7 +709,6 @@ export const MESSAGES: Record<Locale, Messages> = {
       ema: "Exponential moving average",
       momentum: "Momentum",
       source: "Input node",
-      infer: "Infer from connection",
       left: "Left input",
       leftField: "Left field",
       right: "Right input",
@@ -868,6 +906,8 @@ export const MESSAGES: Record<Locale, Messages> = {
       subtitle: "Choose a strategy, adjust its steps and compare results.",
       backToDashboard: "Dashboard",
       presetsTitle: "Strategy Presets",
+      presetsBrowse: "Browse strategies",
+      presetsSearch: "Search by name, stock or indicator",
       savedTitle: "Saved Workflows",
       savedEmpty: "No saved workflows yet.",
       loadSaved: "Load",
@@ -915,6 +955,26 @@ export const MESSAGES: Record<Locale, Messages> = {
         sizing: "Sizing",
         execution: "Execution",
         rebalance: "Rebalance",
+      },
+      blocks: {
+        add: "Add block",
+        addAfter: "Add next block",
+        search: "Search blocks (e.g. moving average, stop-loss)",
+        noMatch: "No matching block. Try another word.",
+        nextHint: "It connects automatically.",
+        layout: "Tidy up",
+        duplicate: "Duplicate",
+        undo: "Undo",
+        redo: "Redo",
+        fixTitle: "Fix before saving",
+        noticeTitle: "Worth checking",
+        all: "All must agree",
+        any: "Any one is enough",
+        stopLoss: "Stop-loss",
+        takeProfit: "Take-profit",
+        trailing: "Trailing stop",
+        tranche: "Buy in steps",
+        ports: { left_node_id: "Left", right_node_id: "Right" },
       },
       scheduler: {
         title: "Auto-Trading Scheduler (Paper/Live Loop)",

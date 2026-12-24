@@ -178,6 +178,86 @@ async def test_sec_edgar_guru_tracker_live_cache_and_fallback() -> None:
             await tracker_err.close()
 
 
+def _info_table(*rows: tuple[str, str, str]) -> str:
+    body = "".join(
+        f"<infoTable><nameOfIssuer>{name}</nameOfIssuer><titleOfClass>{title}</titleOfClass>"
+        f"<cusip>{cusip}</cusip><value>1000000</value>"
+        "<shrsOrPrnAmt><sshPrnamt>100</sshPrnamt><sshPrnamtType>SH</sshPrnamtType></shrsOrPrnAmt>"
+        "</infoTable>"
+        for cusip, name, title in rows
+    )
+    return f"<informationTable>{body}</informationTable>"
+
+
+@pytest.mark.asyncio
+async def test_share_classes_of_one_issuer_never_share_a_ticker() -> None:
+    """SEC lists every class under one issuer name; a name alone cannot pick the class."""
+    directory = [
+        [920760, "LENNAR CORP /NEW/", "LEN", "NYSE"],
+        [920760, "LENNAR CORP /NEW/", "LEN-B", "NYSE"],
+        [2078416, "Liberty Live Holdings, Inc.", "LLYVA", "Nasdaq"],
+        [2078416, "Liberty Live Holdings, Inc.", "LLYVB", "OTC"],
+        [2078416, "Liberty Live Holdings, Inc.", "LLYVK", "Nasdaq"],
+        [2057463, "Liberty Capital Corp/NV", "GLIBA", "Nasdaq"],
+        [2057463, "Liberty Capital Corp/NV", "GLIBK", "Nasdaq"],
+        [1109354, "BRUKER CORP", "BRKR", "Nasdaq"],
+        [1109354, "BRUKER CORP", "BRKRP", "Nasdaq"],
+        [831259, "FREEPORT-MCMORAN INC", "FCX", "NYSE"],
+        [313838, "SONY GROUP CORP", "SONY", "NYSE"],
+        [313838, "SONY GROUP CORP", "SNEJF", "OTC"],
+    ]
+    xml = _info_table(
+        ("526057104", "LENNAR CORP", "CL A"),
+        ("526057302", "LENNAR CORP", "CL B"),
+        ("530909100", "LIBERTY LIVE HOLDINGS INC", "COM SER A"),
+        ("530909308", "LIBERTY LIVE HOLDINGS INC", "COM SHS SER C"),
+        ("000000001", "LIBERTY CAPITAL CORP", "COM SER C"),
+        ("116794108", "BRUKER CORP", "COM"),
+        ("116794207", "BRUKER CORP", "6.375 PREF SER A"),
+        ("35671D857", "FREEPORT MCMORAN INC", "CL B"),
+        ("835699307", "SONY GROUP CORP", "SPONSORED ADR"),
+    )
+    base = "https://www.sec.gov/Archives/edgar/data/1067983/000126000002"
+    with respx.mock:
+        respx.get("https://data.sec.gov/submissions/CIK0001067983.json").respond(
+            json={
+                "filings": {
+                    "recent": {
+                        "form": ["13F-HR"],
+                        "filingDate": ["2026-11-16"],
+                        "reportDate": ["2026-09-30"],
+                        "accessionNumber": ["0001-26-000002"],
+                    }
+                }
+            }
+        )
+        respx.get(f"{base}/index.json").respond(
+            json={"directory": {"item": [{"name": "infotable.xml"}]}}
+        )
+        respx.get(f"{base}/infotable.xml").respond(text=xml)
+        respx.get("https://www.sec.gov/files/company_tickers_exchange.json").respond(
+            json={"fields": ["cik", "name", "ticker", "exchange"], "data": directory}
+        )
+        tracker = SecEdgarGuruTracker()
+        try:
+            snap = await tracker.get_holdings("buffett")
+        finally:
+            await tracker.close()
+
+    resolved = {h.cusip: h.symbol.canonical if h.symbol else None for h in snap.holdings}
+    assert resolved == {
+        "526057104": "NYSE:LEN",
+        "526057302": "NYSE:LEN.B",
+        "530909100": "NASDAQ:LLYVA",
+        "530909308": "NASDAQ:LLYVK",
+        "000000001": None,
+        "116794108": "NASDAQ:BRKR",
+        "116794207": None,
+        "35671D857": "NYSE:FCX",
+        "835699307": "NYSE:SONY",
+    }
+
+
 class _DummyBroker:
     name = "kis"
     mode = TradingMode.PAPER

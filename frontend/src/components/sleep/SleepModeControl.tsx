@@ -22,6 +22,8 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
+import { SLEEP_MODE_COPY, type BuySizePresetKey } from "@/components/sleep/sleep-copy";
+import { useI18n } from "@/design-system/i18n";
 import {
   createMacroEvent,
   deleteMacroEvent,
@@ -42,18 +44,17 @@ import type {
 } from "@/lib/sleep-schemas";
 
 const BUY_SIZE_PRESETS: ReadonlyArray<{
-  key: string;
-  label: string;
+  key: BuySizePresetKey;
   policy: SleepActionPolicy;
   multiplier: string;
 }> = [
-  { key: "block_all", label: "0% (매수 차단)", policy: "block_all", multiplier: "0" },
-  { key: "cap_25", label: "25% 축소", policy: "cap_size", multiplier: "0.25" },
-  { key: "cap_50", label: "50% 축소 (권장)", policy: "cap_size", multiplier: "0.50" },
-  { key: "cap_75", label: "75% 축소", policy: "cap_size", multiplier: "0.75" },
+  { key: "block_all", policy: "block_all", multiplier: "0" },
+  { key: "cap_25", policy: "cap_size", multiplier: "0.25" },
+  { key: "cap_50", policy: "cap_size", multiplier: "0.50" },
+  { key: "cap_75", policy: "cap_size", multiplier: "0.75" },
 ];
 
-function presetKeyFor(policy: SleepActionPolicy, multiplier: string): string {
+function presetKeyFor(policy: SleepActionPolicy, multiplier: string): BuySizePresetKey {
   if (policy === "block_all" || Number(multiplier) === 0) {
     return "block_all";
   }
@@ -108,25 +109,26 @@ export interface SleepModePillProps {
 }
 
 export function SleepModePill({ data, onClick }: SleepModePillProps) {
+  const t = SLEEP_MODE_COPY[useI18n().locale];
   const effectiveState = data?.status.effective_state ?? "off";
   const calendarHealth = data?.status.calendar_health ?? "ok";
   const isStale = calendarHealth === "stale_or_empty";
 
   let toneClass = "bg-surface-elevated text-muted-foreground border-border";
-  let label = "수면 방패 OFF";
+  let label = t.pillOff;
   let showLiveDot = false;
 
   if (effectiveState === "active_blackout") {
     toneClass = "bg-danger-surface text-danger-text border-danger-border";
-    label = `매크로 블랙아웃 (${data?.status.active_blackout_event?.kind ?? "MACRO"})`;
+    label = `${t.pillBlackout} (${data?.status.active_blackout_event?.kind ?? "MACRO"})`;
     showLiveDot = true;
   } else if (effectiveState === "active_sleep") {
     toneClass = "bg-backtest-surface text-backtest border-backtest-border";
-    label = "수면 방패 작동중";
+    label = t.pillActive;
     showLiveDot = true;
   } else if (effectiveState === "armed") {
     toneClass = "bg-backtest-surface text-backtest border-backtest-border";
-    label = "수면 방패 대기";
+    label = t.pillArmed;
   }
 
   return (
@@ -154,7 +156,7 @@ export function SleepModePill({ data, onClick }: SleepModePillProps) {
           className="inline-flex items-center gap-1 rounded-full border border-warning-border bg-warning-surface px-1.5 py-0.5 text-[11px] text-warning-text"
         >
           <AlertTriangle size={11} aria-hidden="true" />
-          <span>캘린더 만료</span>
+          <span>{t.calendarExpired}</span>
         </span>
       ) : null}
     </button>
@@ -180,6 +182,7 @@ export function SleepModeDrawer({
   onToggleEvent,
   onDeleteEvent,
 }: SleepModeDrawerProps) {
+  const t = SLEEP_MODE_COPY[useI18n().locale];
   const { config, status, events } = data;
 
   const [draft, setDraft] = useState<SleepModeConfigUpdate>(() => configToUpdate(config));
@@ -216,7 +219,7 @@ export function SleepModeDrawer({
       setError(
         err instanceof Error
           ? err.message
-          : "수면 모드 상태 변경에 실패했습니다. 서버 응답을 확인해 주세요.",
+          : t.toggleFailed,
       );
     } finally {
       setTogglePending(false);
@@ -225,7 +228,7 @@ export function SleepModeDrawer({
 
   async function handleSaveSettings() {
     if (draft.start_kst === draft.end_kst) {
-      setError("시작 시각과 종료 시각은 서로 달라야 합니다.");
+      setError(t.sameTimes);
       return;
     }
     setSavePending(true);
@@ -236,7 +239,7 @@ export function SleepModeDrawer({
         enabled: config.enabled,
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "수면 모드 설정 저장에 실패했습니다.");
+      setError(err instanceof Error ? err.message : t.saveFailed);
     } finally {
       setSavePending(false);
     }
@@ -248,7 +251,7 @@ export function SleepModeDrawer({
     try {
       await onToggleEvent(event.event_id, !event.enabled);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "매크로 이벤트 상태 변경에 실패했습니다.");
+      setError(err instanceof Error ? err.message : t.eventToggleFailed);
     } finally {
       setEventPendingId(null);
     }
@@ -260,7 +263,7 @@ export function SleepModeDrawer({
     try {
       await onDeleteEvent(eventId);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "사용자 이벤트 삭제에 실패했습니다.");
+      setError(err instanceof Error ? err.message : t.eventDeleteFailed);
     } finally {
       setEventPendingId(null);
     }
@@ -270,12 +273,12 @@ export function SleepModeDrawer({
     const trimmedTitle = customTitle.trim();
     const trimmedDate = customDateTimeUtc.trim();
     if (!trimmedTitle || !trimmedDate) {
-      setError("이벤트 이름과 UTC 시각(ISO-8601)을 모두 입력해 주세요.");
+      setError(t.eventFieldsRequired);
       return;
     }
     const parsedDate = new Date(trimmedDate);
     if (Number.isNaN(parsedDate.getTime())) {
-      setError("올바른 날짜/시각 형식을 입력해 주세요 (예: 2026-12-20T21:00:00Z).");
+      setError(t.eventDateInvalid);
       return;
     }
 
@@ -296,7 +299,7 @@ export function SleepModeDrawer({
       setCustomTitle("");
       setCustomDateTimeUtc("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "사용자 이벤트 추가에 실패했습니다.");
+      setError(err instanceof Error ? err.message : t.eventCreateFailed);
     } finally {
       setCreatingEvent(false);
     }
@@ -306,13 +309,13 @@ export function SleepModeDrawer({
     <Drawer
       isOpen={isOpen}
       onOpenChange={onOpenChange}
-      label="수면 모드 야간 방패 설정"
+      label={t.drawerLabel}
       width={460}
       side="end"
     >
       <DrawerHeader
-        title="수면 모드 · 야간 방패"
-        subtitle="한국 투자자 전용 미장 야간 보호 및 매크로 블랙아웃"
+        title={t.title}
+        subtitle={t.subtitle}
         onOpenChange={onOpenChange}
       />
 
@@ -321,13 +324,13 @@ export function SleepModeDrawer({
         <Card padding={4}>
           <HStack justify="between" align="center" gap={3}>
             <VStack gap={1}>
-              <Text weight="semibold">수면 방패 마스터 스위치</Text>
+              <Text weight="semibold">{t.masterSwitch}</Text>
               <Text type="supporting">
-                서버 확인 후에만 상태가 전환돼요 (낙관적 UI 미사용)
+                {t.masterHint}
               </Text>
             </VStack>
             <Switch
-              label="수면 모드 활성화"
+              label={t.enableSleepMode}
               isLabelHidden
               value={config.enabled}
               isLoading={togglePending}
@@ -344,10 +347,9 @@ export function SleepModeDrawer({
         >
           <ShieldCheck size={18} className="mt-0.5 shrink-0" aria-hidden="true" />
           <VStack gap={1}>
-            <Text weight="semibold">손절·익절 매도 주문은 항상 허용돼요</Text>
+            <Text weight="semibold">{t.sellAlwaysAllowed}</Text>
             <Text type="supporting">
-              수면 방패나 FOMC/CPI/NFP 블랙아웃이 켜져 있어도 보유 종목을 지키는 매도(SELL) 주문은
-              절대 차단되거나 축소되지 않아요.
+              {t.sellAlwaysAllowedDetail}
             </Text>
           </VStack>
         </div>
@@ -363,13 +365,11 @@ export function SleepModeDrawer({
             <VStack gap={1}>
               <Text weight="semibold">
                 {status.calendar_health === "stale_or_empty"
-                  ? "내장 매크로 캘린더가 만료되었거나 비어 있어요"
-                  : "내장 매크로 캘린더 만료가 30일 이내로 임박했어요"}
+                  ? t.calendarStaleTitle
+                  : t.calendarExpiringTitle}
               </Text>
               <Text type="supporting">
-                야간 시간 방패와 손절·익절 매도 보호는 정상 작동해요. 자동 FOMC/CPI/NFP 블랙아웃을
-                유지하려면 아래에서 사용자 이벤트를 추가하거나 캘린더 버전을 업데이트해 주세요 (현재:{" "}
-                {status.calendar_version}).
+                {t.calendarDetail} ({t.calendarCurrent}: {status.calendar_version})
               </Text>
             </VStack>
           </div>
@@ -388,9 +388,9 @@ export function SleepModeDrawer({
         {/* Schedule Mode */}
         <Card padding={4}>
           <VStack gap={3}>
-            <Heading level={3}>야간 보호 시간대</Heading>
+            <Heading level={3}>{t.scheduleHeading}</Heading>
             <SegmentedControl
-              label="수면 모드 스케줄 방식"
+              label={t.scheduleMode}
               layout="fill"
               value={draft.schedule_mode}
               onChange={(val) =>
@@ -402,26 +402,25 @@ export function SleepModeDrawer({
             >
               <SegmentedControlItem
                 value="us_market_auto"
-                label="미국 정규장 자동 연동 (추천)"
+                label={t.scheduleAuto}
               />
-              <SegmentedControlItem value="custom_kst" label="직접 시간 지정 (KST)" />
+              <SegmentedControlItem value="custom_kst" label={t.scheduleCustom} />
             </SegmentedControl>
 
             {draft.schedule_mode === "us_market_auto" ? (
               <Text type="supporting" className="sl-tabular">
-                서머타임(EDT) 22:30–05:00 KST, 표준시(EST) 23:30–06:00 KST 및 토요일 새벽(미국
-                금요일장)까지 자동 추적해요.
+                {t.scheduleAutoDetail}
               </Text>
             ) : (
               <HStack gap={3}>
                 <TextInput
-                  label="시작 (KST)"
+                  label={t.startKst}
                   value={draft.start_kst}
                   placeholder="23:00"
                   onChange={(value) => setDraft((prev) => ({ ...prev, start_kst: value }))}
                 />
                 <TextInput
-                  label="종료 (KST)"
+                  label={t.endKst}
                   value={draft.end_kst}
                   placeholder="06:30"
                   onChange={(value) => setDraft((prev) => ({ ...prev, end_kst: value }))}
@@ -430,9 +429,9 @@ export function SleepModeDrawer({
             )}
 
             <VStack gap={2}>
-              <Text weight="semibold">적용 시장</Text>
+              <Text weight="semibold">{t.markets}</Text>
               <SegmentedControl
-                label="적용 시장 선택"
+                label={t.marketsLabel}
                 layout="fill"
                 value={draft.target_markets}
                 onChange={(val) =>
@@ -442,8 +441,8 @@ export function SleepModeDrawer({
                   }))
                 }
               >
-                <SegmentedControlItem value="us_only" label="미국장만 (추천)" />
-                <SegmentedControlItem value="all_markets" label="한국 + 미국 전체" />
+                <SegmentedControlItem value="us_only" label={t.usOnly} />
+                <SegmentedControlItem value="all_markets" label={t.allMarkets} />
               </SegmentedControl>
             </VStack>
           </VStack>
@@ -452,12 +451,12 @@ export function SleepModeDrawer({
         {/* Buy Size Multiplier Presets */}
         <Card padding={4}>
           <VStack gap={3}>
-            <Heading level={3}>야간 신규 매수 한도</Heading>
+            <Heading level={3}>{t.buyLimitHeading}</Heading>
             <Text type="supporting">
-              소수점 주수는 내림(floor) 처리되며 1주 미만으로 줄어들면 안전하게 매수를 차단해요.
+              {t.buyLimitDetail}
             </Text>
             <SegmentedControl
-              label="야간 매수 배수 프리셋"
+              label={t.buyLimitLabel}
               layout="fill"
               value={presetKeyFor(draft.action_policy, draft.buy_size_multiplier)}
               onChange={(selectedKey) => {
@@ -474,7 +473,7 @@ export function SleepModeDrawer({
                 <SegmentedControlItem
                   key={preset.key}
                   value={preset.key}
-                  label={preset.label}
+                  label={t.presets[preset.key]}
                 />
               ))}
             </SegmentedControl>
@@ -487,10 +486,10 @@ export function SleepModeDrawer({
             <HStack justify="between" align="center">
               <HStack gap={2} align="center">
                 <CalendarClock size={16} aria-hidden="true" />
-                <Heading level={3}>FOMC · CPI · NFP 블랙아웃</Heading>
+                <Heading level={3}>{t.blackoutHeading}</Heading>
               </HStack>
               <Switch
-                label="매크로 블랙아웃 활성화"
+                label={t.enableBlackout}
                 isLabelHidden
                 value={draft.macro_blackout_enabled}
                 onChange={(checked) =>
@@ -500,13 +499,13 @@ export function SleepModeDrawer({
             </HStack>
 
             <Text type="supporting">
-              발표 전후 블랙아웃 구간에서는 수량 축소 대신 신규 매수를 전면 차단해요.
+              {t.blackoutDetail}
             </Text>
 
             <VStack gap={2}>
-              <Text weight="semibold">다가오는 주요 일정 (최대 3건)</Text>
+              <Text weight="semibold">{t.upcoming}</Text>
               {upcomingEvents.length === 0 ? (
-                <Text type="supporting">예정된 매크로 일정이 없습니다.</Text>
+                <Text type="supporting">{t.noUpcoming}</Text>
               ) : (
                 upcomingEvents.map((ev) => {
                   const formatted = formatDualZoneTime(ev.scheduled_at_utc);
@@ -530,7 +529,7 @@ export function SleepModeDrawer({
                       </VStack>
                       <HStack gap={1} align="center">
                         <Switch
-                          label={`${ev.title} 활성화`}
+                          label={`${t.enableEvent}: ${ev.title}`}
                           isLabelHidden
                           value={ev.enabled}
                           isDisabled={eventPendingId === ev.event_id}
@@ -540,7 +539,7 @@ export function SleepModeDrawer({
                           <Button
                             size="sm"
                             variant="ghost"
-                            label="이벤트 삭제"
+                            label={t.deleteEvent}
                             isIconOnly
                             icon={<Trash2 size={14} />}
                             isDisabled={eventPendingId === ev.event_id}
@@ -557,28 +556,28 @@ export function SleepModeDrawer({
             {customEvents.length > 0 ? (
               <VStack gap={1}>
                 <Text type="supporting">
-                  등록된 사용자 지정 이벤트: {customEvents.length}건
+                  {t.customEventCount}: {customEvents.length}
                 </Text>
               </VStack>
             ) : null}
 
             {/* Custom Event Form */}
             <VStack gap={2} className="border-t border-border pt-3">
-              <Text weight="semibold">사용자 블랙아웃 일정 추가</Text>
+              <Text weight="semibold">{t.addEventHeading}</Text>
               <TextInput
-                label="이벤트 제목"
-                placeholder="예: NVDA 실적 발표"
+                label={t.eventTitle}
+                placeholder={t.eventTitleExample}
                 value={customTitle}
                 onChange={setCustomTitle}
               />
               <TextInput
-                label="발표 시각 (UTC ISO-8601)"
+                label={t.eventTime}
                 placeholder="2026-12-20T21:00:00Z"
                 value={customDateTimeUtc}
                 onChange={setCustomDateTimeUtc}
               />
               <SegmentedControl
-                label="이벤트 유형"
+                label={t.eventKind}
                 layout="fill"
                 size="sm"
                 value={customKind}
@@ -591,12 +590,12 @@ export function SleepModeDrawer({
               </SegmentedControl>
               <HStack gap={2}>
                 <TextInput
-                  label="사전 차단 (분)"
+                  label={t.preMinutes}
                   value={customPreMinutes}
                   onChange={setCustomPreMinutes}
                 />
                 <TextInput
-                  label="사후 차단 (분)"
+                  label={t.postMinutes}
                   value={customPostMinutes}
                   onChange={setCustomPostMinutes}
                 />
@@ -604,7 +603,7 @@ export function SleepModeDrawer({
               <Button
                 variant="secondary"
                 size="sm"
-                label="일정 추가"
+                label={t.addEvent}
                 icon={<Plus size={14} />}
                 isLoading={creatingEvent}
                 isDisabled={creatingEvent}
@@ -617,12 +616,12 @@ export function SleepModeDrawer({
         <HStack justify="end" gap={2}>
           <Button
             variant="secondary"
-            label="닫기"
+            label={t.close}
             onClick={() => onOpenChange(false)}
           />
           <Button
             variant="primary"
-            label="설정 저장"
+            label={t.save}
             isLoading={savePending}
             isDisabled={savePending}
             onClick={() => void handleSaveSettings()}

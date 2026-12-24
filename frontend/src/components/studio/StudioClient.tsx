@@ -11,18 +11,7 @@ import { TextInput } from "@astryxdesign/core/TextInput";
 import { Tab, TabList } from "@astryxdesign/core/TabList";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
-import {
-  addEdge,
-  Background,
-  Controls,
-  MiniMap,
-  ReactFlow,
-  useEdgesState,
-  useNodesState,
-  type Connection,
-  type NodeTypes,
-} from "@xyflow/react";
-import { ArrowRight, History, ListOrdered, Plus, RotateCcw, Save, Sparkles, Trash2, Undo2, Workflow } from "lucide-react";
+import { ArrowRight, CircleAlert, History, LayoutGrid, Library, ListOrdered, Plus, Redo2, RotateCcw, Save, Sparkles, Trash2, Undo2, Workflow } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
@@ -36,26 +25,34 @@ import { useTradingStatus, Workspace } from "@/components/Workspace";
 import { AI_PROVIDERS_CHANGED_EVENT } from "@/components/settings/AIProvidersPanel";
 import { BacktestPanel, FillsPanel } from "@/components/studio/BacktestPanel";
 import { BacktestStory } from "@/components/studio/BacktestStory";
+import { BlockPalette } from "@/components/studio/BlockPalette";
+import { IssueList } from "@/components/studio/IssueList";
 import { NodeInspector } from "@/components/studio/NodeInspector";
+import { PresetPicker } from "@/components/studio/PresetPicker";
 import { RecipeQuestions, RulePreview } from "@/components/studio/RecipeQuestions";
 import { RobustnessCard } from "@/components/studio/RobustnessCard";
 import { SchedulerPanel } from "@/components/studio/SchedulerPanel";
 import { StrategyDnaBar } from "@/components/studio/StrategyDnaBar";
-import { StrategyNodeCard, summarizeConfig } from "@/components/studio/StrategyNodeCard";
+import { summarizeConfig } from "@/components/studio/StrategyNodeCard";
+import { SaveProblemAlert, UnsavedChangesDialog } from "@/components/studio/StudioPrompts";
+import { useLeaveWarning, useWorkflowDocument } from "@/components/studio/use-workflow-document";
+import { useEditorShortcuts, useWorkflowEditor } from "@/components/studio/use-workflow-editor";
+import { WorkflowCanvas } from "@/components/studio/WorkflowCanvas";
 import { Alert, Label, Select } from "@/components/ui";
 import { useI18n } from "@/design-system/i18n";
 import { ApiRequestError, SignalLoomApiClient } from "@/lib/api";
 import { decimalSign, formatMoney } from "@/lib/format";
-import { stockName, translateStrategy } from "@/lib/plain-strategy";
+import { stockName, translateStrategy, type PlainRules } from "@/lib/plain-strategy";
 import {
   buildTechniqueGraph,
   currentPace,
   detectTechnique,
   PACES,
-  recipeFor,
   recipeForSymbol,
+  recipeFromQuery,
   withAiGuard,
   type StrategyTechniqueKey,
+  type StudioQuery,
 } from "@/lib/recipes";
 import { DecimalStringSchema } from "@/lib/schemas";
 import { refineStrategyDna, verifyStrategyDna } from "@/lib/strategy-dna-api";
@@ -65,21 +62,36 @@ import type {
   StrategyDnaDiffItem,
   StrategySpec,
 } from "@/lib/strategy-dna-schemas";
+import { blocksAfter, buildBlockCatalog, localized, type LocalizedText } from "@/lib/workflow-blocks";
 import {
-  createDefaultConfigForNodeType,
+  autoLayout,
+  contentKey,
+  docFromGraph,
+  duplicateNode,
+  flowOrder,
+  insertBlock,
+  MAX_NODES,
+  portStates,
+  removalProblem,
+  removeNodes,
+  setSources,
+  suggestSource,
+  updateConfig,
+  type EditorDoc,
+} from "@/lib/workflow-editor";
+import {
   flowToWorkflowGraph,
-  NODE_CATEGORY_BY_TYPE,
+  matchingPreset,
+  replayDays,
   resolveGraphSymbols,
-  STRATEGY_PRESETS,
-  workflowGraphToFlow,
-  type StrategyFlowEdge,
-  type StrategyFlowNode,
   resolveSamples,
+  usesStarterSamples,
+  workflowGraphToFlow,
 } from "@/lib/workflow-graph";
+import { ExecutionPolicySchema } from "@/lib/workflow-schemas";
 import type {
   BacktestFillTiming,
   BacktestResult,
-  ExecutionPolicy,
   LlmModelsResponse,
   NodeTypeDescriptor,
   OHLCVBar,
@@ -89,17 +101,14 @@ import type {
   SymbolSearchItem,
   WorkflowGraph,
 } from "@/lib/workflow-schemas";
-
-const NODE_TYPES: NodeTypes = {
-  strategyNode: StrategyNodeCard,
-};
+import { validateDoc } from "@/lib/workflow-validate";
 
 interface StudioClientProps {
   apiClient?: SignalLoomApiClient;
-  initialStock?: string;
+  initialQuery?: StudioQuery;
 }
 
-export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
+export function StudioClient({ apiClient, initialQuery }: StudioClientProps) {
   const { locale, messages } = useI18n();
   const ko = locale === "ko";
   const s = messages.studio;
@@ -110,20 +119,15 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
     [apiClient],
   );
 
-  const initialGraph = useMemo(() => recipeFor(initialStock), [initialStock]);
-  const initialFlow = useMemo(
-    () => workflowGraphToFlow(initialGraph),
+  const { graph: initialGraph, rejected: queryRejected } = useMemo(() => recipeFromQuery(initialQuery ?? {}), [initialQuery]);
+  const initialBarSource = useMemo(
+    () => usesStarterSamples(workflowGraphToFlow(initialGraph).nodes) ? "sample" as const : "kis" as const,
     [initialGraph],
   );
-
-  const [workflowId, setWorkflowId] = useState(initialGraph.id);
-  const [workflowName, setWorkflowName] = useState(initialGraph.name);
-  const [workflowDesc, setWorkflowDesc] = useState(
-    initialGraph.description,
-  );
-  const [executionPolicy, setExecutionPolicy] = useState<ExecutionPolicy>(
-    initialGraph.execution_policy,
-  );
+  const editor = useWorkflowEditor(initialGraph);
+  const { doc, view, selectedId: selectedNodeId, edit, selectNode, undo, redo } = editor;
+  const { meta, nodes } = doc;
+  const { execution_policy: executionPolicy } = meta;
   const safety = useTradingStatus(client);
   const [easy, setEasy] = useState(true);
   const [activating, setActivating] = useState(false);
@@ -134,18 +138,11 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
   useEffect(() => () => activationRequest.current?.abort(), []);
   const [mode, setMode] = useState("guided");
   const [splitCopilot, setSplitCopilot] = useState(false);
-  const [undoStack, setUndoStack] = useState<WorkflowGraph[]>([]);
+  /** The open palette; `after` is the block its pick will follow. */
+  const [palette, setPalette] = useState<{ after: string | null } | null>(null);
+  const [browsing, setBrowsing] = useState(false);
   const [panel, setPanel] = useState("results");
   const [inspect, setInspect] = useState(false);
-  const [revision, setRevision] = useState(0);
-
-  const [nodes, setNodes, onNodesChange] =
-    useNodesState<StrategyFlowNode>(initialFlow.nodes);
-  const [edges, setEdges, onEdgesChange] =
-    useEdgesState<StrategyFlowEdge>(initialFlow.edges);
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(
-    initialFlow.nodes[0]?.id ?? null,
-  );
   const [dnaSpec, setDnaSpec] = useState<StrategySpec | null>(null);
   const [dnaDiff, setDnaDiff] = useState<readonly StrategyDnaDiffItem[]>([]);
   const [dnaSource, setDnaSource] = useState<"llm" | "rule_fallback" | null>(null);
@@ -159,12 +156,13 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
   const [selectedStockLabel, setSelectedStockLabel] = useState<string | null>(null);
   const [savedWorkflows, setSavedWorkflows] = useState<WorkflowGraph[]>([]);
   const [schedules, setSchedules] = useState<StrategySchedule[]>([]);
-  const [saving, setSaving] = useState(false);
-  const [lastSave, setLastSave] = useState<{ key: string; id: string } | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [saveBlocked, setSaveBlocked] = useState(false);
+  /** Shown only while the refused block is still selected in the same strategy version. */
+  const [removalRefusal, setRemovalRefusal] = useState<{ key: string; nodeId: string; text: LocalizedText } | null>(null);
 
   // Backtest state
-  const [barSource, setBarSource] = useState<"sample" | "kis">("sample");
+  const [barSource, setBarSource] = useState<"sample" | "kis">(initialBarSource);
   const [initialCashKrw, setInitialCashKrw] = useState("10000000");
   const [initialCashUsd, setInitialCashUsd] = useState("10000");
   const [fillTiming, setFillTiming] = useState<BacktestFillTiming>("next_open");
@@ -179,17 +177,17 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
   } | null>(null);
   const samples = useMemo(() => resolveSamples(nodes), [nodes]);
   const graphSymbols = useMemo(() => resolveGraphSymbols(nodes), [nodes]);
-  const meta = { id: workflowId, name: workflowName, description: workflowDesc, execution_policy: executionPolicy };
+  const kisDays = replayDays(nodes);
   const config = {
     initial_cash_krw: initialCashKrw.trim(), initial_cash_usd: initialCashUsd.trim(),
     fill_timing: fillTiming, kill_switch_active: killSwitchSim,
   };
-  const graphKey = JSON.stringify({
-    revision, meta,
-    nodes: nodes.map(({ id, data, position }) => ({ id, data, position })),
-    edges: edges.map(({ id, source, sourceHandle, target, targetHandle }) =>
-      ({ id, source, sourceHandle, target, targetHandle })),
-  });
+  const graphKey = `${view}:${contentKey(doc)}`;
+  const catalog = useMemo(() => buildBlockCatalog(nodeCatalog), [nodeCatalog]);
+  const offered = useMemo(() => [...catalog.values()].filter(({ type }) =>
+    !nodeCatalog.length || nodeCatalog.some((item) => item.type === type)), [catalog, nodeCatalog]);
+  const issues = useMemo(() => validateDoc(doc, catalog), [doc, catalog]);
+  const errors = issues.filter(({ severity }) => severity === "error");
   const runKey = graphKey + JSON.stringify({ ...config, barSource });
   const stale = run !== null && run.key !== runKey;
   const result = stale ? null : run?.result ?? null;
@@ -201,7 +199,7 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
   const cash = DecimalStringSchema.safeParse(cashInput).success && decimalSign(cashInput) > 0 ? cashInput : null;
   let graph: WorkflowGraph | null = null;
   try {
-    graph = flowToWorkflowGraph(meta, nodes, edges);
+    graph = flowToWorkflowGraph(meta, nodes, doc.edges);
   } catch {
     graph = null;
   }
@@ -247,37 +245,33 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
     }
   }, [client, messages.errors.apiReachFailed]);
 
-  const applyCopilotGraph = useCallback(
-    (nextGraph: WorkflowGraph) => {
-      const current = flowToWorkflowGraph(
-        {
-          id: workflowId,
-          name: workflowName,
-          description: workflowDesc,
-          execution_policy: executionPolicy,
-        },
-        nodes,
-        edges,
-      );
-      if (current) {
-        setUndoStack((prev) => [...prev.slice(-9), current]);
-      }
-      applySavedWorkflow(nextGraph);
-      if (!resolveSamples(workflowGraphToFlow(nextGraph).nodes)) {
-        setBarSource("kis");
-      }
-    },
-    [nodes, edges, workflowId, workflowName, workflowDesc, executionPolicy, applySavedWorkflow],
-  );
+  const file = useWorkflowDocument(client, editor, refreshCatalogAndSaved);
+  const { forget } = file;
+  useLeaveWarning(file.dirty, ko
+    ? "저장하지 않은 변경이 있어요. 이 화면을 떠날까요?"
+    : "You have unsaved changes. Leave this page?");
 
-  function handleUndoCopilot() {
-    setUndoStack((prev) => {
-      const last = prev[prev.length - 1];
-      if (!last) return prev;
-      applySavedWorkflow(last);
-      return prev.slice(0, -1);
-    });
-  }
+  const matchPriceSource = useCallback((next: WorkflowGraph) => {
+    if (!usesStarterSamples(workflowGraphToFlow(next).nodes)) setBarSource("kis");
+  }, []);
+
+  const { replace } = editor;
+  /** Swaps in a whole strategy as one undoable edit. */
+  const applyGraph = useCallback((next: WorkflowGraph) => {
+    replace(next);
+    setBacktestError(null);
+    setErrorMessage(null);
+  }, [replace]);
+
+  const applyCopilotGraph = useCallback((next: WorkflowGraph) => {
+    applyGraph(next);
+    matchPriceSource(next);
+  }, [applyGraph, matchPriceSource]);
+
+  const handleWorkflowDeleted = useCallback((id: string) => {
+    forget(id);
+    void refreshCatalogAndSaved();
+  }, [forget, refreshCatalogAndSaved]);
 
   useEffect(() => {
     publishCopilotContext({
@@ -293,8 +287,8 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
       const detail = (e as CustomEvent<WorkflowGraph>).detail;
       if (detail) applyCopilotGraph(detail);
     }
-    function onDeleted() {
-      void refreshCatalogAndSaved();
+    function onDeleted(e: Event) {
+      handleWorkflowDeleted((e as CustomEvent<string>).detail);
     }
     window.addEventListener(COPILOT_APPLY_GRAPH_EVENT, onApply);
     window.addEventListener(COPILOT_WORKFLOW_DELETED_EVENT, onDeleted);
@@ -302,7 +296,7 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
       window.removeEventListener(COPILOT_APPLY_GRAPH_EVENT, onApply);
       window.removeEventListener(COPILOT_WORKFLOW_DELETED_EVENT, onDeleted);
     };
-  }, [applyCopilotGraph, refreshCatalogAndSaved]);
+  }, [applyCopilotGraph, handleWorkflowDeleted]);
 
   useEffect(() => {
     void refreshCatalogAndSaved();
@@ -318,42 +312,6 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
     };
   }, [refreshCatalogAndSaved, refreshLlmModels]);
 
-  const onConnect = useCallback(
-    (connection: Connection) => {
-      if (!connection.source || !connection.target) {
-        return;
-      }
-      const edgeId = `e-${connection.source}-${connection.target}-${Date.now()}`;
-      setEdges((eds) =>
-        addEdge(
-          {
-            ...connection,
-            id: edgeId,
-            animated: true,
-          },
-          eds,
-        ),
-      );
-    },
-    [setEdges],
-  );
-
-  function applySavedWorkflow(graph: WorkflowGraph) {
-    const flow = workflowGraphToFlow(graph);
-    setWorkflowId(graph.id);
-    setWorkflowName(graph.name);
-    setWorkflowDesc(graph.description);
-    setExecutionPolicy(graph.execution_policy);
-    setNodes(flow.nodes);
-    setEdges(flow.edges);
-    setSelectedNodeId(flow.nodes[0]?.id ?? null);
-    setRevision((previous) => previous + 1);
-    setInspect(false);
-    setBacktestError(null);
-    setLastSave(null);
-    setErrorMessage(null);
-  }
-
   function handleDnaCompiled(resp: StrategyDnaCompileResponse) {
     if (resp.spec) setDnaSpec(resp.spec);
     setDnaDiff(resp.diff);
@@ -361,7 +319,7 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
     setDnaSummaryKo(resp.summary_ko);
     setDnaWarnings(resp.warnings);
     if (resp.graph) {
-      applySavedWorkflow(resp.graph);
+      applyGraph(resp.graph);
     }
     if (resp.spec) {
       setVerifyingDna(true);
@@ -383,46 +341,44 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
     }
   }
 
-  function handleAddNode(nodeType: string) {
-    const baseName = nodeType.replace(/[^a-z0-9_]/gi, "_");
-    let seq = nodes.length + 1;
-    let candidateId = `${baseName}_${seq}`;
-    const existingIds = new Set(nodes.map((n) => n.id));
-    while (existingIds.has(candidateId)) {
-      seq += 1;
-      candidateId = `${baseName}_${seq}`;
-    }
-
-    const newNode: StrategyFlowNode = {
-      id: candidateId,
-      type: "strategyNode",
-      position: {
-        x: 120 + (nodes.length % 4) * 230,
-        y: 80 + Math.floor(nodes.length / 4) * 140,
-      },
-      data: {
-        nodeType,
-        label: candidateId,
-        category: NODE_CATEGORY_BY_TYPE[nodeType] ?? "data",
-        config: createDefaultConfigForNodeType(nodeType),
-      },
-    };
-    setNodes((prev) => [...prev, newNode]);
-    setMode("canvas");
-    setSelectedNodeId(candidateId);
+  function addBlock(type: string, after: string | null) {
+    const request = after ? { after } : suggestSource(doc, catalog, type, selectedNodeId);
+    const added = insertBlock(doc, catalog, { type, ...request });
+    edit(() => added.doc, { select: added.id });
+    setPalette(null);
     setInspect(true);
   }
 
-  function changePace(key: string, target = rules) {
+  const duplicate = useCallback((id: string | null) => {
+    if (!id || doc.nodes.length >= MAX_NODES) return;
+    const copy = duplicateNode(doc, catalog, id);
+    if (copy) edit(() => copy.doc, { select: copy.id });
+  }, [doc, catalog, edit]);
+  const duplicateSelected = useCallback(() => duplicate(selectedNodeId), [duplicate, selectedNodeId]);
+  const shortcutsOn = !easy && !palette && !browsing && !file.waiting;
+  useEditorShortcuts(shortcutsOn, { undo, redo, duplicate: duplicateSelected });
+
+  function deleteNode(id: string) {
+    const text = removalProblem(doc, catalog, [id]);
+    setRemovalRefusal(text && { key: graphKey, nodeId: id, text });
+    if (!text) edit((current) => removeNodes(current, catalog, [id]));
+  }
+
+  const canAddAfter = useCallback(
+    (type: string) => nodes.length < MAX_NODES && blocksAfter(offered, type).length > 0,
+    [nodes.length, offered],
+  );
+  const addAfter = useCallback((id: string) => setPalette({ after: id }), []);
+
+  function withPace(target: EditorDoc, key: string, windows: PlainRules["windows"]): EditorDoc {
     const pace = PACES.find((item) => item.key === key);
-    const { windows } = target;
-    if (!pace || !windows) return;
-    setNodes((previous) => previous.map((node) => {
-      const period = node.id === windows.left ? (windows.right ? pace.pair[0] : pace.single[0])
-        : node.id === windows.right ? pace.pair[1] : null;
-      if (!period) return node;
-      return { ...node, data: { ...node.data, config: { ...node.data.config, period } } };
-    }));
+    if (!pace || !windows) return target;
+    const left = updateConfig(target, windows.left, { period: windows.right ? pace.pair[0] : pace.single[0] });
+    return windows.right ? updateConfig(left, windows.right, { period: pace.pair[1] }) : left;
+  }
+
+  function changePace(key: string) {
+    edit((current) => withPace(current, key, rules.windows));
   }
 
   function changeSymbol(item: SymbolSearchItem) {
@@ -434,13 +390,10 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
       ? buildTechniqueGraph(currentTech, item.symbol, executionPolicy, rules.fraction ?? "0.10", activeAiModel, displayName)
       : recipeForSymbol(item.symbol, executionPolicy, rules.fraction ?? "0.10", activeAiModel, displayName);
     setSelectedStockLabel(displayName);
-    applySavedWorkflow(preset);
-    if (!keepNonDefaultTech) {
-      changePace(currentPace(rules) ?? "standard", translateStrategy(preset, locale));
-    }
-    if (!resolveSamples(workflowGraphToFlow(preset).nodes)) {
-      setBarSource("kis");
-    }
+    const paced = keepNonDefaultTech ? docFromGraph(preset)
+      : withPace(docFromGraph(preset), currentPace(rules) ?? "standard", translateStrategy(preset, locale).windows);
+    applyGraph(flowToWorkflowGraph(paced.meta, paced.nodes, paced.edges));
+    matchPriceSource(preset);
   }
 
   function changeTechnique(technique: StrategyTechniqueKey) {
@@ -454,33 +407,25 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
       activeAiModel,
       selectedStockLabel ?? undefined,
     );
-    applySavedWorkflow(nextGraph);
-    if (!resolveSamples(workflowGraphToFlow(nextGraph).nodes)) {
-      setBarSource("kis");
-    }
+    applyGraph(nextGraph);
+    matchPriceSource(nextGraph);
   }
 
   function changeAiModel(model: string | null) {
-    if (!graph) return;
-    const updated = withAiGuard(graph, model);
-    const flow = workflowGraphToFlow(updated);
-    setNodes(flow.nodes);
-    setEdges(flow.edges);
-    setRevision((previous) => previous + 1);
+    if (graph) applyGraph(withAiGuard(graph, model));
   }
 
   function resetEasyRules() {
-    const fresh = recipeFor(initialStock);
     setSelectedStockLabel(null);
     setActivation(null);
     setActivationError(null);
-    setBarSource("sample");
-    applySavedWorkflow(fresh);
+    setBarSource(initialBarSource);
+    applyGraph(initialGraph);
   }
 
   function changeAllocation(fraction: string) {
     const sizer = nodes.find(({ data }) => data.nodeType === "position_sizer");
-    if (sizer) handleUpdateNodeConfig(sizer.id, { ...sizer.data.config, equity_fraction: fraction });
+    if (sizer) edit((current) => updateConfig(current, sizer.id, { equity_fraction: fraction }), { tag: "allocation" });
   }
 
   async function activate() {
@@ -512,6 +457,7 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
       if (!schedule.enabled || !schedule.market_hours_only || schedule.workflow_id !== id || schedule.schedule_id !== `watch-${id}`
         || schedule.execution_policy !== executionPolicy || schedule.interval_seconds !== 300) throw new Error(copy.unavailable);
       setActivation({ key: graphKey, schedule });
+      file.markClean();
       await refreshCatalogAndSaved();
     } catch {
       if (signal.aborted) return;
@@ -522,65 +468,44 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
     }
   }
 
-  function handleUpdateNodeConfig(
-    nodeId: string,
-    nextConfig: Record<string, unknown>,
-  ) {
-    setNodes((prev) =>
-      prev.map((n) =>
-        n.id === nodeId
-          ? {
-              ...n,
-              data: {
-                ...n.data,
-                config: nextConfig,
-              },
-            }
-          : n,
-      ),
-    );
+  function handleUpdateNodeConfig(nodeId: string, nextConfig: Record<string, unknown>) {
+    const previous = nodes.find(({ id }) => id === nodeId)?.data.config ?? {};
+    const keys = [...new Set([...Object.keys(previous), ...Object.keys(nextConfig)])]
+      .filter((key) => previous[key] !== nextConfig[key]);
+    const changes = Object.fromEntries(keys.map((key) => [key, nextConfig[key]]));
+    edit((current) => updateConfig(current, nodeId, changes), { tag: `${nodeId}:${keys.join()}` });
   }
 
-  function handleDeleteNode(nodeId: string) {
-    setNodes((prev) => prev.filter((n) => n.id !== nodeId));
-    setEdges((prev) =>
-      prev.filter((e) => e.source !== nodeId && e.target !== nodeId),
-    );
-    if (selectedNodeId === nodeId) {
-      setSelectedNodeId(null);
-    }
+  function handleSetSources(nodeId: string, port: string, sources: string[], settings: Record<string, unknown> = {}) {
+    edit((current) => updateConfig(setSources(current, catalog, nodeId, port, sources), nodeId, settings));
   }
 
-  async function handleSaveWorkflow() {
-    setSaving(true);
+  function changeMeta(changes: Partial<EditorDoc["meta"]>) {
+    edit((current) => ({ ...current, meta: { ...current.meta, ...changes } }), { tag: Object.keys(changes).join() });
+  }
+
+  async function handleSaveWorkflow(): Promise<boolean> {
     setErrorMessage(null);
-    setLastSave(null);
-    try {
-      const graph = flowToWorkflowGraph(meta, nodes, edges);
-      const saved = await client.saveWorkflow(graph);
-      setLastSave({ key: graphKey, id: saved.id });
-      await refreshCatalogAndSaved();
-    } catch (err) {
-      if (err instanceof ApiRequestError) {
-        const detail = Array.isArray(err.detail)
-          ? err.detail.join("; ")
-          : err.detail;
-        setErrorMessage(
-          detail ? `${err.code}: ${detail}` : `${err.code}: ${err.message}`,
-        );
-      } else {
-        setErrorMessage(err instanceof Error ? err.message : s.saveFailed);
-      }
-    } finally {
-      setSaving(false);
+    if (errors.length) {
+      setSaveBlocked(true);
+      if (errors[0]?.nodeId) selectNode(errors[0].nodeId);
+      return false;
     }
+    setSaveBlocked(false);
+    return file.save();
+  }
+
+  async function openSaved(id: string) {
+    setErrorMessage(null);
+    const opened = await file.openSaved(id);
+    if (opened) matchPriceSource(opened);
   }
 
   async function handleDeleteSaved(id: string) {
     setErrorMessage(null);
     try {
       await client.deleteWorkflow(id);
-      setLastSave(null);
+      forget(id);
       await refreshCatalogAndSaved();
     } catch (err) {
       setErrorMessage(
@@ -591,10 +516,15 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
 
   async function handleRunBacktest() {
     if (!canBacktest || runningBacktest) return;
+    if (errors[0]) {
+      setBacktestError(localized(errors[0].text, ko));
+      if (errors[0].nodeId) selectNode(errors[0].nodeId);
+      return;
+    }
     setRunningBacktest(true);
     setBacktestError(null);
     try {
-      const workflow = flowToWorkflowGraph(meta, nodes, edges);
+      const workflow = flowToWorkflowGraph(meta, nodes, doc.edges);
       let barsToRun: OHLCVBar[];
       let resolvedSource: "sample" | "broker" | "cache" = "sample";
 
@@ -602,7 +532,7 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
         if (!graphSymbols) return;
         const responses = await Promise.all(
           graphSymbols.symbols.map((sym) =>
-            client.getMarketBars(sym.exchange, sym.ticker, 120),
+            client.getMarketBars(sym.exchange, sym.ticker, kisDays),
           ),
         );
         barsToRun = responses.flatMap((res) => res.bars);
@@ -682,16 +612,22 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
     [nodes, selectedNodeId],
   );
 
-  const selectedIndex = nodes.findIndex(({ id }) => id === selectedNodeId);
-  const next = nodes[selectedIndex + 1];
+  const shipped = !rules.supported && graph ? matchingPreset(graph) : undefined;
+  const expertSummary = shipped ? (ko ? shipped.summaryKo : shipped.summaryEn) : rules.summary;
+
+  const steps = useMemo(() => flowOrder(doc), [doc]);
+  const next = steps[steps.findIndex(({ id }) => id === selectedNodeId) + 1];
   const inspector = (
-    <NodeInspector key={`${revision}:${selectedNodeId}`} client={client} node={selectedNode}
-      inputs={edges.filter((edge) => edge.target === selectedNodeId).map((edge) => edge.source)}
+    <NodeInspector key={`${view}:${selectedNodeId}`} client={client} node={selectedNode} catalog={catalog}
+      ports={selectedNodeId ? portStates(doc, catalog, selectedNodeId) : []}
+      issues={issues.filter(({ nodeId }) => nodeId !== null && nodeId === selectedNodeId)}
       llmModels={llmModels}
       onRefreshModels={() => void refreshLlmModels(true)}
-      onUpdateConfig={handleUpdateNodeConfig} onDeleteNode={handleDeleteNode} />
+      onUpdateConfig={handleUpdateNodeConfig} onSetSources={handleSetSources} onDuplicateNode={duplicate}
+      onDeleteNode={deleteNode} />
   );
-  const selectedSaved = savedWorkflows.find(({ id }) => id === workflowId);
+  const issueList = <IssueList issues={issues} onSelect={(id) => { selectNode(id); setInspect(true); }} />;
+  const selectedSaved = savedWorkflows.find(({ id }) => id === meta.id);
   const tabs = { results: copy.results, fills: copy.fills, schedules: copy.schedules };
 
   if (easy) {
@@ -720,6 +656,13 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
               label={ko ? "전문가 모드" : "Expert mode"} onClick={() => setEasy(false)} />
           </HStack>
         </HStack>
+        {queryRejected && view === 0 && (
+          <Alert role="status" tone="warning" data-testid="studio-link-rejected">
+            {ko
+              ? "링크의 종목이나 투자 기법을 알 수 없어 기본 규칙을 열었어요. 종목과 기법을 확인해 주세요."
+              : "This link has an unknown stock or technique, so default rules are shown. Check both before you continue."}
+          </Alert>
+        )}
         <StrategyDnaBar
           activeSpec={dnaSpec}
           latestDiff={dnaDiff}
@@ -740,7 +683,7 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
             <RecipeQuestions client={client} rules={rules} policy={executionPolicy} llmModels={llmModels}
               selectedStockLabel={selectedStockLabel}
               onSymbol={changeSymbol} onTechnique={changeTechnique}
-              onPace={changePace} onAllocation={changeAllocation} onPolicy={setExecutionPolicy}
+              onPace={changePace} onAllocation={changeAllocation} onPolicy={(policy) => changeMeta({ execution_policy: policy })}
               onAiModel={changeAiModel} />
           </fieldset>
           <VStack gap={4}>
@@ -759,14 +702,14 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
                     }}
                   >
                     <SegmentedControlItem value="sample" label={ko ? "샘플 시세" : "Sample prices"} />
-                    <SegmentedControlItem value="kis" label={ko ? "실제 KIS 일봉 (120일)" : "Real KIS daily (120d)"} />
+                    <SegmentedControlItem value="kis" label={ko ? `실제 KIS 일봉 (${kisDays}일)` : `Real KIS daily (${kisDays}d)`} />
                   </SegmentedControl>
                 </div>
                 <Text color="secondary" size="sm">
                   {barSource === "kis"
                     ? (ko
-                        ? "한국투자증권 실제 최근 120거래일 일봉(수정주가)으로 계산해요. 과거 결과가 미래 수익을 보장하지는 않아요."
-                        : "Runs on real KIS adjusted daily bars (last 120 trading days). Past results do not guarantee future returns.")
+                        ? `한국투자증권 실제 최근 ${kisDays}거래일 일봉(수정주가)으로 계산해요. 과거 결과가 미래 수익을 보장하지는 않아요.`
+                        : `Runs on real KIS adjusted daily bars (last ${kisDays} trading days). Past results do not guarantee future returns.`)
                     : (!samples
                         ? copy.noSample
                         : ko
@@ -859,49 +802,47 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
             data-testid="toggle-split-copilot"
             onClick={() => setSplitCopilot((prev) => !prev)}
           />
-          {undoStack.length > 0 && (
-            <Button
-              variant="secondary"
-              icon={<Undo2 size={15} />}
-              label={ko ? `되돌리기 (${undoStack.length})` : `Undo (${undoStack.length})`}
-              data-testid="studio-undo-btn"
-              onClick={handleUndoCopilot}
-            />
-          )}
+          <Button isIconOnly variant="ghost" icon={<Undo2 size={16} />} label={s.blocks.undo} tooltip={`${s.blocks.undo} (Ctrl/⌘ Z)`}
+            data-testid="studio-undo-btn" isDisabled={!editor.canUndo} onClick={undo} />
+          <Button isIconOnly variant="ghost" icon={<Redo2 size={16} />} label={s.blocks.redo} tooltip={`${s.blocks.redo} (Ctrl/⌘ Shift Z)`}
+            data-testid="studio-redo-btn" isDisabled={!editor.canRedo} onClick={redo} />
+          {file.dirty && <Badge variant="warning" data-testid="unsaved-badge" label={ko ? "저장 안 됨" : "Unsaved"} />}
           <Button label={ko ? "주린이 모드" : "Easy mode"} data-testid="easy-mode" onClick={() => setEasy(true)} />
-          <Button variant="primary" icon={<Save size={16} />} label={saving ? s.savingWorkflow : s.saveWorkflow}
-            isDisabled={saving} data-testid="save-workflow-btn" onClick={() => void handleSaveWorkflow()} />
+          <Button variant="primary" icon={<Save size={16} />} label={file.saving ? s.savingWorkflow : s.saveWorkflow}
+            isDisabled={file.saving} data-testid="save-workflow-btn" onClick={() => void handleSaveWorkflow()} />
         </HStack>
       </header>
-      <Text data-testid="expert-summary" aria-live="polite" color="secondary">{rules.summary}</Text>
+      <Text data-testid="expert-summary" aria-live="polite" color="secondary">{expertSummary}</Text>
       {errorMessage && <Alert role="alert" tone="error">{errorMessage}</Alert>}
-      {lastSave?.key === graphKey && <Alert role="status" aria-label={s.saveWorkflow} tone="success">
-        {s.savedSuccess} ({lastSave.id})
+      {removalRefusal?.key === graphKey && removalRefusal.nodeId === selectedNodeId && (
+        <Alert role="alert" tone="warning" data-testid="removal-refused">{localized(removalRefusal.text, ko)}</Alert>
+      )}
+      {file.problem && <SaveProblemAlert problem={file.problem} busy={file.saving} onSelect={selectNode}
+        onOpenTheirs={() => void openSaved(meta.id.trim())}
+        onSaveCopy={() => void file.saveCopy(savedWorkflows.map(({ id }) => id), ko ? "(사본)" : "(copy)")}
+        onOverwrite={() => void file.overwrite()} />}
+      {saveBlocked && errors.length > 0 && <Alert role="alert" tone="error">
+        {ko ? `고칠 점이 ${errors.length}개 있어 저장하지 않았어요. 아래 목록을 확인하세요.`
+          : `Not saved: ${errors.length} thing${errors.length > 1 ? "s" : ""} to fix. See the list below.`}
+      </Alert>}
+      {file.saved && <Alert role="status" aria-label={s.saveWorkflow} tone="success">
+        {s.savedSuccess} ({file.saved})
       </Alert>}
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="space-y-1.5">
-          <Label htmlFor="preset">{s.presetsTitle}</Label>
-          <Select id="preset" value="" onChange={({ target }) => {
-            const preset = STRATEGY_PRESETS.find(({ key }) => key === target.value);
-            if (preset) {
-              applySavedWorkflow(preset.graph);
-              if (!resolveSamples(workflowGraphToFlow(preset.graph).nodes)) {
-                setBarSource("kis");
-              }
-            }
-          }}>
-            <option value="" disabled>{s.loadSaved}</option>
-            {STRATEGY_PRESETS.map((preset) => <option key={preset.key} value={preset.key}>
-              {locale === "ko" ? preset.labelKo : preset.labelEn}
-            </option>)}
-          </Select>
+          <p className="text-xs font-medium text-muted-foreground">{s.presetsTitle}</p>
+          <Button id="preset" className="w-full" icon={<Library size={16} />} label={s.presetsBrowse} onClick={() => setBrowsing(true)} />
+          {browsing && <PresetPicker onClose={() => setBrowsing(false)} onPick={(preset) => {
+            setBrowsing(false);
+            file.guard(() => file.openGraph(preset.graph));
+          }} />}
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="saved">{s.savedTitle}</Label>
           <div className="flex gap-2">
             <Select id="saved" disabled={!savedWorkflows.length} value="" onChange={({ target }) => {
-              const saved = savedWorkflows.find(({ id }) => id === target.value);
-              if (saved) applySavedWorkflow(saved);
+              const id = target.value;
+              file.guard(() => void openSaved(id));
             }}>
               <option value="" disabled>{savedWorkflows.length ? s.loadSaved : s.savedEmpty}</option>
               {savedWorkflows.map(({ id, name }) => <option key={id} value={id}>{name} · {id}</option>)}
@@ -919,10 +860,10 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
       <Card padding={5}>
         <div className="space-y-5">
           <div className="grid gap-3 md:grid-cols-[2fr_1fr_1fr]">
-            <TextInput id="wf-name" label={s.workflowNameLabel} value={workflowName} onChange={setWorkflowName} />
-            <TextInput id="wf-id" label={s.workflowIdLabel} value={workflowId} onChange={setWorkflowId} />
+            <TextInput id="wf-name" label={s.workflowNameLabel} value={meta.name} onChange={(name) => changeMeta({ name })} />
+            <TextInput id="wf-id" label={s.workflowIdLabel} value={meta.id} onChange={(id) => changeMeta({ id })} />
             <label className="grid gap-1.5 text-xs">{s.executionPolicyLabel}
-              <Select id="wf-policy" value={executionPolicy} onChange={({ target }) => setExecutionPolicy(target.value as ExecutionPolicy)}>
+              <Select id="wf-policy" value={executionPolicy} onChange={({ target }) => changeMeta({ execution_policy: ExecutionPolicySchema.parse(target.value) })}>
                 <option value="DRY_RUN">{copy.policyDry}</option>
                 <option value="APPROVAL_REQUIRED">{copy.policyApproval}</option>
                 <option value="AUTO">{copy.policyAuto}</option>
@@ -945,7 +886,7 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
                   }}
                 >
                   <SegmentedControlItem value="sample" label={ko ? "샘플 시세" : "Sample"} />
-                  <SegmentedControlItem value="kis" label={ko ? "실제 KIS 일봉 (120일)" : "Real KIS (120d)"} />
+                  <SegmentedControlItem value="kis" label={ko ? `실제 KIS 일봉 (${kisDays}일)` : `Real KIS (${kisDays}d)`} />
                 </SegmentedControl>
               </div>
               <div data-testid="sample-source" className="max-w-full">
@@ -959,27 +900,27 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
                 )}
               </div>
             </HStack>
-            <details className="max-w-full text-sm">
-              <summary className="py-2 font-semibold">{copy.add}</summary>
-              <div className="flex max-w-lg flex-wrap gap-1.5 py-2">
-                {nodeCatalog.map((item) => <Button key={item.type} size="sm" icon={<Plus size={14} />}
-                  label={`${s.categories[item.category]} · ${item.type}`} onClick={() => handleAddNode(item.type)} />)}
-                {!nodeCatalog.length && copy.unavailable}
-              </div>
-            </details>
+            <HStack wrap="wrap" gap={2}>
+              <Button size="sm" variant="primary" icon={<Plus size={15} />} label={s.blocks.add} data-testid="open-palette"
+                isDisabled={nodes.length >= MAX_NODES} onClick={() => setPalette({ after: null })} />
+              <Button size="sm" icon={<LayoutGrid size={15} />} label={s.blocks.layout} data-testid="auto-layout"
+                onClick={() => edit(autoLayout, { refit: true })} />
+            </HStack>
           </div>
           {mode === "guided" ? (
             <div className="sl-editor">
               <ol className="sl-builder-steps space-y-1">
-                {nodes.map(({ id, data }, index) => (
+                {steps.map(({ id, data }, index) => (
                   <li key={id}>
-                    <button type="button" aria-pressed={id === selectedNodeId} onClick={() => setSelectedNodeId(id)}
+                    <button type="button" aria-pressed={id === selectedNodeId} onClick={() => selectNode(id)}
                       className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm hover:bg-surface-elevated aria-pressed:bg-surface-muted">
                       <span className="sl-tabular text-xs text-muted-foreground">{String(index + 1).padStart(2, "0")}</span>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate font-medium">{s.categories[data.category]} · {id}</span>
                         <span className="block truncate text-xs text-muted-foreground">{summarizeConfig(data.config, messages)}</span>
                       </span>
+                      {issues.some((issue) => issue.nodeId === id) && <CircleAlert size={15} aria-label={ko ? "확인 필요" : "Needs attention"}
+                        className={errors.some((issue) => issue.nodeId === id) ? "text-danger-text" : "text-warning-text"} />}
                       {id === selectedNodeId && <ArrowRight size={16} />}
                     </button>
                   </li>
@@ -987,21 +928,19 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
               </ol>
               <div className="min-w-0 space-y-5">
                 {inspector}
-                {next && <Button size="sm" label={copy.next} endContent={<ArrowRight size={15} />} onClick={() => setSelectedNodeId(next.id)} />}
+                <HStack wrap="wrap" gap={2}>
+                  {selectedNode && canAddAfter(selectedNode.data.nodeType) && <Button size="sm" icon={<Plus size={15} />}
+                    label={s.blocks.addAfter} data-testid="add-after-selected" onClick={() => addAfter(selectedNode.id)} />}
+                  {next && <Button size="sm" label={copy.next} endContent={<ArrowRight size={15} />} onClick={() => selectNode(next.id)} />}
+                </HStack>
+                {issueList}
               </div>
             </div>
           ) : (
             <>
-              <div data-testid="strategy-flow-canvas" className="sl-flow-surface w-full overflow-hidden rounded-lg bg-canvas">
-                <ReactFlow key={revision} nodes={nodes} edges={edges} nodeTypes={NODE_TYPES}
-                  onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onConnect={onConnect}
-                  onNodeClick={(_, node) => { setSelectedNodeId(node.id); setInspect(true); }}
-                  fitView fitViewOptions={{ padding: 0.08, maxZoom: 1.15 }}>
-                  <Background gap={18} size={1} />
-                  <Controls />
-                  <MiniMap pannable zoomable />
-                </ReactFlow>
-              </div>
+              <WorkflowCanvas editor={editor} catalog={catalog} issues={issues} onNodeOpen={() => setInspect(true)}
+                onAddAfter={addAfter} canAddAfter={canAddAfter} />
+              {issueList}
               <details open={inspect} onToggle={(event) => setInspect(event.currentTarget.open)}>
                 <summary className="mb-3 text-sm font-semibold">{copy.edit} · {selectedNodeId}</summary>
                 {inspector}
@@ -1023,7 +962,7 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
             }}
             onClose={() => setSplitCopilot(false)}
             onApplyGraphDirect={applyCopilotGraph}
-            onWorkflowDeletedDirect={() => void refreshCatalogAndSaved()}
+            onWorkflowDeletedDirect={handleWorkflowDeleted}
           />
         </div>
       )}
@@ -1052,6 +991,11 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
           onCreateSchedule={handleCreateSchedule} onToggleSchedule={handleToggleSchedule}
           onRunNow={handleRunScheduleNow} onDeleteSchedule={handleDeleteSchedule} />
       </div>
+      {palette && <BlockPalette after={palette.after}
+        blocks={palette.after ? blocksAfter(offered, nodes.find(({ id }) => id === palette.after)?.data.nodeType ?? "") : offered}
+        onPick={(type) => addBlock(type, palette.after)} onClose={() => setPalette(null)} />}
+      <UnsavedChangesDialog open={file.waiting} saving={file.saving} onSettle={file.settle}
+        onSave={() => void handleSaveWorkflow().then((stored) => file.settle(stored))} />
     </Workspace>
   );
 }

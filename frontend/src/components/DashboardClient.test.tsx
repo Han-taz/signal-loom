@@ -1,10 +1,12 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { emitFillOrderDraft } from "@/components/copilot/copilot-events";
 import { DashboardClient } from "@/components/DashboardClient";
 import { I18nProvider } from "@/design-system/i18n";
 import { ThemeProvider } from "@/design-system/theme-provider";
+import type { OrderDraftPayload } from "@/lib/a2ui-schemas";
 import { SignalLoomApiClient, type FetchLike } from "@/lib/api";
 import { STRATEGY_PRESETS } from "@/lib/workflow-graph";
 
@@ -404,7 +406,7 @@ describe("DashboardClient behavioral & safety guarantees (F.2, F.3, D.1)", () =>
     await user.click(screen.getByTestId("submit-order-intent"));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "risk_rejected: kill_switch_active (halt)",
+      "긴급 정지가 켜져 있어 주문할 수 없어요 (halt).",
     );
     expect(attempts).toBe(1);
   });
@@ -805,5 +807,191 @@ describe("DashboardClient behavioral & safety guarantees (F.2, F.3, D.1)", () =>
     await waitFor(() =>
       expect(screen.queryByText("삼성전자 · 신호만 확인")).not.toBeInTheDocument(),
     );
+  });
+
+  const BASE_ORDER = {
+    idempotency_key: "rejected-order-key-0001",
+    strategy_id: "manual-dashboard",
+    run_id: "manual-1",
+    symbol: { exchange: "NASDAQ", ticker: "AAPL" },
+    side: "buy",
+    quantity: "1",
+    order_kind: "limit",
+    limit_price: "200",
+    status: "rejected",
+    broker_order_id: null,
+    filled_qty: "0",
+    avg_fill_price: null,
+    rejection_reason: "symbol_weight_exceeds_limit:0.2223541666666666666666666667>0.20; market_closed:NASDAQ",
+    rationale: "",
+    created_at_utc: "2026-12-18T00:00:00Z",
+    updated_at_utc: "2026-12-18T00:00:00Z",
+  };
+
+  function dashboardFetch(handle: FetchLike): FetchLike {
+    return async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/system/status")) return jsonResponse({ trading_mode: "paper", broker: "kis",
+        kill_switch: { active: false, reason: "", updated_at_utc: "2026-12-18T00:00:00Z" } });
+      if (url.endsWith("/account/summary")) return jsonResponse(defaultAccountPayload());
+      return handle(input, init);
+    };
+  }
+
+  it("shows a rejected manual order in the audit log without a reload and retries it as a new order", async () => {
+    const user = userEvent.setup();
+    const runIds: string[] = [];
+    renderDashboard(new SignalLoomApiClient("http://test", dashboardFetch(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/orders/intents")) {
+        runIds.push(JSON.parse(String(init?.body)).run_id);
+        return jsonResponse({ code: "risk_rejected", message: BASE_ORDER.rejection_reason,
+          detail: BASE_ORDER.rejection_reason.split("; ") }, 422);
+      }
+      if (url.includes("/orders?")) return jsonResponse(runIds.length ? [BASE_ORDER] : []);
+      return jsonResponse([]);
+    })));
+    await screen.findByText("내 모의투자 계좌");
+    await user.click(screen.getByText("수동 주문"));
+    await user.type(screen.getByLabelText("지정가"), "200");
+    await user.click(screen.getByTestId("submit-order-intent"));
+
+    const log = screen.getByRole("region", { name: "주문 감사 로그" });
+    const row = await within(log).findByRole("row", { name: /NASDAQ:AAPL/ });
+    expect(row).toHaveTextContent("22.24%가 되어 한 종목 한도 20%를 넘어요. 지금은 NASDAQ 정규장 시간이 아니에요.");
+    expect(document.body).not.toHaveTextContent("symbol_weight_exceeds_limit");
+
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await user.click(screen.getByTestId("submit-order-intent"));
+    await waitFor(() => expect(runIds).toHaveLength(2));
+    expect(runIds[1]).not.toBe(runIds[0]);
+  });
+
+  it("never reports success when the server replays a stored rejection", async () => {
+    const user = userEvent.setup();
+    renderDashboard(new SignalLoomApiClient("http://test", dashboardFetch(async (input) =>
+      String(input).endsWith("/orders/intents") ? jsonResponse(BASE_ORDER, 201) : jsonResponse([]))));
+    await screen.findByText("내 모의투자 계좌");
+    await user.click(screen.getByText("수동 주문"));
+    await user.type(screen.getByLabelText("지정가"), "200");
+    await user.click(screen.getByTestId("submit-order-intent"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("지금은 NASDAQ 정규장 시간이 아니에요.");
+    expect(screen.queryByText(/주문 요청이 접수되었습니다/)).toBeNull();
+  });
+
+  it("reports the result of a fill sync even when nothing changed", async () => {
+    const user = userEvent.setup();
+    renderDashboard(new SignalLoomApiClient("http://test", dashboardFetch(async (input) =>
+      jsonResponse(String(input).endsWith("/orders/reconcile")
+        ? { checked: 0, updated: 0, filled: 0, partially_filled: 0, cancelled: 0, rejected: 0, unchanged: 0,
+            as_of_utc: "2026-12-18T00:00:00Z" }
+        : []))));
+    await screen.findByText("내 모의투자 계좌");
+    await user.click(screen.getByTestId("reconcile-orders-btn"));
+    expect(await screen.findByText(/확인할 미체결 주문이 없어요/)).toBeVisible();
+  });
+
+  it("explains a risk rejection on the approval card it belongs to and offers skipping", async () => {
+    const user = userEvent.setup();
+    const approval = (id: string) => ({
+      approval_id: id, schedule_id: "sched", schedule_name: id, workflow_id: "wf",
+      intent: { strategy_id: "wf", run_id: id, symbol: { exchange: "KRX", ticker: "005930" }, side: "buy",
+        quantity: "10", spec: { kind: "limit", limit_price: "177000" }, reference_price: "177000", rationale: "",
+        created_at_utc: "2026-12-18T00:00:00Z" },
+      status: "pending", decision_reason: "", order_idempotency_key: null,
+      created_at_utc: "2026-12-18T00:00:00Z", expires_at_utc: "2026-12-18T00:30:00Z", decided_at_utc: null,
+    });
+    renderDashboard(new SignalLoomApiClient("http://test", dashboardFetch(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/approve")) return jsonResponse({ code: "risk_rejected", message: "",
+        detail: ["order_notional_exceeds_limit:1770000>1000000"] }, 422);
+      if (url.includes("/approvals?")) return jsonResponse([approval("approval-1"), approval("approval-2")]);
+      return jsonResponse([]);
+    })));
+    await user.click(await screen.findByTestId("approve-order-approval-1"));
+    const card = screen.getByTestId("pending-approval-approval-1");
+    const alert = await within(card).findByRole("alert");
+    expect(alert).toHaveTextContent("1회 매수 한도를 넘어요 (주문 1,770,000원, 한도 1,000,000원).");
+    expect(alert).toHaveTextContent("건너뛰기");
+    expect(within(screen.getByTestId("pending-approval-approval-2")).queryByRole("alert")).toBeNull();
+  });
+
+  it("opens the manual order form and scrolls to it when the assistant fills a draft", async () => {
+    const scrolled: Element[] = [];
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function scrollIntoView() { scrolled.push(this); };
+    try {
+      renderDashboard(new SignalLoomApiClient("http://test", dashboardFetch(async () => jsonResponse([]))));
+      await screen.findByText("내 모의투자 계좌");
+      expect(scrolled).toHaveLength(0);
+      act(() => emitFillOrderDraft({ exchange: "NASDAQ", ticker: "MSFT", name: "Microsoft", side: "buy",
+        order_kind: "limit", quantity: "3", limit_price: "410" } as OrderDraftPayload));
+      expect(scrolled).toHaveLength(1);
+      expect(scrolled[0]).toContainElement(screen.getByLabelText("수량"));
+      expect(scrolled[0]).toHaveAttribute("open");
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  });
+
+  it("keeps polling a radar scan started from the dashboard until the server finishes it", async () => {
+    vi.useFakeTimers();
+    let reads = 0;
+    let started = false;
+    const radarFetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/radar/scan")) {
+        started = true;
+        return jsonResponse({ accepted: true, coalesced: false, scope: "tier1", message: "" }, 202);
+      }
+      if (url.includes("/radar/briefing")) {
+        if (started) reads += 1;
+        return jsonResponse({ generated_at_utc: new Date().toISOString(), is_scanning: started && reads < 3 });
+      }
+      return jsonResponse({ code: "not_found", message: "missing" }, 404);
+    });
+    try {
+      renderDashboard(new SignalLoomApiClient("http://test", dashboardFetch(async () => jsonResponse([]))));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      fireEvent.click(screen.getByTestId("radar-trigger-scan-btn"));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      await act(() => vi.advanceTimersByTimeAsync(4_500));
+      expect(screen.getByTestId("radar-freshness-badge")).toHaveTextContent("스캔 중");
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
+      expect(screen.getByTestId("radar-freshness-badge")).not.toHaveTextContent("스캔 중");
+      expect(reads).toBe(3);
+    } finally {
+      radarFetch.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the order key and reports no success while the broker outcome is unknown", async () => {
+    const runIds: string[] = [];
+    const user = userEvent.setup();
+    renderDashboard(new SignalLoomApiClient("http://test", async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/system/status")) return jsonResponse({ trading_mode: "paper", broker: "kis",
+        kill_switch: { active: false, reason: "", updated_at_utc: "2026-12-14T01:00:00Z" } });
+      if (url.endsWith("/account/summary")) return jsonResponse(defaultAccountPayload());
+      if (url.endsWith("/orders/intents") && init?.method === "POST") {
+        const intent = JSON.parse(String(init.body)) as Record<string, unknown> & { run_id: string };
+        runIds.push(intent.run_id);
+        return jsonResponse({ idempotency_key: "k1-unknown-outcome-0001", strategy_id: "manual-dashboard", run_id: intent.run_id,
+          symbol: intent.symbol, side: intent.side, quantity: intent.quantity, order_kind: "limit",
+          limit_price: "200.00", status: "unknown_submit", broker_order_id: null, rejection_reason: null, rationale: "test",
+          created_at_utc: "2026-12-14T01:00:00Z", updated_at_utc: "2026-12-14T01:00:00Z" }, 201);
+      }
+      return jsonResponse([]);
+    }));
+    await screen.findByTestId("trading-mode-badge");
+    await user.click(screen.getByText("수동 주문"));
+    await user.type(screen.getByLabelText("지정가"), "200.00");
+    await user.click(screen.getByTestId("submit-order-intent"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("증권사 접수 여부를 아직 확인하지 못했어요");
+    await user.click(screen.getByTestId("submit-order-intent"));
+    expect(runIds).toHaveLength(2);
+    expect(runIds[1]).toBe(runIds[0]);
+    expect(screen.queryByText(/주문 요청이 접수되었습니다/)).toBeNull();
   });
 });

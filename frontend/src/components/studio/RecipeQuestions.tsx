@@ -23,6 +23,7 @@ import {
   type StrategyTechniqueKey,
 } from "@/lib/recipes";
 import type { Currency } from "@/lib/schemas";
+import { PRESET_CATEGORIES } from "@/lib/strategy-library";
 import {
   ExecutionPolicySchema,
   type ExecutionPolicy,
@@ -108,7 +109,7 @@ export function RecipeQuestions({
               />
             </HStack>
           )}
-          {!rules.windows && <Text color="secondary">{ko ? "종목을 고르면 지금 규칙이 새 기본 규칙으로 바뀌어요." : "Choosing a stock replaces the current rules with a new recipe."}</Text>}
+          {!technique && <Text color="secondary">{ko ? "종목을 고르면 지금 규칙이 새 기본 규칙으로 바뀌어요." : "Choosing a stock replaces the current rules with a new recipe."}</Text>}
         </VStack>
         {rules.windows && <VStack gap={3}>
           <Question number="02" label={ko ? "어떤 투자 기법과 속도를 쓸까요?" : "Which strategy & pace should it use?"} />
@@ -123,11 +124,16 @@ export function RecipeQuestions({
                 }}
               >
                 {!technique && <option value="">{ko ? "직접 설정한 규칙" : "Custom rule"}</option>}
-                {STRATEGY_TECHNIQUES.map((item) => (
-                  <option key={item.key} value={item.key}>
-                    {ko ? item.labelKo : item.labelEn}
-                  </option>
-                ))}
+                {PRESET_CATEGORIES.map((category) => {
+                  const items = STRATEGY_TECHNIQUES.filter((item) => item.category === category.key);
+                  return items.length > 0 && (
+                    <optgroup key={category.key} label={category[locale]}>
+                      {items.map((item) => (
+                        <option key={item.key} value={item.key}>{ko ? item.labelKo : item.labelEn}</option>
+                      ))}
+                    </optgroup>
+                  );
+                })}
               </Select>
               {techniqueMeta && (
                 <Text size="sm" color="secondary">
@@ -136,7 +142,7 @@ export function RecipeQuestions({
               )}
             </label>
           )}
-          {(!techniqueMeta || techniqueMeta.supportsPace) && <>
+          {techniqueMeta?.supportsPace && <>
             <SelectableCardGroup value={pace} label={ko ? "반응 속도" : "Pace"} isLabelHidden onChange={onPace}>
               {PACES.map(({ key }) => <SelectableCard key={key} value={key} label={speeds[key].join(" · ")} padding={3} className="flex-1 basis-32">
                 <VStack gap={1}><Text weight="semibold">{speeds[key][0]}</Text><Text size="sm" color="secondary">{speeds[key][1]}</Text></VStack>
@@ -208,7 +214,7 @@ export function RecipeQuestions({
                   <Text size="sm" color="secondary">
                     {currentPct <= 20
                       ? (ko
-                          ? `현재 ${currentPct}% · 기본 종목당 한도(20%) 이내예요. (1,000만원 계좌 기준 10% 이하면 1회 100만원 한도도 바로 통과)`
+                          ? `현재 ${currentPct}% · 기본 종목당 한도(20%) 이내예요. (1,000만원 계좌 기준 10% 이하면 1회 매수 100만원 한도도 바로 통과)`
                           : `Currently ${currentPct}% — within the default 20% per-symbol risk limit.`)
                       : (ko
                           ? `현재 ${currentPct}% · 기본 안전 한도(종목 최대 20%)보다 높아 자동 주문 시 차단될 수 있어요.`
@@ -333,8 +339,8 @@ export function RulePreview({ rules, cash, currency, policy, llmDefaultModel }: 
         {policy === "AUTO" && exceedsDefaultWeight && (
           <Alert tone="warning" className="text-xs">
             {ko
-              ? "기본 안전 한도(1회 최대 100만원 · 종목당 최대 20%)보다 큰 비중이에요. 실제 자동 주문을 넣으려면 비중을 낮추거나 백엔드 리스크 한도(RISK_MAX_*)를 조정해 주세요."
-              : "This exceeds default risk limits (1M KRW per order, 20% per symbol). Lower the allocation or update backend RISK_MAX_* settings before auto-ordering."}
+              ? "기본 안전 한도(1회 매수 최대 100만원 · 종목당 최대 20%)보다 큰 비중이에요. 실제 자동 주문을 넣으려면 비중을 낮추거나 백엔드 리스크 한도(RISK_MAX_*)를 조정해 주세요."
+              : "This exceeds default risk limits (1M KRW per buy order, 20% per symbol). Lower the allocation or update backend RISK_MAX_* settings before auto-ordering."}
           </Alert>
         )}
         <details className="rounded-lg border border-border bg-canvas/50 px-3 py-2.5">

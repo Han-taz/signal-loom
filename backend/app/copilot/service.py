@@ -4,20 +4,21 @@ Safety invariants (B.1, G.6, P.1):
 - Zero imports from `app.brokers.*`, `app.engine.execution`, or `app.scheduler`.
 - Never submits orders, never enables AUTO/LIVE mode, never modifies Kill Switch.
 - Every workflow mutation produces an HMAC-signed `WorkflowPatchProposal` validated by
-  `apply_workflow_patch()` and `validate_workflow_semantics()` BEFORE the user can apply it.
+  `apply_workflow_patch()` BEFORE the user can apply it.
 - All financial numbers use exact `Decimal` and string-encoded wire serialization.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import re
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.copilot.a2ui import (
     A2UI_CATALOG_ID,
@@ -30,35 +31,49 @@ from app.copilot.a2ui import (
     UpdateDataModelBody,
 )
 from app.copilot.agent import run_copilot_agent
-from app.copilot.proposals import WorkflowPatchProposalStore
+from app.copilot.proposals import ProposalRecord, WorkflowPatchProposalStore
+from app.copilot.rejection_reasons import describe_rejection
+from app.copilot.rule_edits import (
+    RuleEditPlan,
+    RuleRefusal,
+    asks_to_delete_workflow,
+    check_create_request,
+    find_workflow_to_delete,
+    plan_rule_edits,
+)
 from app.copilot.skills import SKILL_CATALOG, CopilotSkillSpec
 from app.copilot.tools import (
+    TOOL_DEF_BY_NAME,
     TOOL_DEFINITIONS,
     CopilotDataPorts,
     CopilotToolExecutor,
     ToolCallTrace,
     ToolDefinition,
 )
+from app.copilot.workflow_agent import (
+    WORKFLOW_TOOL_DEFINITIONS,
+    RequestOutcome,
+    WorkflowAgentResult,
+    run_workflow_agent,
+)
 from app.db.store import StateStore
 from app.domain.errors import WorkflowDependencyConflictError, WorkflowValidationError
 from app.domain.models import Exchange, Quote, Symbol
 from app.domain.receipts import DecisionOutcome
-from app.market.symbols import search_symbol_catalog_page
+from app.market.symbols import catalog_names, search_symbol_catalog_page
 from app.workflow.dna_parser import StrategyDnaCompileRequest, StrategyDNAService
 from app.workflow.llm import LLMClient
 from app.workflow.models import ExecutionPolicy, WorkflowGraph
 from app.workflow.patch_ops import (
-    AddNodeOp,
-    RemoveNodeOp,
-    RenameWorkflowOp,
-    RewireInputOp,
-    SetPolicyOp,
     UpdateNodeConfigOp,
     WorkflowGraphDiff,
     WorkflowPatchOp,
     apply_workflow_patch,
+    describe_new_workflow,
 )
 from app.workflow.semantic_validator import full_document_hash
+
+logger = logging.getLogger(__name__)
 
 CopilotPage = Literal["/", "/studio", "/gurus", "/settings"]
 CopilotIntentKind = Literal[
@@ -76,13 +91,6 @@ QuoteLookupFn = Callable[[Symbol], Awaitable[Quote | None]]
 _KRW_MANWON_RE = re.compile(r"(\d+(?:\.\d+)?)\s*만\s*원")
 _KRW_WON_RE = re.compile(r"(\d[\d,]{3,})\s*원")
 _USD_BUDGET_RE = re.compile(r"(?:\$\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*달러)")
-_PERCENT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*%")
-_RSI_THRESH_RE = re.compile(r"rsi[^\d]{0,12}(\d{1,2})", re.IGNORECASE)
-_STOP_LOSS_RE = re.compile(r"(?:손절|stop[\s_-]*loss)[^\d]{0,10}-?(\d+(?:\.\d+)?)\s*%?", re.IGNORECASE)
-_TAKE_PROFIT_RE = re.compile(r"(?:익절|take[\s_-]*profit)[^\d]{0,10}\+?(\d+(?:\.\d+)?)\s*%?", re.IGNORECASE)
-_PERIOD_RE = re.compile(r"(\d{1,3})\s*(?:일|봉|bars?|days?)", re.IGNORECASE)
-_RENAME_RE = re.compile(r"(?:이름(?:을)?|rename(?:\s+to)?)\s*['\"「]?([^'\"」\n]{2,40})['\"」]?\s*(?:으로|로)?\s*(?:바꿔|변경)?", re.IGNORECASE)
-
 
 class OrderDraftPayload(BaseModel):
     """Non-executable manual order draft that fills Dashboard's OrderIntentForm."""
@@ -295,13 +303,41 @@ def _detect_symbol_from_text(message: str, fallback_canonical: str | None = None
     return (Symbol(exchange=Exchange.KRX, ticker="005930"), "삼성전자")
 
 
+_WORKFLOW_INTENTS: frozenset[CopilotIntentKind] = frozenset(
+    {"create_strategy", "edit_workflow", "delete_workflow"}
+)
+_EDIT_WORDS = (
+    "추가",
+    "붙여",
+    "빼줘",
+    "제거",
+    "삭제",
+    "지워",
+    "없애",
+    "고쳐",
+    "바꿔",
+    "수정",
+    "변경",
+    "손절",
+    "익절",
+    "비중",
+    "기간",
+    "노드",
+    "add ",
+    "remove ",
+    "delete ",
+    "update ",
+    "change ",
+    "set ",
+    "rename",
+)
+
+
 def _classify_intent_deterministic(message: str, has_workflow: bool) -> CopilotIntentKind:
     lower = message.lower()
     if any(k in lower for k in ("왜 거절", "거절", "rejected", "risk", "한도", "왜 안", "실패 이유")):
         return "diagnose_rejections"
-    if any(k in lower for k in ("삭제", "지워", "delete", "remove workflow", "없애")) and any(
-        k in lower for k in ("전략", "워크플로우", "workflow", "strategy")
-    ):
+    if asks_to_delete_workflow(message):
         return "delete_workflow"
     if any(k in lower for k in ("얼마", "현재가", "시세", "quote", "지정가", "살 준비", "매수 준비", "주문 준비", "주문서", "order")):
         return "prepare_order"
@@ -317,263 +353,83 @@ def _classify_intent_deterministic(message: str, has_workflow: bool) -> CopilotI
         )
     ):
         return "explain_workflow"
-    if has_workflow and any(
-        k in lower
-        for k in (
-            "추가",
-            "붙여",
-            "빼줘",
-            "제거",
-            "고쳐",
-            "바꿔",
-            "수정",
-            "변경",
-            "손절",
-            "익절",
-            "비중",
-            "기간",
-            "노드",
-            "add ",
-            "remove ",
-            "update ",
-            "change ",
-            "rename",
-        )
-    ):
+    if has_workflow and any(k in lower for k in _EDIT_WORDS):
         return "edit_workflow"
     if any(k in lower for k in ("만들어", "전략", "과매도", "모멘텀", "골든크로스", "눌림목", "create", "build", "strategy")):
         return "create_strategy"
     return "general_help"
 
 
-def _build_expert_patch_ops_from_text(
-    graph: WorkflowGraph,
-    message: str,
-    selected_node_id: str | None = None,
-) -> list[WorkflowPatchOp]:
-    """Deterministic Korean/English translator from natural edit request to typed WorkflowPatchOps."""
-    lower = message.lower()
-    ops: list[WorkflowPatchOp] = []
-    nodes_by_id = {n.id: n for n in graph.nodes}
-    existing_ids = set(nodes_by_id.keys())
+def _suggest_model_note(ko: bool) -> str:
+    return (
+        "> 지금은 연결된 AI 모델이 없어 정해진 문장만 처리할 수 있어요. 설정에서 모델을 연결하면 자유롭게 요청할 수 있어요."
+        if ko
+        else "> No AI model is connected, so only fixed phrases work. Connect one in Settings for free-form requests."
+    )
 
-    def unique_id(base: str) -> str:
-        if base not in existing_ids:
-            existing_ids.add(base)
-            return base
-        for i in range(2, 50):
-            cand = f"{base}_{i}"
-            if cand not in existing_ids:
-                existing_ids.add(cand)
-                return cand
-        return f"{base}_{uuid.uuid4().hex[:4]}"
 
-    data_node = next((n for n in graph.nodes if n.type == "ohlcv_data"), None)
-    sizer_node = next((n for n in graph.nodes if n.type == "position_sizer"), None)
-    ai_nodes = [n for n in graph.nodes if n.type == "ai_signal"]
-    guard_nodes = [n for n in graph.nodes if n.type == "position_guard"]
-    cond_nodes = [n for n in graph.nodes if n.type == "condition_filter"]
-    ind_nodes = [n for n in graph.nodes if n.type == "indicator"]
+def _request_lines(requests: Sequence[RequestOutcome], ko: bool) -> list[str]:
+    done, missed = ("완료", "안 됨") if ko else ("Done", "Not done")
+    return [
+        f"- **[{done if r.status == 'done' else missed}]** {r.request}"
+        + (f" ({r.detail})" if r.detail else "")
+        for r in requests
+    ]
 
-    # Determine current signal upstream feeding the sizer
-    current_signal_id: str | None = None
-    if sizer_node is not None:
-        raw_sig = sizer_node.config.get("signal_node_id")
-        if isinstance(raw_sig, str) and raw_sig in nodes_by_id:
-            current_signal_id = raw_sig
-        else:
-            inc = [e.source for e in graph.edges if e.target == sizer_node.id]
-            if inc:
-                current_signal_id = inc[0]
 
-    # 1. Remove AI node
-    if ai_nodes and any(k in lower for k in ("ai", "인공지능", "필터")) and any(
-        k in lower for k in ("빼", "제거", "삭제", "remove")
-    ):
-        ops.append(RemoveNodeOp(node_id=ai_nodes[-1].id, bypass_single_chain=True))
+def _proposal_reply(
+    heading: str, note: str, requests: Sequence[RequestOutcome], ko: bool
+) -> str:
+    guide = (
+        "> 아래 카드에서 실제 변경 내용을 확인하고 **캔버스에 적용**을 눌러 주세요. 적용 후에도 되돌릴 수 있어요."
+        if ko
+        else "> Check the actual changes on the card below, then click **Apply to canvas**. You can undo it."
+    )
+    parts = (heading, note, "\n".join(_request_lines(requests, ko)), guide)
+    return "\n\n".join(part for part in parts if part)
 
-    # 2. Add RSI condition + AND logic gate
-    if (
-        "rsi" in lower
-        and any(k in lower for k in ("추가", "붙여", "넣어", "add"))
-        and data_node is not None
-        and sizer_node is not None
-        and current_signal_id is not None
-    ):
-        m_rsi = _RSI_THRESH_RE.search(message)
-        rsi_thresh = m_rsi.group(1) if m_rsi else "35"
-        rsi_ind_id = unique_id("rsi_14")
-        rsi_cond_id = unique_id("rsi_cond")
-        gate_id = unique_id("entry_and")
-        ops.append(
-            AddNodeOp(
-                node_id=rsi_ind_id,
-                node_type="indicator",
-                config={"source_node_id": data_node.id, "indicator": "rsi", "period": 14},
-                connect_from=[data_node.id],
-            )
-        )
-        ops.append(
-            AddNodeOp(
-                node_id=rsi_cond_id,
-                node_type="condition_filter",
-                config={
-                    "left_node_id": rsi_ind_id,
-                    "left_field": "value",
-                    "operator": "lte",
-                    "threshold": rsi_thresh,
-                    "emit_direction": "bullish",
-                    "else_direction": "neutral",
-                },
-                connect_from=[rsi_ind_id],
-            )
-        )
-        ops.append(
-            AddNodeOp(
-                node_id=gate_id,
-                node_type="logic_gate",
-                config={
-                    "operator": "and",
-                    "source_node_ids": [current_signal_id, rsi_cond_id],
-                    "primary_node_id": current_signal_id,
-                },
-                connect_from=[current_signal_id, rsi_cond_id],
-            )
-        )
-        ops.append(
-            RewireInputOp(
-                target_node_id=sizer_node.id,
-                input_field="signal_node_id",
-                new_source_id=gate_id,
-                remove_previous_edge=True,
-            )
-        )
-        current_signal_id = gate_id
 
-    # 3. Add or update Stop-Loss / Take-Profit position_guard
-    m_sl = _STOP_LOSS_RE.search(message)
-    m_tp = _TAKE_PROFIT_RE.search(message)
-    if (m_sl or m_tp) and sizer_node is not None:
-        guard_changes: dict[str, Any] = {}
-        if m_sl:
-            sl_val = (Decimal(m_sl.group(1)) / Decimal("100")).quantize(Decimal("0.0001"))
-            guard_changes["stop_loss_pct"] = format(sl_val.normalize(), "f")
-        if m_tp:
-            tp_val = (Decimal(m_tp.group(1)) / Decimal("100")).quantize(Decimal("0.0001"))
-            guard_changes["take_profit_pct"] = format(tp_val.normalize(), "f")
-
-        if guard_nodes:
-            ops.append(UpdateNodeConfigOp(node_id=guard_nodes[0].id, changes=guard_changes))
-        elif current_signal_id is not None:
-            guard_id = unique_id("pos_guard")
-            guard_cfg = {
-                "source_node_id": current_signal_id,
-                **guard_changes,
-            }
-            ops.append(
-                AddNodeOp(
-                    node_id=guard_id,
-                    node_type="position_guard",
-                    config=guard_cfg,
-                    connect_from=[current_signal_id],
-                )
-            )
-            ops.append(
-                RewireInputOp(
-                    target_node_id=sizer_node.id,
-                    input_field="signal_node_id",
-                    new_source_id=guard_id,
-                    remove_previous_edge=True,
-                )
-            )
-            current_signal_id = guard_id
-
-    # 4. Add AI signal verification node (non_inverting=True by default)
-    if (
-        not ai_nodes
-        and any(k in lower for k in ("ai", "인공지능"))
-        and any(k in lower for k in ("추가", "붙여", "넣어", "켜", "add"))
-        and sizer_node is not None
-        and current_signal_id is not None
-    ):
-        ai_id = unique_id("ai_guard")
-        ops.append(
-            AddNodeOp(
-                node_id=ai_id,
-                node_type="ai_signal",
-                config={
-                    "signal_node_id": current_signal_id,
-                    "prompt": "최근 추세와 리스크를 보수적으로 검토해 매수 신호가 유효한지 판단하세요.",
-                    "min_confidence": "0.60",
-                    "non_inverting": True,
-                },
-                connect_from=[current_signal_id],
-            )
-        )
-        ops.append(
-            RewireInputOp(
-                target_node_id=sizer_node.id,
-                input_field="signal_node_id",
-                new_source_id=ai_id,
-                remove_previous_edge=True,
-            )
-        )
-
-    # 5. Update position_sizer equity_fraction ("비중 15%로 바꿔줘")
-    if sizer_node is not None and any(k in lower for k in ("비중", "할당", "allocation", "fraction")):
-        m_pct = _PERCENT_RE.search(message)
-        if m_pct:
-            pct = Decimal(m_pct.group(1))
-            if Decimal("1") <= pct <= Decimal("100"):
-                frac = (pct / Decimal("100")).quantize(Decimal("0.01"))
-                ops.append(
-                    UpdateNodeConfigOp(
-                        node_id=sizer_node.id,
-                        changes={"equity_fraction": format(frac, "f")},
-                    )
-                )
-
-    # 6. Update indicator period ("기간 5일로 바꿔줘")
-    m_per = _PERIOD_RE.search(message)
-    if m_per and ind_nodes and not any(isinstance(o, AddNodeOp) for o in ops):
-        new_period = max(1, min(int(m_per.group(1)), 250))
-        target_ind = (
-            nodes_by_id[selected_node_id]
-            if selected_node_id in nodes_by_id and nodes_by_id[selected_node_id].type == "indicator"
-            else ind_nodes[0]
-        )
-        ops.append(UpdateNodeConfigOp(node_id=target_ind.id, changes={"period": new_period}))
-
-    # 7. Update condition threshold when RSI/threshold edited without adding
-    if not any(isinstance(o, AddNodeOp) for o in ops) and cond_nodes:
-        m_rsi_edit = _RSI_THRESH_RE.search(message)
-        if m_rsi_edit and not any(k in lower for k in ("추가", "붙여", "add")):
-            target_cond = (
-                nodes_by_id[selected_node_id]
-                if selected_node_id in nodes_by_id and nodes_by_id[selected_node_id].type == "condition_filter"
-                else cond_nodes[0]
-            )
-            ops.append(
-                UpdateNodeConfigOp(
-                    node_id=target_cond.id,
-                    changes={"threshold": m_rsi_edit.group(1)},
-                )
-            )
-
-    # 8. Tighten execution policy (never escalate to AUTO)
-    if any(k in lower for k in ("신호만", "dry_run", "알림만")):
-        ops.append(SetPolicyOp(execution_policy=ExecutionPolicy.DRY_RUN))
-    elif any(k in lower for k in ("승인 후", "승인 모드", "approval")):
-        ops.append(SetPolicyOp(execution_policy=ExecutionPolicy.APPROVAL_REQUIRED))
-
-    # 9. Rename workflow
-    m_rename = _RENAME_RE.search(message)
-    if m_rename:
-        cleaned_name = m_rename.group(1).strip()
-        if cleaned_name:
-            ops.append(RenameWorkflowOp(name=cleaned_name))
-
-    return ops
+def _workflow_change_surface(
+    surface_id: str,
+    ko: bool,
+    *,
+    title: str,
+    name: str,
+    diff: WorkflowGraphDiff,
+    requests: Sequence[RequestOutcome],
+    proposal: ProposalRecord,
+    has_active_schedule: bool,
+    reported_by_model: bool,
+) -> list[A2UIEnvelope]:
+    view = {
+        "workflowName": name,
+        "changes": diff.summary_ko if ko else diff.summary_en,
+        "requests": [
+            {"text": r.request, "done": r.status == "done", "detail": r.detail} for r in requests
+        ],
+        "addedNodes": diff.added_nodes,
+        "removedNodes": diff.removed_nodes,
+        "hasActiveSchedule": has_active_schedule,
+        "proposalId": proposal.proposal_id,
+        "proposalSignature": proposal.signature,
+        "baseHash": diff.base_hash,
+    }
+    card = A2UIComponentNode(
+        id="root",
+        component="WorkflowDiffCard",
+        props={
+            "title": title,
+            **{key: {"@path": f"/view/{key}"} for key in view},
+            "requestsTitle": (
+                ("요청별 처리 결과 (AI 보고)" if ko else "Result per request (reported by AI)")
+                if reported_by_model
+                else ("요청별 처리 결과" if ko else "Result per request")
+            ),
+            "applyLabel": "캔버스에 적용" if ko else "Apply to canvas",
+            "discardLabel": "취소" if ko else "Discard",
+        },
+    )
+    return _surface_bundle(surface_id, [card], {"view": view})
 
 
 class CopilotService:
@@ -602,7 +458,7 @@ class CopilotService:
     def get_capabilities(self) -> CopilotCapabilitiesResponse:
         return CopilotCapabilitiesResponse(
             skills=list(SKILL_CATALOG),
-            tools=list(TOOL_DEFINITIONS),
+            tools=[*TOOL_DEFINITIONS, *WORKFLOW_TOOL_DEFINITIONS],
         )
 
     async def _try_llm_intent(self, req: CopilotTurnRequest) -> dict[str, Any] | None:
@@ -820,6 +676,15 @@ class CopilotService:
         det_intent = _classify_intent_deterministic(
             effective_req.message, effective_req.active_workflow is not None
         )
+        rule_plan = (
+            plan_rule_edits(
+                effective_req.active_workflow, effective_req.message, effective_req.selected_node_id
+            )
+            if effective_req.active_workflow is not None
+            else None
+        )
+        if isinstance(rule_plan, RuleEditPlan):
+            det_intent = "edit_workflow"
         llm_hint = await self._try_llm_intent(effective_req)
         llm_used = llm_hint is not None
 
@@ -835,26 +700,35 @@ class CopilotService:
                 "explain_workflow",
                 "general_help",
             }:
-                # Deterministic safety precedence for delete/rejections/order keywords
-                if det_intent in {"delete_workflow", "diagnose_rejections", "prepare_order"}:
-                    intent = det_intent
-                else:
-                    intent = raw_i
+                # Keyword matches win, except over a model that recognized a workflow change:
+                # "change the order type" is an edit, not a manual order.
+                keeps_keyword_match = det_intent == "delete_workflow" or (
+                    det_intent in {"diagnose_rejections", "prepare_order"}
+                    and raw_i not in _WORKFLOW_INTENTS
+                )
+                intent = det_intent if keeps_keyword_match else raw_i
 
         model_used = self._resolve_model_used(effective_req.model, llm_used=llm_used)
 
-        if intent == "create_strategy":
+        workflow_reply = (
+            await self._handle_workflow_with_model(turn_id, effective_req, ko, intent)
+            if intent in _WORKFLOW_INTENTS
+            else None
+        )
+        if workflow_reply is None and intent in _WORKFLOW_INTENTS:
+            # No model answered: the keyword reading decides, and rules do all or nothing.
+            intent = det_intent if det_intent in _WORKFLOW_INTENTS else intent
+
+        if workflow_reply is not None:
+            response = workflow_reply
+        elif intent == "create_strategy":
             response = await self._handle_create_strategy(
                 turn_id, effective_req, ko, llm_used, model_used
             )
         elif intent == "edit_workflow":
-            response = await self._handle_edit_workflow(
-                turn_id, effective_req, ko, llm_used, model_used
-            )
+            response = await self._handle_edit_workflow(turn_id, effective_req, ko, rule_plan)
         elif intent == "delete_workflow":
-            response = await self._handle_delete_workflow(
-                turn_id, effective_req, ko, llm_used, model_used
-            )
+            response = await self._handle_delete_workflow(turn_id, effective_req, ko)
         elif intent == "prepare_order":
             response = await self._handle_prepare_order(
                 turn_id, effective_req, ko, llm_used, model_used
@@ -937,13 +811,24 @@ class CopilotService:
                     "- **Entry rule**: e.g. `RSI <= 30` or `SMA golden cross`"
                 ),
                 suggestions=(
-                    ["엔비디아 200만원어치 RSI 과매도 전략 만들어줘", "삼성전자 20일 이동평균 골든크로스 전략 만들어줘"]
+                    ["엔비디아 200만원어치 RSI 과매도 전략 만들어줘", "삼성전자 5일선 20일선 골든크로스 전략 만들어줘"]
                     if ko
-                    else ["Build an NVDA RSI oversold strategy", "Create a Samsung SMA golden cross strategy"]
+                    else ["Build an NVDA RSI oversold strategy", "Create a Samsung Electronics SMA golden cross strategy"]
                 ),
                 llm_used=llm_used,
                 model_used=model_used,
             )
+        if compiled.source == "rule_fallback":
+            refused = check_create_request(req.message, catalog_names(compiled.spec.symbol))
+            if refused is not None:
+                return self._refusal(
+                    turn_id,
+                    "create_strategy",
+                    ko,
+                    clause=refused.clause,
+                    reason_ko=refused.reason_ko,
+                    reason_en=refused.reason_en,
+                )
         budget_info = _extract_budget(req.message)
         spec = compiled.spec
         sym = spec.symbol
@@ -1104,15 +989,149 @@ class CopilotService:
             model_used=model_used,
         )
 
+    def _refusal(
+        self,
+        turn_id: str,
+        intent: CopilotIntentKind,
+        ko: bool,
+        *,
+        clause: str,
+        reason_ko: str,
+        reason_en: str,
+    ) -> CopilotTurnResponse:
+        examples = (
+            ["RSI 35 이하 조건 추가해줘", "손절 5% 추가하고 비중 20%로 바꿔줘", "AI 노드 삭제해줘"]
+            if ko
+            else ["Add RSI <= 35 condition", "Add 5% stop, set allocation to 20%", "Delete the AI node"]
+        )
+        return CopilotTurnResponse(
+            turn_id=turn_id,
+            intent=intent,
+            reply_text=(
+                "### 요청을 전부 이해하지 못해서 아무것도 바꾸지 않았어요\n\n"
+                f"- **걸린 부분**: {clause}\n- **이유**: {reason_ko}\n\n{_suggest_model_note(ko)}"
+                if ko
+                else "### I did not understand all of that, so nothing was changed\n\n"
+                f"- **Stopped at**: {clause}\n- **Reason**: {reason_en}\n\n{_suggest_model_note(ko)}"
+            ),
+            suggestions=examples if intent == "edit_workflow" else [],
+        )
+
+    async def _saved_workflows(self) -> list[WorkflowGraph]:
+        saved: list[WorkflowGraph] = []
+        for raw in await self._store.list_workflow_jsons(limit=500):
+            try:
+                saved.append(WorkflowGraph.model_validate_json(raw))
+            except ValidationError:
+                logger.warning("Skipped a stored workflow that no longer matches the graph schema.")
+        return saved
+
+    async def _handle_workflow_with_model(
+        self, turn_id: str, req: CopilotTurnRequest, ko: bool, intent: CopilotIntentKind
+    ) -> CopilotTurnResponse | None:
+        """Run the workflow tool loop, or return None when no model answered."""
+        result = await run_workflow_agent(
+            llm=self._llm,
+            executor=self._tool_executor,
+            search_symbol=TOOL_DEF_BY_NAME["search_symbol"],
+            message=req.message,
+            ko=ko,
+            model=req.model,
+            history=[{"role": h.role, "text": h.text[:600]} for h in req.history[-6:]],
+            open_workflow=req.active_workflow,
+            selected_node_id=req.selected_node_id,
+            saved=await self._saved_workflows(),
+        )
+        if result is None:
+            return None
+        response = await self._workflow_agent_reply(turn_id, ko, intent, result)
+        return response.model_copy(
+            update={
+                "tool_calls": result.tool_calls,
+                "skills_used": ["strategy_workbench"],
+                "llm_used": True,
+                "model_used": self._resolve_model_used(req.model, llm_used=True),
+            }
+        )
+
+    async def _workflow_agent_reply(
+        self, turn_id: str, ko: bool, intent: CopilotIntentKind, result: WorkflowAgentResult
+    ) -> CopilotTurnResponse:
+        if result.kind == "edit" and result.base and result.candidate and result.diff:
+            return await self._propose_edit(
+                turn_id,
+                ko,
+                base=result.base,
+                candidate=result.candidate,
+                diff=result.diff,
+                operations=result.operations,
+                requests=result.requests,
+                reported_by_model=True,
+                note=result.markdown,
+            )
+        if result.kind == "create" and result.candidate:
+            return self._propose_create(
+                turn_id, ko, result.candidate, result.requests, result.markdown
+            )
+        if result.kind == "delete" and result.delete_target:
+            response = await self._propose_delete(turn_id, ko, result.delete_target)
+            skipped = [r for r in result.requests if r.status == "not_done"]
+            if skipped:
+                report = "\n".join(_request_lines(skipped, ko))
+                response = response.model_copy(
+                    update={"reply_text": f"{response.reply_text}\n\n{report}"}
+                )
+            return response
+        if result.kind == "ask":
+            return CopilotTurnResponse(
+                turn_id=turn_id,
+                intent=intent,
+                reply_text=result.markdown,
+                suggestions=result.options[:5],
+            )
+        if result.kind == "answer":
+            note = "> 바뀐 내용은 없어요." if ko else "> Nothing was changed."
+            report = "\n".join(_request_lines(result.requests, ko))
+            return CopilotTurnResponse(
+                turn_id=turn_id,
+                intent=intent,
+                reply_text="\n\n".join(part for part in (result.markdown, report, note) if part),
+            )
+        return CopilotTurnResponse(
+            turn_id=turn_id,
+            intent=intent,
+            reply_text=(
+                "### 요청대로 고치지 못해서 아무것도 바꾸지 않았어요\n\n"
+                "- AI가 만든 변경안이 검증을 통과하지 못했어요. 아래 사유를 보고 다시 요청해 주세요."
+                if ko
+                else "### The change could not be completed, so nothing was changed\n\n"
+                "- The proposed edit did not pass validation. See the reasons below and try again."
+            ),
+            surfaces=_surface_bundle(
+                f"patch_err_{turn_id}",
+                [
+                    A2UIComponentNode(
+                        id="root",
+                        component="DiagnosticsCard",
+                        props={
+                            "title": "워크플로우 변경 검증 실패" if ko else "Workflow change rejected",
+                            "severity": "error",
+                            "reasons": {"@path": "/view/reasons"},
+                        },
+                    )
+                ],
+                {"view": {"reasons": [i.message_ko if ko else i.message_en for i in result.issues]}},
+            ),
+        )
+
     async def _handle_edit_workflow(
         self,
         turn_id: str,
         req: CopilotTurnRequest,
         ko: bool,
-        llm_used: bool,
-        model_used: str | None,
+        plan: RuleEditPlan | RuleRefusal | None,
     ) -> CopilotTurnResponse:
-        if req.active_workflow is None:
+        if req.active_workflow is None or plan is None:
             return CopilotTurnResponse(
                 turn_id=turn_id,
                 intent="edit_workflow",
@@ -1128,177 +1147,166 @@ class CopilotService:
                     if ko
                     else ["Build an NVDA RSI oversold strategy"]
                 ),
-                llm_used=llm_used,
-                model_used=model_used,
             )
-
-        base_graph = req.active_workflow
-        ops = _build_expert_patch_ops_from_text(
-            base_graph,
-            req.message,
-            selected_node_id=req.selected_node_id,
-        )
-        if not ops:
+        if isinstance(plan, RuleRefusal):
+            return self._refusal(
+                turn_id,
+                "edit_workflow",
+                ko,
+                clause=plan.clause,
+                reason_ko=plan.reason_ko,
+                reason_en=plan.reason_en,
+            )
+        preview = apply_workflow_patch(req.active_workflow, plan.operations)
+        if preview.diff.base_hash == preview.diff.candidate_hash:
             return CopilotTurnResponse(
                 turn_id=turn_id,
                 intent="edit_workflow",
                 reply_text=(
-                    "### 구체적인 수정 지시를 찾지 못했어요\n\n"
-                    "아래처럼 수정할 내용을 알려 주시면 변경 미리보기 카드를 만들어 드릴게요.\n\n"
-                    "- **지표 조건 추가**: `RSI 35 이하 조건 추가해줘`\n"
-                    "- **손절·익절 가드**: `손절 -5% 가드 붙여줘`\n"
-                    "- **비중 조정**: `비중 15%로 바꿔줘`\n"
-                    "- **노드 제거**: `AI 필터 빼줘`"
+                    "### 이미 요청하신 상태예요\n\n- 바뀌는 내용이 없어요."
                     if ko
-                    else "### Could not identify a specific workflow edit\n\n"
-                    "Try one of these edits:\n\n"
-                    "- `Add RSI <= 35 condition`\n"
-                    "- `Add -5% stop loss guard`\n"
-                    "- `Set allocation to 15%`\n"
-                    "- `Remove AI filter`"
+                    else "### The workflow already has these settings\n\n- Nothing would change."
                 ),
-                suggestions=(
-                    ["여기에 RSI 35 이하 조건 추가하고 손절 -5% 가드 붙여줘", "비중을 15%로 바꿔줘"]
-                    if ko
-                    else ["Add RSI <= 35 condition and -5% stop loss guard", "Set allocation to 15%"]
-                ),
-                llm_used=llm_used,
-                model_used=model_used,
             )
-
-        try:
-            preview = apply_workflow_patch(base_graph, ops, allow_policy_escalation=False)
-        except WorkflowValidationError as exc:
-            surface_id = f"patch_err_{turn_id}"
-            components = [
-                A2UIComponentNode(
-                    id="root",
-                    component="DiagnosticsCard",
-                    props={
-                        "title": "워크플로우 변경 검증 실패" if ko else "Workflow patch rejected",
-                        "severity": "error",
-                        "reasons": {"@path": "/view/reasons"},
-                    },
-                )
-            ]
-            return CopilotTurnResponse(
-                turn_id=turn_id,
-                intent="edit_workflow",
-                reply_text=(
-                    "### 변경안이 안전 검증을 통과하지 못했어요\n\n"
-                    "- 아래 진단 카드에서 거절 사유를 확인한 뒤 조건을 조정해 주세요."
-                    if ko
-                    else "### Proposed edit rejected by validation\n\n"
-                    "- Review the diagnostic reasons below and adjust your request."
-                ),
-                surfaces=_surface_bundle(surface_id, components, {"view": {"reasons": exc.reasons}}),
-                llm_used=llm_used,
-                model_used=model_used,
-            )
-
-        deps = await self._store.list_workflow_schedule_deps(base_graph.id)
-        has_active_sched = any(bool(d["enabled"]) for d in deps)
-        rec = await self._store.get_workflow_record(base_graph.id)
-        base_rev = rec[1] if rec is not None else None
-
-        proposal = self._proposals.create(
-            kind="workflow_patch",
-            workflow_id=base_graph.id,
-            base_canvas_hash=preview.diff.base_hash,
-            base_saved_revision=base_rev,
-            candidate_graph=preview.candidate,
-            candidate_hash=preview.diff.candidate_hash,
+        return await self._propose_edit(
+            turn_id,
+            ko,
+            base=req.active_workflow,
+            candidate=preview.candidate,
             diff=preview.diff,
             operations=preview.operations,
+            requests=[RequestOutcome(request=c, status="done") for c in plan.clauses],
+            reported_by_model=False,
         )
 
-        surface_id = f"workflow_diff_{turn_id}"
-        components = [
-            A2UIComponentNode(
-                id="root",
-                component="WorkflowDiffCard",
-                props={
-                    "title": "워크플로우 변경 미리보기" if ko else "Workflow change preview",
-                    "workflowName": {"@path": "/view/workflowName"},
-                    "changes": {"@path": "/view/changes"},
-                    "addedNodes": {"@path": "/view/addedNodes"},
-                    "removedNodes": {"@path": "/view/removedNodes"},
-                    "hasActiveSchedule": {"@path": "/view/hasActiveSchedule"},
-                    "proposalId": {"@path": "/view/proposalId"},
-                    "proposalSignature": {"@path": "/view/proposalSignature"},
-                    "baseHash": {"@path": "/view/baseHash"},
-                    "applyLabel": "캔버스에 적용" if ko else "Apply to canvas",
-                    "discardLabel": "취소" if ko else "Discard",
-                },
-            )
-        ]
-        data_model = {
-            "view": {
-                "workflowName": preview.candidate.name,
-                "changes": preview.diff.summary_ko if ko else preview.diff.summary_en,
-                "addedNodes": preview.diff.added_nodes,
-                "removedNodes": preview.diff.removed_nodes,
-                "hasActiveSchedule": has_active_sched,
-                "proposalId": proposal.proposal_id,
-                "proposalSignature": proposal.signature,
-                "baseHash": preview.diff.base_hash,
-            }
-        }
+    async def _propose_edit(
+        self,
+        turn_id: str,
+        ko: bool,
+        *,
+        base: WorkflowGraph,
+        candidate: WorkflowGraph,
+        diff: WorkflowGraphDiff,
+        operations: list[WorkflowPatchOp],
+        requests: list[RequestOutcome],
+        reported_by_model: bool,
+        note: str = "",
+    ) -> CopilotTurnResponse:
+        deps = await self._store.list_workflow_schedule_deps(base.id)
+        rec = await self._store.get_workflow_record(base.id)
+        proposal = self._proposals.create(
+            kind="workflow_patch",
+            workflow_id=base.id,
+            base_canvas_hash=diff.base_hash,
+            base_saved_revision=rec[1] if rec is not None else None,
+            candidate_graph=candidate,
+            candidate_hash=diff.candidate_hash,
+            diff=diff,
+            operations=operations,
+        )
+        heading = (
+            f"### `{candidate.name}` 변경안 검증 완료"
+            if ko
+            else f"### Validated edit for `{candidate.name}`"
+        )
         return CopilotTurnResponse(
             turn_id=turn_id,
             intent="edit_workflow",
-            reply_text=(
-                f"### `{preview.candidate.name}` 변경안 검증 완료\n\n"
-                "- 아래 변경 미리보기 카드를 확인한 뒤 **캔버스에 적용**을 눌러 주세요.\n"
-                "- 적용 후에도 **되돌리기(Undo)**로 언제든 복원할 수 있어요."
-                if ko
-                else f"### Validated edit for `{preview.candidate.name}`\n\n"
-                "- Review the diff card below and click **Apply to canvas** (undoable anytime)."
+            reply_text=_proposal_reply(heading, note, requests, ko),
+            surfaces=_workflow_change_surface(
+                f"workflow_diff_{turn_id}",
+                ko,
+                title="워크플로우 변경 미리보기" if ko else "Workflow change preview",
+                name=candidate.name,
+                diff=diff,
+                requests=requests,
+                proposal=proposal,
+                has_active_schedule=any(bool(d["enabled"]) for d in deps),
+                reported_by_model=reported_by_model,
             ),
-            surfaces=_surface_bundle(surface_id, components, data_model),
             proposal_id=proposal.proposal_id,
             proposal_signature=proposal.signature,
-            candidate_graph=preview.candidate,
-            diff=preview.diff,
-            llm_used=llm_used,
-            model_used=model_used,
+            candidate_graph=candidate,
+            diff=diff,
+        )
+
+    def _propose_create(
+        self,
+        turn_id: str,
+        ko: bool,
+        candidate: WorkflowGraph,
+        requests: list[RequestOutcome],
+        note: str,
+    ) -> CopilotTurnResponse:
+        diff = describe_new_workflow(candidate)
+        proposal = self._proposals.create(
+            kind="workflow_create",
+            workflow_id=candidate.id,
+            base_canvas_hash="",
+            candidate_graph=candidate,
+            candidate_hash=diff.candidate_hash,
+            diff=diff,
+        )
+        heading = (
+            f"### 새 전략 `{candidate.name}` 초안 검증 완료"
+            if ko
+            else f"### Validated new workflow `{candidate.name}`"
+        )
+        return CopilotTurnResponse(
+            turn_id=turn_id,
+            intent="create_strategy",
+            reply_text=_proposal_reply(heading, note, requests, ko),
+            surfaces=_workflow_change_surface(
+                f"workflow_new_{turn_id}",
+                ko,
+                title="새 전략 미리보기" if ko else "New workflow preview",
+                name=candidate.name,
+                diff=diff,
+                requests=requests,
+                proposal=proposal,
+                has_active_schedule=False,
+                reported_by_model=True,
+            ),
+            proposal_id=proposal.proposal_id,
+            proposal_signature=proposal.signature,
+            candidate_graph=candidate,
+            diff=diff,
         )
 
     async def _handle_delete_workflow(
-        self,
-        turn_id: str,
-        req: CopilotTurnRequest,
-        ko: bool,
-        llm_used: bool,
-        model_used: str | None,
+        self, turn_id: str, req: CopilotTurnRequest, ko: bool
     ) -> CopilotTurnResponse:
-        raw_workflows = await self._store.list_workflow_jsons(limit=50)
-        saved = [WorkflowGraph.model_validate_json(r) for r in raw_workflows]
-        if not saved:
-            return CopilotTurnResponse(
-                turn_id=turn_id,
-                intent="delete_workflow",
-                reply_text=(
-                    "저장된 워크플로우가 아직 없어요."
+        saved = await self._saved_workflows()
+        open_id = req.active_workflow.id if req.active_workflow is not None else None
+        target = find_workflow_to_delete(req.message, saved, open_id)
+        if target is not None:
+            return await self._propose_delete(turn_id, ko, target)
+        names = [w.name for w in saved]
+        listed = "\n".join(f"- {w.name} (`{w.id}`)" for w in saved[:10])
+        return CopilotTurnResponse(
+            turn_id=turn_id,
+            intent="delete_workflow",
+            reply_text=(
+                (
+                    f"### 어떤 전략을 삭제할까요?\n\n{listed}\n\n- 전략 이름을 넣어 다시 말씀해 주세요."
                     if ko
-                    else "There are no saved workflows to delete."
-                ),
-                llm_used=llm_used,
-                model_used=model_used,
-            )
+                    else f"### Which workflow should be deleted?\n\n{listed}\n\n- Ask again with its name."
+                )
+                if saved
+                else "저장된 워크플로우가 아직 없어요."
+                if ko
+                else "There are no saved workflows to delete."
+            ),
+            suggestions=[
+                f"{label} 전략 삭제해줘" if ko else f"Delete the {label} strategy"
+                for w in saved[:5]
+                for label in [w.name if names.count(w.name) == 1 else w.id]
+            ],
+        )
 
-        # Find best matching workflow (by name/id mention or active workflow)
-        lower_msg = req.message.lower()
-        target: WorkflowGraph | None = None
-        for wf in saved:
-            if wf.id.lower() in lower_msg or wf.name.lower() in lower_msg:
-                target = wf
-                break
-        if target is None and req.active_workflow is not None:
-            target = next((w for w in saved if w.id == req.active_workflow.id), None)
-        if target is None:
-            target = saved[0]
-
+    async def _propose_delete(
+        self, turn_id: str, ko: bool, target: WorkflowGraph
+    ) -> CopilotTurnResponse:
         deps = await self._store.list_workflow_schedule_deps(target.id)
         active_scheds = [str(d["name"]) for d in deps if bool(d["enabled"])]
         has_active = bool(active_scheds)
@@ -1363,8 +1371,6 @@ class CopilotService:
             proposal_id=proposal.proposal_id,
             proposal_signature=proposal.signature,
             delete_target_id=target.id,
-            llm_used=llm_used,
-            model_used=model_used,
         )
 
     async def _handle_prepare_order(
@@ -1476,11 +1482,7 @@ class CopilotService:
             ),
             limit=5,
         )
-        reasons: list[str] = []
-        for item in receipts:
-            code = item.primary_reason_code or "rejected"
-            sym = item.symbol or ""
-            reasons.append(f"{sym}: {code}" if sym else code)
+        reasons = [describe_rejection(item, ko=ko) for item in receipts]
         if not reasons:
             reasons = [
                 "최근 거절된 주문 기록이 없어요. (현재 안전 한도: 단일 주문 100만원 / 종목 비중 20% 기본)"

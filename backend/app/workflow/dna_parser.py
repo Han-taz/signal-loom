@@ -125,15 +125,15 @@ class StrategyDnaPresetSuggestion(BaseModel):
 DEFAULT_PRESET_SUGGESTIONS: tuple[StrategyDnaPresetSuggestion, ...] = (
     StrategyDnaPresetSuggestion(
         label_ko="엔비디아 조정 분할매수 + S&P500 방어",
-        prompt="엔비디아가 고점 대비 5% 떨어지고 S&P500 200일선 위일 때 10%씩 분할 매수하고 -7% 손절, +15% 익절",
+        prompt="엔비디아가 고점 대비 5% 떨어지고 S&P500 200일선 위일 때 5%씩 분할 매수하고 -7% 손절, +15% 익절",
     ),
     StrategyDnaPresetSuggestion(
         label_ko="삼성전자 RSI 과매도 반등",
-        prompt="삼성전자 RSI 30 이하일 때 20% 비중으로 매수하고 RSI 70 이상이면 매도, 손절 -5%",
+        prompt="삼성전자 RSI 30 이하일 때 5% 비중으로 매수하고 RSI 70 이상이면 매도, 손절 -5%",
     ),
     StrategyDnaPresetSuggestion(
         label_ko="테슬라 20일 돌파 + 트레일링 스탑",
-        prompt="테슬라 20일 신고가 돌파할 때 15% 비중으로 매수하고 트레일링 스탑 -7%",
+        prompt="테슬라 20일 신고가 돌파할 때 5% 비중으로 매수하고 트레일링 스탑 -7%",
     ),
 )
 
@@ -792,6 +792,11 @@ def summarize_strategy_spec_ko(spec: StrategySpec) -> str:
     return " · ".join(parts)
 
 
+# 과매도/과매수 name an indicator state, not an order side.
+_SELL_INTENT_RE = re.compile(r"(?<!과)매도|팔아|팔고|\bsell\b", re.IGNORECASE)
+_BUY_INTENT_RE = re.compile(r"(?<!과)매수|진입|사고|사줘|사요|담아|\b(?:buy|entry)\b", re.IGNORECASE)
+
+
 def parse_korean_rule_fallback(prompt: str) -> StrategySpec | None:
     """Deterministically parse Korean/English trading strategy prose into StrategySpec, or None if unparseable."""
     cleaned_prompt = prompt.strip()
@@ -799,6 +804,10 @@ def parse_korean_rule_fallback(prompt: str) -> StrategySpec | None:
         return None
 
     _check_forbidden_constructs(cleaned_prompt)
+
+    # Entry conditions are always buys here, so a sell-only request would be inverted.
+    if _SELL_INTENT_RE.search(cleaned_prompt) and not _BUY_INTENT_RE.search(cleaned_prompt):
+        return None
 
     regime_filter, without_regime = _extract_regime_clause(cleaned_prompt)
     resolved = _resolve_target_symbol(without_regime)

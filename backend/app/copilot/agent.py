@@ -29,34 +29,23 @@ class AgentRunResult:
     llm_used: bool
 
 
-def _strip_json_fence(raw: str) -> str:
-    cleaned = raw.strip()
-    if cleaned.startswith("```"):
-        lines = cleaned.splitlines()
-        if lines and lines[0].startswith("```"):
-            lines = lines[1:]
-        if lines and lines[-1].strip() == "```":
-            lines = lines[:-1]
-        return "\n".join(lines).strip()
-    return cleaned
+def _reject_constant(name: str) -> None:
+    raise ValueError(f"{name} is not a JSON number.")
 
 
-def _extract_json_object(raw: str) -> dict[str, Any] | None:
-    cleaned = _strip_json_fence(raw)
+def extract_json_object(raw: str) -> dict[str, Any] | None:
+    """Parse the JSON object in a model reply, keeping decimals as exact strings (G.6)."""
+    start = raw.find("{")
+    end = raw.rfind("}")
+    if start < 0 or end <= start:
+        return None
     try:
-        parsed: Any = json.loads(cleaned)
-        return parsed if isinstance(parsed, dict) else None
+        parsed: Any = json.loads(
+            raw[start : end + 1], parse_float=str, parse_constant=_reject_constant
+        )
     except ValueError:
-        pass
-    start = cleaned.find("{")
-    end = cleaned.rfind("}")
-    if start >= 0 and end > start:
-        try:
-            parsed = json.loads(cleaned[start : end + 1])
-            return parsed if isinstance(parsed, dict) else None
-        except ValueError:
-            return None
-    return None
+        return None
+    return parsed if isinstance(parsed, dict) else None
 
 
 def _build_planner_system_prompt(skills: list[CopilotSkillSpec], *, ko: bool) -> str:
@@ -147,7 +136,7 @@ async def run_copilot_agent(
         if not isinstance(raw, str) or not raw.strip():
             break
 
-        parsed = _extract_json_object(raw)
+        parsed = extract_json_object(raw)
         if parsed is None:
             # Model already returned natural Markdown directly
             if len(raw.strip()) > 10 and not raw.strip().startswith("{"):

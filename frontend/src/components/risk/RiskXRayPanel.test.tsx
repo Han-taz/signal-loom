@@ -356,7 +356,7 @@ describe("Risk X-Ray UI behavioral & F.2/F.3 safety tests", () => {
     expect(screen.getByTestId("active-limit-krw")).toHaveTextContent("1,000,000 KRW");
 
     // Loosen max_order_notional_krw to 2,500,000
-    const krwInput = screen.getByLabelText("1회 최대 주문 (KRW)");
+    const krwInput = screen.getByLabelText("1회 최대 매수 (KRW)");
     await user.clear(krwInput);
     await user.type(krwInput, "2500000");
 
@@ -364,6 +364,8 @@ describe("Risk X-Ray UI behavioral & F.2/F.3 safety tests", () => {
     await user.click(screen.getByTestId("risk-limits-save-trigger"));
     expect(await screen.findByText("안전 한도 완화 확인")).toBeInTheDocument();
     expect(screen.getByText("2,500,000 KRW")).toBeInTheDocument();
+    // Outside the modal <dialog> the browser makes the alert inert and paints it behind the drawer
+    expect(screen.getByTestId("risk-xray-drawer")).toContainElement(screen.getByRole("alertdialog"));
 
     // Confirm button MUST be disabled when reason < 4 chars
     const confirmBtn = screen.getByTestId("risk-limits-confirm-submit");
@@ -392,6 +394,37 @@ describe("Risk X-Ray UI behavioral & F.2/F.3 safety tests", () => {
       expect(screen.getByTestId("active-limit-krw")).toHaveTextContent("2,500,000 KRW");
     });
     expect(screen.getByTestId("risk-limits-audit-details")).toHaveTextContent("1건");
+  });
+
+  it("keeps an unsaved loosening draft and its reason requirement when a slow refresh returns unchanged limits", async () => {
+    const user = userEvent.setup();
+    let holdXray = false;
+    let releaseXray = () => {};
+    const client = new RiskApiClient("http://test", async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/risk/limits")) return jsonResponse(makeLimits());
+      if (holdXray) await new Promise<void>((resolve) => (releaseXray = resolve));
+      return jsonResponse(makeReport());
+    });
+
+    render(<RiskShieldPill client={client} />);
+    await user.click(screen.getByTestId("risk-shield-pill"));
+    await user.click(screen.getByRole("tab", { name: "손실예산 · 한도" }));
+    await screen.findByTestId("risk-limits-editor");
+
+    holdXray = true;
+    const refresh = screen.getByTestId("risk-xray-refresh");
+    await user.click(refresh);
+    const krwInput = screen.getByLabelText("1회 최대 매수 (KRW)");
+    await user.clear(krwInput);
+    await user.type(krwInput, "2500000");
+    await user.click(screen.getByTestId("risk-limits-save-trigger"));
+    releaseXray();
+    await waitFor(() => expect(refresh).toBeEnabled());
+
+    expect(krwInput).toHaveValue("2500000");
+    expect(screen.getByText("안전 한도 완화 확인")).toBeInTheDocument();
+    expect(screen.getByTestId("risk-limits-confirm-submit")).toBeDisabled();
   });
 
   it("debounces and renders OrderRiskPreviewPill with pre-order warnings & rejection reasons", async () => {
@@ -448,7 +481,7 @@ describe("Risk X-Ray UI behavioral & F.2/F.3 safety tests", () => {
     expect(pill).toHaveTextContent("30% → 45%");
     expect(pill).toHaveTextContent("-500,000 KRW");
     expect(screen.getByTestId("order-risk-preview-reasons")).toHaveTextContent(
-      "symbol_weight_exceeds_limit",
+      "이 종목 비중이 45%가 되어 한 종목 한도 20%를 넘어요.",
     );
   });
 });

@@ -14,6 +14,7 @@ import { useI18n } from "@/design-system/i18n";
 import { ApiRequestError, type SignalLoomApiClient } from "@/lib/api";
 import { formatMoney, productMoney } from "@/lib/format";
 import { stockName } from "@/lib/plain-strategy";
+import { orderCurrency, riskRejectionMessage } from "@/lib/risk-reason";
 import type { PendingApproval } from "@/lib/schemas";
 
 interface PendingApprovalsPanelProps {
@@ -21,6 +22,12 @@ interface PendingApprovalsPanelProps {
   blocked: boolean;
   client: SignalLoomApiClient;
   onUpdated: () => Promise<void>;
+}
+
+interface ApprovalFailure {
+  message: string;
+  /** Risk rejections are final for this proposal, so the card offers skipping it. */
+  skippable: boolean;
 }
 
 export function PendingApprovalsPanel({
@@ -32,38 +39,31 @@ export function PendingApprovalsPanel({
   const { locale, messages } = useI18n();
   const ko = locale === "ko";
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [failures, setFailures] = useState<Record<string, ApprovalFailure>>({});
 
   if (!approvals.length) return null;
 
-  async function handleApprove(approvalId: string) {
-    if (blocked || busyId) return;
-    setBusyId(approvalId);
-    setErrorMsg(null);
+  async function decide(item: PendingApproval, action: "approve" | "reject") {
+    const { approval_id: id, intent } = item;
+    if (busyId || (action === "approve" && blocked)) return;
+    setBusyId(id);
+    setFailures(({ [id]: _cleared, ...others }) => others);
     try {
-      await client.approvePendingOrder(approvalId, "dashboard_approved");
+      if (action === "approve") await client.approvePendingOrder(id, "dashboard_approved");
+      else await client.rejectPendingOrder(id, "dashboard_declined");
       await onUpdated();
     } catch (err) {
-      if (err instanceof ApiRequestError) {
-        const detail = Array.isArray(err.detail) ? err.detail.join("; ") : err.detail;
-        setErrorMsg(detail ? `${err.code}: ${detail}` : `${err.code}: ${err.message}`);
-      } else {
-        setErrorMsg(err instanceof Error ? err.message : messages.errors.apiReachFailed);
-      }
-    } finally {
-      setBusyId(null);
-    }
-  }
-
-  async function handleReject(approvalId: string) {
-    if (busyId) return;
-    setBusyId(approvalId);
-    setErrorMsg(null);
-    try {
-      await client.rejectPendingOrder(approvalId, "dashboard_declined");
-      await onUpdated();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : messages.errors.apiReachFailed);
+      const rejection = riskRejectionMessage(err, {
+        locale,
+        currency: orderCurrency(intent.symbol),
+      });
+      const failure: ApprovalFailure = {
+        message: rejection ?? (err instanceof Error ? err.message : messages.errors.apiReachFailed),
+        skippable: err instanceof ApiRequestError && err.code === "risk_rejected",
+      };
+      setFailures((others) => ({ ...others, [id]: failure }));
+      // The server records a rejected order, so the audit log has a new row to show.
+      void onUpdated();
     } finally {
       setBusyId(null);
     }
@@ -94,19 +94,11 @@ export function PendingApprovalsPanel({
             </Badge>
           </HStack>
 
-          {errorMsg && (
-            <Alert role="alert" tone="error">
-              {errorMsg}
-            </Alert>
-          )}
-
           <div className="space-y-3">
             {approvals.map((item) => {
               const { intent } = item;
-              const currency =
-                intent.symbol.exchange === "KRX" || intent.symbol.exchange === "NXT"
-                  ? "KRW"
-                  : "USD";
+              const currency = orderCurrency(intent.symbol);
+              const failure = failures[item.approval_id];
               const price =
                 intent.spec.kind === "limit"
                   ? intent.spec.limit_price
@@ -173,7 +165,7 @@ export function PendingApprovalsPanel({
                                 ? "승인하고 주문하기"
                                 : "Approve & submit"
                           }
-                          onClick={() => void handleApprove(item.approval_id)}
+                          onClick={() => void decide(item, "approve")}
                         />
                       </fieldset>
                       <Button
@@ -183,10 +175,22 @@ export function PendingApprovalsPanel({
                         data-testid={`reject-order-${item.approval_id}`}
                         isDisabled={isBusy}
                         label={ko ? "건너뛰기" : "Decline"}
-                        onClick={() => void handleReject(item.approval_id)}
+                        onClick={() => void decide(item, "reject")}
                       />
                     </HStack>
                   </HStack>
+                  {failure && (
+                    <Alert role="alert" tone="error" className="mt-3">
+                      {failure.message}
+                      {failure.skippable && (
+                        <p className="mt-1">
+                          {ko
+                            ? "이 주문은 다시 승인해도 거절될 수 있어요. '건너뛰기'를 누르면 목록에서 정리돼요."
+                            : "Approving again may be rejected again. Choose Decline to clear it from this list."}
+                        </p>
+                      )}
+                    </Alert>
+                  )}
                 </div>
               );
             })}

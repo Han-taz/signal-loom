@@ -1,8 +1,13 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { A2UISurfaceRenderer } from "@/components/copilot/A2UISurfaceRenderer";
+import {
+  COPILOT_APPLY_GRAPH_EVENT,
+  emitApplyGraph,
+  publishCopilotContext,
+} from "@/components/copilot/copilot-events";
 import { CopilotMarkdown } from "@/components/copilot/CopilotMarkdown";
 import { CopilotPanel } from "@/components/copilot/CopilotPanel";
 import { I18nProvider } from "@/design-system/i18n";
@@ -11,6 +16,7 @@ import { resolvePointer, setFormPointer } from "@/lib/a2ui-pointer";
 import type { A2UISurfaceState } from "@/lib/a2ui-schemas";
 import { SignalLoomApiClient } from "@/lib/api";
 import { STRATEGY_PRESETS } from "@/lib/workflow-graph";
+import type { WorkflowGraph } from "@/lib/workflow-schemas";
 
 afterEach(() => {
   cleanup();
@@ -106,6 +112,60 @@ describe("A2UI v1.0 RFC 6901 pointer security & SurfaceRenderer guarantees", () 
     );
     expect(screen.getByTestId("a2ui-apply-proposal-btn")).toHaveAttribute("aria-disabled", "true");
     expect(screen.getByText(/이전 규칙 기준/)).toBeVisible();
+  });
+
+  it("shows which requests were done and which were not above the actual changes", () => {
+    const surface: A2UISurfaceState = {
+      surfaceId: "s_req",
+      catalogId: "signalloom.v1",
+      components: {
+        root: {
+          id: "root",
+          component: "WorkflowDiffCard",
+          children: [],
+          props: {
+            title: "워크플로우 변경 미리보기",
+            changes: { "@path": "/view/changes" },
+            requests: { "@path": "/view/requests" },
+          },
+        },
+      },
+      dataModel: {
+        view: {
+          changes: ["~ 노드 수정: sizer (equity_fraction: 0.10 → 0.20)"],
+          requests: [
+            { text: "비중 20%", done: true, detail: "" },
+            { text: "텔레그램 알림", done: false, detail: "지원하지 않는 기능" },
+            "malformed",
+          ],
+        },
+      },
+    };
+    wrap(
+      <A2UISurfaceRenderer surface={surface} onUpdateDataModel={vi.fn()} onDispatchAction={vi.fn()} />,
+    );
+    const items = within(screen.getByTestId("a2ui-request-outcomes")).getAllByRole("listitem");
+    expect(items.map((item) => item.textContent)).toEqual([
+      "완료비중 20%",
+      "안 됨텔레그램 알림 · 지원하지 않는 기능",
+    ]);
+    expect(screen.getByText(/0\.10 → 0\.20/)).toBeVisible();
+  });
+
+  it("holds a graph applied outside the Studio until the Studio opens", async () => {
+    const received: unknown[] = [];
+    const onApply = (e: Event) => received.push((e as CustomEvent).detail);
+    const graph = { id: "wf-pending" } as unknown as WorkflowGraph;
+    expect(emitApplyGraph(graph)).toBe(false);
+    publishCopilotContext({ page: "/" });
+    await Promise.resolve();
+    publishCopilotContext({ page: "/studio" });
+    window.addEventListener(COPILOT_APPLY_GRAPH_EVENT, onApply);
+    await Promise.resolve();
+    publishCopilotContext({ page: "/studio" });
+    await Promise.resolve();
+    window.removeEventListener(COPILOT_APPLY_GRAPH_EVENT, onApply);
+    expect(received).toEqual([graph]);
   });
 
   it("blocks ConfirmDangerCard deletion when active schedule dependency exists", () => {

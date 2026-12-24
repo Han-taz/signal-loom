@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import Literal
 from unittest.mock import AsyncMock
 
 import httpx
@@ -622,6 +623,16 @@ async def _table_counts(store: StateStore) -> dict[str, int]:
     return counts
 
 
+async def _backdate(store: StateStore, *, table: str, key: str, created_at: datetime) -> None:
+    column = {"strategy_schedules": "schedule_id", "workflows": "id"}[table]
+    conn = store._require_conn()
+    await conn.execute(
+        f"UPDATE {table} SET created_at_utc = ? WHERE {column} = ?",
+        (created_at.isoformat(), key),
+    )
+    await conn.commit()
+
+
 @pytest.mark.asyncio
 async def test_counterfactual_known_delta_determinism_and_zero_mutation() -> None:
     store = StateStore(Path(":memory:"))
@@ -648,6 +659,8 @@ async def test_counterfactual_known_delta_determinism_and_zero_mutation() -> Non
         # 10-bar rising series: 100, 110, 120, ..., 190
         start_utc = datetime(2026, 12, 1, 6, 30, tzinfo=UTC)
         now_utc = start_utc + timedelta(days=9)
+        await _backdate(store, table="workflows", key=graph.id, created_at=start_utc)
+        await _backdate(store, table="strategy_schedules", key="sched-rising", created_at=start_utc)
         await store.upsert_daily_bars(_rising_bars(sym, start_utc=start_utc, count=10))
 
         # Record a declined BUY approval on bar 0 (price 100, qty 10) + its receipt + intervention
@@ -821,6 +834,9 @@ async def test_counterfactual_insufficient_bars_returns_honest_flag() -> None:
             market_hours_only=True,
             execution_policy=ExecutionPolicy.AUTO.value,
         )
+        long_ago = KRX_OPEN_UTC - timedelta(days=60)
+        await _backdate(store, table="workflows", key=graph.id, created_at=long_ago)
+        await _backdate(store, table="strategy_schedules", key="sched-thin", created_at=long_ago)
         # Insert only 1 bar -> must NOT fabricate prices
         await store.upsert_daily_bars(_rising_bars(sym, start_utc=KRX_OPEN_UTC, count=1))
 
@@ -836,6 +852,143 @@ async def test_counterfactual_insufficient_bars_returns_honest_flag() -> None:
         assert report.actual_curve == ()
         assert report.counterfactual_curve == ()
         assert report.equity_delta == Decimal("0")
+    finally:
+        await store.close()
+
+
+async def _seed_ten_bar_schedule(
+    store: StateStore, *, workflow_id: str = "wf-new", schedule_id: str = "sched-new"
+) -> tuple[Symbol, datetime, datetime]:
+    """Save a strategy that would have bought on the first of 10 rising daily bars."""
+    sym = Symbol.parse("KRX:005930")
+    graph = _buy_above_threshold_graph(
+        sym, workflow_id=workflow_id, threshold="95", fixed_qty="10"
+    )
+    await store.save_workflow(
+        workflow_id=graph.id,
+        name=graph.name,
+        schema_version=1,
+        graph_json=graph.model_dump_json(),
+    )
+    await _bind_schedule(store, schedule_id=schedule_id, workflow_id=graph.id)
+    first_bar = datetime(2026, 12, 1, 6, 30, tzinfo=UTC)
+    await store.upsert_daily_bars(_rising_bars(sym, start_utc=first_bar, count=10))
+    return sym, first_bar, first_bar + timedelta(days=9)
+
+
+async def _bind_schedule(store: StateStore, *, schedule_id: str, workflow_id: str) -> None:
+    await store.upsert_schedule(
+        schedule_id=schedule_id,
+        workflow_id=workflow_id,
+        name="New Schedule",
+        enabled=True,
+        interval_seconds=300,
+        market_hours_only=True,
+        execution_policy=ExecutionPolicy.AUTO.value,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["pure_strategy", "approve_all_only"])
+async def test_counterfactual_makes_no_claim_for_schedule_created_minutes_ago(
+    scenario: Literal["pure_strategy", "approve_all_only"],
+) -> None:
+    store = StateStore(Path(":memory:"))
+    await store.open()
+    try:
+        _, first_bar, last_bar = await _seed_ten_bar_schedule(store)
+        now_utc = last_bar + timedelta(minutes=10)
+        created = now_utc - timedelta(minutes=5)
+        await _backdate(store, table="workflows", key="wf-new", created_at=first_bar)
+        await _backdate(store, table="strategy_schedules", key="sched-new", created_at=created)
+
+        report = await CounterfactualEngine().compare(
+            store, _base_risk_config(), "sched-new", scenario=scenario, now_utc=now_utc
+        )
+
+        assert report.window_start_utc == created
+        assert report.insufficient_data is True
+        assert report.bar_count == 0
+        assert report.equity_delta == Decimal("0")
+        assert report.divergences == ()
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_counterfactual_window_starts_at_schedule_creation() -> None:
+    store = StateStore(Path(":memory:"))
+    await store.open()
+    try:
+        _, first_bar, last_bar = await _seed_ten_bar_schedule(store)
+        created = first_bar + timedelta(days=6, hours=1)
+        await _backdate(store, table="workflows", key="wf-new", created_at=first_bar)
+        await _backdate(store, table="strategy_schedules", key="sched-new", created_at=created)
+        zero_fees = FeeModel(
+            commission_rate=Decimal("0"), sell_tax_rate=Decimal("0"), slippage_rate=Decimal("0")
+        )
+
+        report = await CounterfactualEngine(kr_fees=zero_fees, us_fees=zero_fees).compare(
+            store,
+            _base_risk_config(max_symbol_weight=Decimal("1.0")),
+            "sched-new",
+            now_utc=last_bar,
+        )
+
+        # Bars run 100..190; the first one after creation closes at 170.
+        assert report.insufficient_data is False
+        assert report.window_start_utc == created
+        assert report.bar_count == 3
+        assert all(point.timestamp_utc >= created for point in report.counterfactual_curve)
+        assert report.equity_delta == Decimal("200.0000")
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_counterfactual_ignores_history_from_before_schedule_was_rebound() -> None:
+    """Studio reuses one default schedule_id, so an old row can point at a brand-new strategy."""
+    store = StateStore(Path(":memory:"))
+    await store.open()
+    try:
+        _, first_bar, last_bar = await _seed_ten_bar_schedule(store, workflow_id="wf-old")
+        await _backdate(store, table="strategy_schedules", key="sched-new", created_at=first_bar)
+
+        # Saving the same binding again keeps the original start.
+        await _bind_schedule(store, schedule_id="sched-new", workflow_id="wf-old")
+        kept = await store.get_schedule("sched-new")
+        assert kept is not None and kept["created_at_utc"] == first_bar.isoformat()
+
+        await _seed_ten_bar_schedule(store, workflow_id="wf-fresh")
+        await _backdate(store, table="workflows", key="wf-fresh", created_at=first_bar)
+        rebound = await store.get_schedule("sched-new")
+        assert rebound is not None
+        assert datetime.fromisoformat(str(rebound["created_at_utc"])) > last_bar
+
+        report = await CounterfactualEngine().compare(
+            store, _base_risk_config(), "sched-new", now_utc=last_bar
+        )
+        assert report.insufficient_data is True
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_counterfactual_row_rebound_before_upgrade_starts_at_workflow_creation() -> None:
+    store = StateStore(Path(":memory:"))
+    await store.open()
+    try:
+        _, first_bar, last_bar = await _seed_ten_bar_schedule(store)
+        workflow_created = last_bar - timedelta(minutes=5)
+        await _backdate(store, table="strategy_schedules", key="sched-new", created_at=first_bar)
+        await _backdate(store, table="workflows", key="wf-new", created_at=workflow_created)
+
+        report = await CounterfactualEngine().compare(
+            store, _base_risk_config(), "sched-new", now_utc=last_bar
+        )
+
+        assert report.window_start_utc == workflow_created
+        assert report.insufficient_data is True
     finally:
         await store.close()
 
@@ -869,6 +1022,9 @@ async def test_receipt_router_endpoints_and_404_and_window_clamping() -> None:
         )
         now_utc = datetime.now(UTC)
         start_utc = now_utc - timedelta(days=5)
+        long_ago = now_utc - timedelta(days=400)
+        await _backdate(store, table="workflows", key=graph.id, created_at=long_ago)
+        await _backdate(store, table="strategy_schedules", key="sched-api", created_at=long_ago)
         await store.upsert_daily_bars(_rising_bars(sym, start_utc=start_utc, count=5))
 
         # Persist one RISK_REJECTED receipt and one ORDER_FILLED receipt

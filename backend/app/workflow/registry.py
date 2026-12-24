@@ -14,6 +14,7 @@ from app.domain.errors import WorkflowValidationError
 from app.domain.models import AccountSnapshot, Symbol, TradingMode
 from app.workflow.llm import LLMClient
 from app.workflow.models import (
+    InputPortDescriptor,
     NodeOutput,
     NodeTypeDescriptor,
     OHLCVBar,
@@ -60,11 +61,34 @@ class NodeContext:
     llm: LLMClient | None = None
 
 
+@dataclass(frozen=True)
+class NodeInput:
+    """Declared input of a node type.
+
+    `port` names the config field holding the upstream node ID (a list of IDs when `many`).
+    """
+
+    port: str
+    accepts: tuple[str, ...]
+    required: bool = True
+    many: bool = False
+    # Config key that is mutually exclusive with this connection (condition threshold).
+    replaces: str | None = None
+    # Config key naming which numeric output of the upstream node is read.
+    field_key: str | None = None
+    # Config key naming one of the connected sources as the primary one.
+    primary_key: str | None = None
+
+
 class WorkflowNode(Protocol):
     """Protocol implemented by all registered workflow nodes (B.4)."""
 
     node_type: ClassVar[str]
     title: ClassVar[str]
+    label_ko: ClassVar[str]
+    label_en: ClassVar[str]
+    inputs: ClassVar[tuple[NodeInput, ...]]
+    numeric_outputs: ClassVar[tuple[str, ...]]
     category: ClassVar[NodeCategory]
     description: ClassVar[str]
     config_model: ClassVar[type[BaseModel]]
@@ -131,9 +155,20 @@ def describe_registered_nodes() -> list[NodeTypeDescriptor]:
             NodeTypeDescriptor(
                 type=node_type,
                 title=cls.title,
+                label_ko=cls.label_ko,
+                label_en=cls.label_en,
                 category=cls.category,
                 description=cls.description,
                 config_schema=cls.config_model.model_json_schema(),
+                inputs=tuple(
+                    InputPortDescriptor(
+                        port=item.port,
+                        accepts=item.accepts,
+                        required=item.required,
+                        many=item.many,
+                    )
+                    for item in cls.inputs
+                ),
             )
         )
     return descriptors

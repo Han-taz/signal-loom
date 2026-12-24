@@ -120,6 +120,11 @@ SKILL_CATALOG: tuple[CopilotSkillSpec, ...] = (
             "get_live_quote",
             "get_technical_analysis",
             "get_risk_limits",
+            "get_workflow",
+            "list_node_types",
+            "edit_workflow",
+            "create_workflow",
+            "propose_delete_workflow",
         ),
         triggers=(
             "전략",

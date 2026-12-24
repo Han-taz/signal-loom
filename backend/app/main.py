@@ -413,7 +413,12 @@ def create_app(
     ) -> JSONResponse:
         return JSONResponse(
             status_code=422,
-            content={"code": exc.code, "message": str(exc), "detail": exc.reasons},
+            content={
+                "code": exc.code,
+                "message": str(exc),
+                "detail": exc.reasons,
+                "errors": [issue.model_dump() for issue in exc.issues],
+            },
         )
 
     @app.exception_handler(WorkflowRevisionConflictError)

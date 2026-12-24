@@ -11,6 +11,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { Alert, Badge } from "@/components/ui";
 import { useI18n } from "@/design-system/i18n";
+import { isUnresolvedOrderStatus } from "@/lib/order-status";
 import { ApiRequestError, SignalLoomApiClient } from "@/lib/api";
 import { decimalSign, productMoney } from "@/lib/format";
 import {
@@ -164,8 +165,10 @@ export function CopyBuyDrawer({
     setSubmitting(true);
     try {
       const record = await client.submitOrderIntent(parsed.data);
-      draftRunIdRef.current = `sm-copy-${target.symbol.ticker.toLowerCase()}-${Date.now()}`.slice(0, 64);
-      lastDraftSigRef.current = "";
+      if (!isUnresolvedOrderStatus(record.status)) {
+        draftRunIdRef.current = `sm-copy-${target.symbol.ticker.toLowerCase()}-${Date.now()}`.slice(0, 64);
+        lastDraftSigRef.current = "";
+      }
       setOrderResult(record);
       onSubmitted?.(record);
     } catch (err) {

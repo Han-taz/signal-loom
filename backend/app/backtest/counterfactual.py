@@ -338,21 +338,35 @@ class CounterfactualEngine:
         include_manual_trades: bool = True,
         now_utc: datetime | None = None,
     ) -> CounterfactualReport:
-        """Compare observed execution against an isolated counterfactual strategy replay."""
+        """Compare observed execution against an isolated counterfactual strategy replay.
+
+        The window never starts before the schedule and its workflow both existed: the account
+        could not have traded the strategy earlier, so any earlier difference is not real.
+        """
         raw_sched = await store.get_schedule(schedule_id)
         if raw_sched is None:
             raise KeyError(f"Schedule not found: {schedule_id!r}")
         sched = StrategySchedule.model_validate(raw_sched)
 
         raw_wf = await store.get_workflow_json(sched.workflow_id)
-        if raw_wf is None:
+        workflow_created_at = await store.get_workflow_created_at(sched.workflow_id)
+        if raw_wf is None or workflow_created_at is None:
             raise KeyError(f"Workflow not found: {sched.workflow_id!r}")
         graph = WorkflowGraph.model_validate_json(raw_wf)
 
         effective_now = (now_utc or datetime.now(UTC)).astimezone(UTC)
         bounded_days = max(1, min(window_days, 365))
-        window_start = effective_now - timedelta(days=bounded_days)
         window_end = effective_now
+        # Rows rebound before upsert_schedule tracked rebinding keep a stale created_at_utc,
+        # so the workflow's own creation time is a second lower bound.
+        window_start = min(
+            max(
+                effective_now - timedelta(days=bounded_days),
+                sched.created_at_utc,
+                workflow_created_at.astimezone(UTC),
+            ),
+            window_end,
+        )
 
         symbols = _extract_graph_symbols(graph)
         primary_currency = symbols[0].exchange.currency if symbols else Currency.KRW

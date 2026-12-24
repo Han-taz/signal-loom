@@ -152,6 +152,35 @@ async def test_next_open_fill_timing_and_exact_kr_fee_tax_slippage_math() -> Non
 
 
 @pytest.mark.asyncio
+async def test_next_open_replay_keeps_trading_after_the_first_round_trip() -> None:
+    """A filled order must release the shares and cash it reserved."""
+    symbol = Symbol(exchange=Exchange.KRX, ticker="005930")
+    closes = ["90", "110", "110", "90", "90", "110", "110", "90", "90"]
+    bars = _ohlcv_series(
+        symbol, [(c, c, c, c) for c in closes], datetime(2026, 1, 5, tzinfo=UTC)
+    )
+    result = await BacktestEngine().run(_threshold_buy_sell_workflow(symbol), {symbol: bars})
+    assert [fill.side for fill in result.fills] == [OrderSide.BUY, OrderSide.SELL] * 2
+    assert result.rejected_orders == ()
+
+
+async def test_a_queued_limit_order_the_market_skips_releases_its_cash() -> None:
+    symbol = Symbol(exchange=Exchange.KRX, ticker="005930")
+    graph = _threshold_buy_sell_workflow(symbol)
+    next(node for node in graph.nodes if node.type == "order_intent").config["order_kind"] = "limit"
+    # The first buy is limited to 110 but the market opens at 120; the next one fills at 120.
+    bars = _ohlcv_series(
+        symbol,
+        [(c, c, c, c) for c in ["90", "110", "120", "120"]],
+        datetime(2026, 1, 5, tzinfo=UTC),
+    )
+    result = await BacktestEngine().run(
+        graph, {symbol: bars}, BacktestConfig(initial_cash_krw=Decimal("1500"))
+    )
+    assert ["limit_buy_not_touched" in order.reason for order in result.rejected_orders] == [True]
+    assert [(fill.side, fill.fill_price) for fill in result.fills] == [(OrderSide.BUY, Decimal("120"))]
+
+
 async def test_replay_determinism_identical_runs_produce_identical_outputs() -> None:
     sym = Symbol(exchange=Exchange.NASDAQ, ticker="AAPL")
     start = datetime(2026, 12, 1, 20, 0, tzinfo=UTC)

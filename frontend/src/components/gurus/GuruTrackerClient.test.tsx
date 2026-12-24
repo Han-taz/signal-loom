@@ -179,8 +179,9 @@ describe("GuruTrackerClient SEC 13F viewer and copy-follow", () => {
     expect(savedWorkflows).toHaveLength(1);
     expect(savedWorkflows[0]!.execution_policy).toBe("APPROVAL_REQUIRED");
     expect(savedWorkflows[0]!.nodes[0]!.config.target_weights).toEqual({
-      "NASDAQ:NVDA": "0.5400",
-      "NYSE:BAC": "0.3600",
+      "NASDAQ:NVDA": "0.1000",
+      "NYSE:BAC": "0.1000",
     });
+    expect(savedWorkflows[0]!.description).toContain("종목당 최대 10%");
   });
 });

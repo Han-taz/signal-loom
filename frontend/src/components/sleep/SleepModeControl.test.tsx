@@ -1,10 +1,11 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render as renderBare, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useState } from "react";
+import { useState, type ReactElement } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { SleepDigestCard } from "@/components/sleep/SleepDigestCard";
 import { SleepModeControl } from "@/components/sleep/SleepModeControl";
+import { I18nProvider, type Locale } from "@/design-system/i18n";
 import type {
   SleepModeConfigUpdate,
   SleepModeStatusResponse,
@@ -29,6 +30,12 @@ beforeAll(() => {
 afterEach(() => {
   cleanup();
 });
+
+function render(ui: ReactElement, locale: Locale = "ko") {
+  return renderBare(ui, {
+    wrapper: ({ children }) => <I18nProvider defaultLocale={locale}>{children}</I18nProvider>,
+  });
+}
 
 function makeStatus(overrides?: Partial<SleepModeStatusResponse>): SleepModeStatusResponse {
   return {
@@ -255,5 +262,25 @@ describe("SleepModeControl & SleepDigestCard behavioral guarantees (F.2, F.3)", 
     await user.click(screen.getByRole("button", { name: "요약 카드 닫기" }));
     expect(onDismiss).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId("sleep-digest-card")).toBeNull();
+  });
+
+  it("shows no Korean in the pill, drawer or morning digest when the locale is English", async () => {
+    const user = userEvent.setup();
+    const base = makeStatus();
+    const { container } = render(
+      <>
+        <SleepModeControl
+          status={makeStatus({ status: { ...base.status, calendar_health: "stale_or_empty" } })}
+          defaultOpen
+        />
+        <SleepDigestCard digest={makeDigest()} />
+      </>,
+      "en",
+    );
+    await user.click(screen.getByRole("button", { name: "Show receipts" }));
+
+    expect(screen.getByTestId("sleep-mode-pill")).toHaveTextContent("Sleep Shield off");
+    expect(screen.getByRole("switch", { name: "Enable Sleep Mode" })).toBeInTheDocument();
+    expect(container.innerHTML).not.toMatch(/[가-힣]/);
   });
 });

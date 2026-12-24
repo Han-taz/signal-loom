@@ -7,6 +7,16 @@ Review checks for `backend/app/workflow/`, `backend/app/api/`, and WebSocket ser
 - **Defect prevented:** Infinite loops or orphaned subgraphs stalling the scheduler or exhausting LLM budgets.
 - **Review check:** `WorkflowGraph` validates DAG acyclicity (topological sort), node type existence in `NODE_REGISTRY`, and maximum node/execution timeout limits before saving or running.
 
+## Propose only complete chat edits
+
+- **Defect prevented:** A chat request that is partly followed, or applied to the wrong node or workflow, looks like success.
+- **Review check:**
+  - Chat edits go through `apply_workflow_patch`; no handler builds or alters graph JSON itself.
+  - A card needs a validated candidate that differs from the base. Rejected edits return structured issues and no proposal.
+  - Without a model, one word the rule parser does not understand refuses the whole message.
+  - An ambiguous node or workflow leads to a question. Deletion never falls back to a default workflow.
+  - New node types declare `inputs`, and a test covers a rejected connection.
+
 ## Sandbox and bound `CodeNode` and AI nodes
 
 - **Defect prevented:** User-written `CodeNode` or prompt-injected AI output executing unbounded network calls, reading `.env` secrets, or hanging indefinitely.
