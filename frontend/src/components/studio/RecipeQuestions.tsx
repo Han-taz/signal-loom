@@ -23,6 +23,7 @@ import {
   type StrategyTechniqueKey,
 } from "@/lib/recipes";
 import type { Currency } from "@/lib/schemas";
+import { PRESET_CATEGORIES } from "@/lib/strategy-library";
 import {
   ExecutionPolicySchema,
   type ExecutionPolicy,
@@ -108,7 +109,7 @@ export function RecipeQuestions({
               />
             </HStack>
           )}
-          {!rules.windows && <Text color="secondary">{ko ? "종목을 고르면 지금 규칙이 새 기본 규칙으로 바뀌어요." : "Choosing a stock replaces the current rules with a new recipe."}</Text>}
+          {!technique && <Text color="secondary">{ko ? "종목을 고르면 지금 규칙이 새 기본 규칙으로 바뀌어요." : "Choosing a stock replaces the current rules with a new recipe."}</Text>}
         </VStack>
         {rules.windows && <VStack gap={3}>
           <Question number="02" label={ko ? "어떤 투자 기법과 속도를 쓸까요?" : "Which strategy & pace should it use?"} />
@@ -123,11 +124,16 @@ export function RecipeQuestions({
                 }}
               >
                 {!technique && <option value="">{ko ? "직접 설정한 규칙" : "Custom rule"}</option>}
-                {STRATEGY_TECHNIQUES.map((item) => (
-                  <option key={item.key} value={item.key}>
-                    {ko ? item.labelKo : item.labelEn}
-                  </option>
-                ))}
+                {PRESET_CATEGORIES.map((category) => {
+                  const items = STRATEGY_TECHNIQUES.filter((item) => item.category === category.key);
+                  return items.length > 0 && (
+                    <optgroup key={category.key} label={category[locale]}>
+                      {items.map((item) => (
+                        <option key={item.key} value={item.key}>{ko ? item.labelKo : item.labelEn}</option>
+                      ))}
+                    </optgroup>
+                  );
+                })}
               </Select>
               {techniqueMeta && (
                 <Text size="sm" color="secondary">
@@ -136,7 +142,7 @@ export function RecipeQuestions({
               )}
             </label>
           )}
-          {(!techniqueMeta || techniqueMeta.supportsPace) && <>
+          {techniqueMeta?.supportsPace && <>
             <SelectableCardGroup value={pace} label={ko ? "반응 속도" : "Pace"} isLabelHidden onChange={onPace}>
               {PACES.map(({ key }) => <SelectableCard key={key} value={key} label={speeds[key].join(" · ")} padding={3} className="flex-1 basis-32">
                 <VStack gap={1}><Text weight="semibold">{speeds[key][0]}</Text><Text size="sm" color="secondary">{speeds[key][1]}</Text></VStack>

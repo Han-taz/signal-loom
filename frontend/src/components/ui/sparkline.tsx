@@ -3,7 +3,7 @@
 import { useId } from "react";
 
 import { parseScaled } from "@/lib/format";
-import { STRATEGY_PRESETS } from "@/lib/workflow-graph";
+import { STARTER_PRESETS } from "@/lib/workflow-graph";
 
 export interface SampleSeriesSummary {
   closes: string[];
@@ -32,7 +32,7 @@ function exactChangePct(firstRaw: string, lastRaw: string): { text: string; posi
 
 export function sampleSeriesForTicker(ticker: string): SampleSeriesSummary | null {
   const normalized = ticker.trim().toUpperCase();
-  for (const preset of STRATEGY_PRESETS) {
+  for (const preset of STARTER_PRESETS) {
     const matching = preset.sampleBars.filter((bar) => bar.symbol.ticker.toUpperCase() === normalized);
     if (matching.length >= 2) {
       const closes = matching.map((bar) => bar.close);

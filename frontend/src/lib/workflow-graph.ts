@@ -1,6 +1,8 @@
 import type { Edge, Node } from "@xyflow/react";
 
+import { buildSampleBars, sampleBars } from "@/lib/sample-bars";
 import { SymbolSchema } from "@/lib/schemas";
+import { STRATEGY_LIBRARY, type PresetCategory } from "@/lib/strategy-library";
 import { BUILTIN_BLOCKS } from "@/lib/workflow-blocks";
 import type {
   ExecutionPolicy,
@@ -88,37 +90,9 @@ export function flowToWorkflowGraph(
   });
 }
 
-function buildSampleBars(
-  exchange: "KRX" | "NASDAQ" | "NYSE" | "AMEX",
-  ticker: string,
-  closes: readonly string[],
-  startIsoDay: string,
-  spread: bigint,
-): OHLCVBar[] {
-  const baseMs = Date.parse(`${startIsoDay}T06:00:00Z`);
-  return closes.map((rawClose, idx) => {
-    const open = closes[idx - 1] ?? rawClose;
-    const closeUnits = BigInt(rawClose.replace(".", ""));
-    const openUnits = BigInt(open.replace(".", ""));
-    const high = (closeUnits > openUnits ? closeUnits : openUnits) + spread;
-    const low = (closeUnits < openUnits ? closeUnits : openUnits) - spread;
-    const fmt = (units: bigint) => exchange === "KRX" ? String(units)
-      : `${units / 100n}.${String(units % 100n).padStart(2, "0")}`;
-    const ts = new Date(baseMs + idx * 86_400_000).toISOString();
-    return {
-      symbol: { exchange, ticker },
-      timestamp_utc: ts,
-      open,
-      high: fmt(high),
-      low: fmt(low),
-      close: rawClose,
-      volume: 120_000 + idx * 2_500,
-    };
-  });
-}
-
 export interface StrategyPreset {
   key: string;
+  category: PresetCategory;
   labelKo: string;
   labelEn: string;
   summaryKo: string;
@@ -153,36 +127,11 @@ const US_MSFT_CLOSES = [
   "438.00", "441.50", "445.00", "442.00", "448.00",
 ];
 
-function makeTrendSeries(startCents: bigint, deltas: readonly bigint[], isKrw: boolean): string[] {
-  let cur = startCents;
-  return deltas.map((d) => {
-    cur += d;
-    if (isKrw) return String(cur);
-    return `${cur / 100n}.${String(cur % 100n).padStart(2, "0")}`;
-  });
-}
-
-const SAMPLE_DELTAS_40: readonly bigint[] = [
-  0n, -10n, -15n, -20n, -15n, -10n, 15n, 25n, 30n, 20n,
-  15n, 10n, -20n, -30n, -25n, -15n, 10n, 25n, 35n, 30n,
-  20n, -10n, -20n, -25n, -15n, 20n, 30n, 40n, 35n, 25n,
-  15n, -15n, -25n, 20n, 35n, 45n, 30n, 25n, 40n, 50n,
-];
-
-const US_NVDA_CLOSES = makeTrendSeries(12000n, SAMPLE_DELTAS_40.map((d) => d * 8n), false);
-const KRX_HYNIX_CLOSES = makeTrendSeries(185000n, SAMPLE_DELTAS_40.map((d) => d * 120n), true);
-const KRX_TIGER_SP500_CLOSES = makeTrendSeries(20500n, SAMPLE_DELTAS_40.map((d) => d * 10n), true);
-const US_SPY_CLOSES = makeTrendSeries(58000n, SAMPLE_DELTAS_40.map((d) => d * 12n), false);
-const US_VOO_CLOSES = makeTrendSeries(53200n, SAMPLE_DELTAS_40.map((d) => d * 11n), false);
-const US_QQQ_CLOSES = makeTrendSeries(50500n, SAMPLE_DELTAS_40.map((d) => d * 16n), false);
-const US_TLT_CLOSES = makeTrendSeries(9400n, SAMPLE_DELTAS_40.map((d) => -d * 4n), false);
-const US_GLD_CLOSES = makeTrendSeries(24500n, SAMPLE_DELTAS_40.map((d) => d * 5n), false);
-const US_SCHD_CLOSES = makeTrendSeries(8200n, SAMPLE_DELTAS_40.map((d) => d * 3n), false);
-const US_O_CLOSES = makeTrendSeries(5800n, SAMPLE_DELTAS_40.map((d) => d * 2n), false);
-
-export const STRATEGY_PRESETS: readonly StrategyPreset[] = [
+/** The original presets. Their stocks replay on sample prices by default; other stocks use real ones. */
+export const STARTER_PRESETS: readonly StrategyPreset[] = [
   {
     key: "krx-sma-crossover",
+    category: "trend",
     labelKo: "삼성전자 SMA 골든크로스 (KRX)",
     labelEn: "Samsung SMA Golden Cross (KRX)",
     summaryKo: "단기 SMA(2)가 장기 SMA(5)를 상향 돌파 시 60% 매수, 하향 이탈 시 청산",
@@ -257,9 +206,10 @@ export const STRATEGY_PRESETS: readonly StrategyPreset[] = [
   },
   {
     key: "us-aapl-momentum",
+    category: "trend",
     labelKo: "미국 AAPL 모멘텀 전략 (NASDAQ)",
     labelEn: "US AAPL Momentum (NASDAQ)",
-    summaryKo: "3일 수익률 모멘텀이 +1.5% 초과 시 50% 매수, 음전 시 청산",
+    summaryKo: "3일 수익률이 +1.5%를 넘으면 50%까지 매수, 1.5% 이하면 청산",
     summaryEn: "Buy 50% equity when 3-bar momentum > 1.5%, exit otherwise",
     currency: "USD",
     graph: WorkflowGraphSchema.parse({
@@ -323,6 +273,7 @@ export const STRATEGY_PRESETS: readonly StrategyPreset[] = [
   },
   {
     key: "us-rebalance-50-50",
+    category: "allocation",
     labelKo: "미국 50:50 포트폴리오 리밸런싱 (AAPL/MSFT)",
     labelEn: "US 50/50 Portfolio Rebalance (AAPL/MSFT)",
     summaryKo: "AAPL 45% + MSFT 45% 목표 비중, 3% 괴리 초과 시 매도 우선 자동 리밸런싱",
@@ -358,6 +309,7 @@ export const STRATEGY_PRESETS: readonly StrategyPreset[] = [
   },
   {
     key: "krx-samsung-ai-hybrid",
+    category: "filter",
     labelKo: "삼성전자 AI 리서치 + 추세 하이브리드 (KRX)",
     labelEn: "KRX Samsung AI Research + Trend Hybrid",
     summaryKo: "단기·중기 이평선 상승 시 LiteLLM AI가 확신도 65% 이상으로 승인할 때만 15% 비중 매수 제안",
@@ -446,9 +398,10 @@ export const STRATEGY_PRESETS: readonly StrategyPreset[] = [
   },
   {
     key: "krx-rsi-oversold",
+    category: "reversion",
     labelKo: "RSI(14) 과매도 저점 매수 (삼성전자 · KRX)",
     labelEn: "RSI(14) Oversold Mean Reversion (KRX)",
-    summaryKo: "14일 RSI가 35 이하 과매도 구간 진입 시 30% 매수, 회복 시 익절",
+    summaryKo: "14일 RSI가 35 이하면 30%까지 매수, 35를 넘어 회복하면 청산",
     summaryEn: "Buy 30% equity when 14-day RSI drops to <= 35, exit on bounce",
     currency: "KRW",
     graph: WorkflowGraphSchema.parse({
@@ -475,9 +428,10 @@ export const STRATEGY_PRESETS: readonly StrategyPreset[] = [
   },
   {
     key: "krx-bollinger-reversion",
+    category: "reversion",
     labelKo: "볼린저 밴드 하단 반등 (%B · KRX)",
     labelEn: "Bollinger Band Lower Bounce (%B · KRX)",
-    summaryKo: "20일 볼린저 밴드 하단(%B ≤ 0.20) 진입 시 30% 매수, 반등 시 청산",
+    summaryKo: "20일 볼린저 밴드 하단(%B ≤ 0.20) 진입 시 30% 매수, 0.20을 넘으면 청산",
     summaryEn: "Buy 30% equity when 20-day Bollinger %B <= 0.20, exit above",
     currency: "KRW",
     graph: WorkflowGraphSchema.parse({
@@ -504,6 +458,7 @@ export const STRATEGY_PRESETS: readonly StrategyPreset[] = [
   },
   {
     key: "us-nvda-macd-trend",
+    category: "trend",
     labelKo: "엔비디아 MACD 추세 전환 (NASDAQ)",
     labelEn: "NVIDIA MACD Momentum Shift (NASDAQ)",
     summaryKo: "MACD(12/26/9) 히스토그램 양전 시 30% 매수, 음전 시 청산 (실제 KIS 120일 지원)",
@@ -529,14 +484,15 @@ export const STRATEGY_PRESETS: readonly StrategyPreset[] = [
         { id: "e-m-4", source: "sizer", target: "intent" },
       ],
     }),
-    sampleBars: buildSampleBars("NASDAQ", "NVDA", US_NVDA_CLOSES, "2026-10-20", 150n),
+    sampleBars: sampleBars("NASDAQ:NVDA"),
   },
   {
     key: "us-nvda-turtle-breakout",
+    category: "breakout",
     labelKo: "엔비디아 터틀 20일 신고가 돌파 (돈치안 · NASDAQ)",
     labelEn: "NVIDIA Turtle 20-Day Breakout (Donchian · NASDAQ)",
-    summaryKo: "종가가 최근 20일 최고가 돌파 시 추세 진입 (리처드 데니스 터틀 기법)",
-    summaryEn: "Enter NVDA when close breaks above prior 20-day Donchian high",
+    summaryKo: "종가가 직전 20일 최고가를 넘으면 25% 매수, 다음 확인 때 넘지 못한 상태면 청산",
+    summaryEn: "Buy 25% equity when the close is above the prior 20-day high, exit as soon as it is not",
     currency: "USD",
     graph: WorkflowGraphSchema.parse({
       schema_version: 1,
@@ -559,14 +515,15 @@ export const STRATEGY_PRESETS: readonly StrategyPreset[] = [
         { id: "e-t-5", source: "sizer", target: "intent" },
       ],
     }),
-    sampleBars: buildSampleBars("NASDAQ", "NVDA", US_NVDA_CLOSES, "2026-10-20", 150n),
+    sampleBars: sampleBars("NASDAQ:NVDA"),
   },
   {
     key: "krx-hynix-dip-buy",
+    category: "dip",
     labelKo: "SK하이닉스 고점 대비 -7% 눌림목 매수 (KRX)",
     labelEn: "SK Hynix Buy the Dip -7% (KRX)",
-    summaryKo: "최근 20일 최고가 대비 -7% 이상 하락 시 20% 비중 저점 매수",
-    summaryEn: "Buy 20% SK Hynix on pullbacks >= 7% below 20-day high",
+    summaryKo: "최근 20일 최고가 대비 -7% 이상 하락 시 20%까지 매수, 자동 매도 없음",
+    summaryEn: "Buy up to 20% SK Hynix on pullbacks >= 7% below 20-day high. No automatic sale",
     currency: "KRW",
     graph: WorkflowGraphSchema.parse({
       schema_version: 1,
@@ -588,10 +545,11 @@ export const STRATEGY_PRESETS: readonly StrategyPreset[] = [
         { id: "e-dd-4", source: "sizer", target: "intent" },
       ],
     }),
-    sampleBars: buildSampleBars("KRX", "000660", KRX_HYNIX_CLOSES, "2026-10-20", 1500n),
+    sampleBars: sampleBars("KRX:000660"),
   },
   {
     key: "us-all-weather",
+    category: "allocation",
     labelKo: "레이 달리오 올웨더 자산배분 (SPY·TLT·GLD·QQQ)",
     labelEn: "Ray Dalio All-Weather Portfolio (SPY/TLT/GLD/QQQ)",
     summaryKo: "주식 45%(SPY 30% + QQQ 15%) · 장기국채 40%(TLT) · 금 15%(GLD) 자동 리밸런싱",
@@ -623,14 +581,15 @@ export const STRATEGY_PRESETS: readonly StrategyPreset[] = [
       edges: [],
     }),
     sampleBars: [
-      ...buildSampleBars("AMEX", "SPY", US_SPY_CLOSES, "2026-10-20", 250n),
-      ...buildSampleBars("NASDAQ", "TLT", US_TLT_CLOSES, "2026-10-20", 80n),
-      ...buildSampleBars("AMEX", "GLD", US_GLD_CLOSES, "2026-10-20", 120n),
-      ...buildSampleBars("NASDAQ", "QQQ", US_QQQ_CLOSES, "2026-10-20", 300n),
+      ...sampleBars("AMEX:SPY"),
+      ...sampleBars("NASDAQ:TLT"),
+      ...sampleBars("AMEX:GLD"),
+      ...sampleBars("NASDAQ:QQQ"),
     ],
   },
   {
     key: "us-60-40-classic",
+    category: "allocation",
     labelKo: "미국 60:40 정석 자산배분 (VOO 60% · TLT 40%)",
     labelEn: "US Classic 60/40 Portfolio (VOO 60% / TLT 40%)",
     summaryKo: "S&P500(VOO) 60% + 미국 장기채(TLT) 40%, 4% 괴리 시 자동 리밸런싱",
@@ -657,12 +616,13 @@ export const STRATEGY_PRESETS: readonly StrategyPreset[] = [
       edges: [],
     }),
     sampleBars: [
-      ...buildSampleBars("AMEX", "VOO", US_VOO_CLOSES, "2026-10-20", 200n),
-      ...buildSampleBars("NASDAQ", "TLT", US_TLT_CLOSES, "2026-10-20", 80n),
+      ...sampleBars("AMEX:VOO"),
+      ...sampleBars("NASDAQ:TLT"),
     ],
   },
   {
     key: "us-dividend-growth",
+    category: "allocation",
     labelKo: "미국 배당+성장 황금비율 (SCHD·QQQ·리얼티인컴)",
     labelEn: "US Dividend + Growth Blend (SCHD/QQQ/O)",
     summaryKo: "SCHD 50% + QQQ 35% + 리얼티인컴(O) 15% 배당·성장 균형 리밸런싱",
@@ -693,13 +653,14 @@ export const STRATEGY_PRESETS: readonly StrategyPreset[] = [
       edges: [],
     }),
     sampleBars: [
-      ...buildSampleBars("AMEX", "SCHD", US_SCHD_CLOSES, "2026-10-20", 60n),
-      ...buildSampleBars("NASDAQ", "QQQ", US_QQQ_CLOSES, "2026-10-20", 300n),
-      ...buildSampleBars("NYSE", "O", US_O_CLOSES, "2026-10-20", 40n),
+      ...sampleBars("AMEX:SCHD"),
+      ...sampleBars("NASDAQ:QQQ"),
+      ...sampleBars("NYSE:O"),
     ],
   },
   {
     key: "krx-core-rebalance",
+    category: "allocation",
     labelKo: "한국 대표 핵심 분산 (삼성전자·SK하이닉스·S&P500)",
     labelEn: "Korea Core Blend (Samsung / SK Hynix / TIGER S&P500)",
     summaryKo: "삼성전자 35% + SK하이닉스 30% + TIGER 미국S&P500 35% 원화 리밸런싱",
@@ -731,11 +692,13 @@ export const STRATEGY_PRESETS: readonly StrategyPreset[] = [
     }),
     sampleBars: [
       ...buildSampleBars("KRX", "005930", KRX_SAMSUNG_CLOSES, "2026-11-01", 600n),
-      ...buildSampleBars("KRX", "000660", KRX_HYNIX_CLOSES, "2026-10-20", 1500n),
-      ...buildSampleBars("KRX", "360750", KRX_TIGER_SP500_CLOSES, "2026-10-20", 150n),
+      ...sampleBars("KRX:000660"),
+      ...sampleBars("KRX:360750"),
     ],
   },
 ];
+
+export const STRATEGY_PRESETS: readonly StrategyPreset[] = [...STARTER_PRESETS, ...STRATEGY_LIBRARY];
 
 function indexSamples() {
   const series = new Map<string, { currency: StrategyPreset["currency"]; bars: OHLCVBar[] }>();
@@ -805,4 +768,28 @@ export function resolveSamples(nodes: readonly StrategyFlowNode[]) {
     bars.push(...series.bars);
   }
   return currency ? { symbols: [...symbols], bars, currency } : null;
+}
+
+const starterSymbols = new Set(STARTER_PRESETS.flatMap(({ sampleBars: bars }) =>
+  bars.map(({ symbol }) => `${symbol.exchange}:${symbol.ticker}`)));
+
+/** Whether every stock is one the starters ship samples for. */
+export function usesStarterSamples(nodes: readonly StrategyFlowNode[]): boolean {
+  return resolveSamples(nodes)?.symbols.every((symbol) => starterSymbols.has(symbol)) ?? false;
+}
+
+/** The API serves at most this many daily bars. */
+const MAX_DAILY_BARS = 365;
+
+/** Real daily bars to replay: enough history for the longest rule to become ready, plus days to trade. */
+export function replayDays(nodes: readonly StrategyFlowNode[]): number {
+  const lookbacks = nodes.map(({ data: { config } }) => typeof config.lookback === "number" ? config.lookback : 0);
+  return Math.min(MAX_DAILY_BARS, Math.max(120, ...lookbacks.map((bars) => bars + 60)));
+}
+
+/** The shipped preset whose blocks and settings are exactly those of `graph`. */
+export function matchingPreset(graph: WorkflowGraph): StrategyPreset | undefined {
+  const rules = ({ nodes }: WorkflowGraph) => JSON.stringify(nodes.map(({ id, type, config }) => [id, type, config]));
+  const wanted = rules(graph);
+  return STRATEGY_PRESETS.find((preset) => rules(preset.graph) === wanted);
 }

@@ -51,6 +51,15 @@ class _QueuedOrder:
     order: ApprovedOrder
 
 
+@dataclass(frozen=True)
+class SettledOrder:
+    """Outcome of a queued order; `fill` is None when the broker rejected it."""
+
+    idempotency_key: str
+    fill: SimulatedFill | None
+    rejection_reason: str | None = None
+
+
 @register_broker("backtest")
 class BacktestBroker:
     """In-memory deterministic BrokerAdapter with KR/US fee, tax, and slippage simulation."""
@@ -154,8 +163,11 @@ class BacktestBroker:
     def deferred_rejections(self) -> tuple[RejectedOrderRecord, ...]:
         return tuple(self._deferred_rejections)
 
-    def advance_bar(self, bars_at_ts: dict[Symbol, OHLCVBar], timestamp_utc: datetime) -> None:
-        """Advance simulated market clock to `timestamp_utc` and fill queued next_open orders."""
+    def advance_bar(
+        self, bars_at_ts: dict[Symbol, OHLCVBar], timestamp_utc: datetime
+    ) -> tuple[SettledOrder, ...]:
+        """Advance the simulated clock, fill queued next_open orders, and return those settled."""
+        settled: list[SettledOrder] = []
         ts = timestamp_utc.astimezone(UTC)
         if self._current_day is None or ts.date() != self._current_day:
             self._daily_pnl[Currency.KRW] = ZERO
@@ -178,9 +190,10 @@ class BacktestBroker:
                     still_pending.append(queued)
                     continue
                 try:
-                    self._execute_against_bar(
+                    fill = self._execute_against_bar(
                         queued.broker_order_id, queued.order, sym_bar, use_open=True
                     )
+                    settled.append(SettledOrder(queued.order.idempotency_key, fill))
                 except BrokerRejectedError as exc:
                     self._deferred_rejections.append(
                         RejectedOrderRecord(
@@ -191,9 +204,11 @@ class BacktestBroker:
                             reason=str(exc),
                         )
                     )
+                    settled.append(SettledOrder(queued.order.idempotency_key, None, str(exc)))
             self._pending_orders = still_pending
 
         self._update_peak_equity()
+        return tuple(settled)
 
     def _update_peak_equity(self) -> None:
         for currency in (Currency.KRW, Currency.USD):

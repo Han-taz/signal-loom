@@ -44,6 +44,17 @@ The guided builder and React Flow canvas edit one graph. Structured node fields 
 
 The Studio's [sample resolver](../../frontend/src/lib/workflow-graph.ts) matches `ohlcv_data.symbol` and `rebalance_allocator.target_weights` by exchange and ticker. Missing samples, no symbols or mixed currencies disable replay. The chart and fills belong to the submitted graph and simulation settings; editing those inputs or loading another graph hides stale results, including responses that arrive after an edit. Scheduler runs use saved workflows, not unsaved edits or Studio samples.
 
+### Shipped strategies
+
+[`strategy-library.ts`](../../frontend/src/lib/strategy-library.ts) holds the preset library and [`recipes.ts`](../../frontend/src/lib/recipes.ts) the Easy Mode techniques. The preset picker groups them by category and searches names, summaries, markets and tickers. The original presets stay in `workflow-graph.ts`.
+
+- Library presets start as `APPROVAL_REQUIRED` and use limit orders for US stocks. Their sizes fit the default risk limits on a 10,000,000 KRW / 10,000 USD account. `max_order_notional` also applies to sells, so a preset must leave room for its position to grow before the exit.
+- Each summary states every period, threshold, exit and size in the graph.
+- Easy Mode names a technique only while the rule matches it exactly. An edited rule shows as custom.
+- Library stocks have generated sample prices for replay. Only the original presets' stocks replay on samples by default; other stocks use real daily bars. Real replay requests 120 days, or the longest lookback plus 60 up to 365.
+
+The frontend tests write the shipped graphs and samples to `backend/tests/fixtures/`, and fail when those copies are stale. [`test_shipped_strategies.py`](../../backend/tests/test_shipped_strategies.py) replays them and checks buys, every promised exit and the default limits. After a deliberate change, run `pnpm --dir frontend test -u strategy-library`.
+
 ## Execution semantics
 
 1. `WorkflowRunner` computes a deterministic topological order of `nodes`.
@@ -63,7 +74,7 @@ The Studio's [sample resolver](../../frontend/src/lib/workflow-graph.ts) matches
 
 - `BacktestBroker` implements `BrokerAdapter` with exact `Decimal` KR/US commission, sell transaction tax, and directional slippage.
 - `BacktestEngine` replays bars chronologically through a point-in-time `HistoricalMarketDataProvider` (`bar.timestamp_utc <= as_of_utc`) and sends every emitted `OrderIntent` through `RiskManager` -> `ExecutionEngine`.
-- Default fill timing is `next_open` (signal on bar `t` fills on bar `t+1` open) to prevent look-ahead bias; `same_close` requires explicit opt-in.
+- Default fill timing is `next_open` (signal on bar `t` fills on bar `t+1` open) to prevent look-ahead bias; `same_close` requires explicit opt-in. An order filled or rejected at the next open stops reserving cash and shares before that bar's risk checks.
 - Identical `(WorkflowGraph, bars, BacktestConfig)` inputs produce identical `fills`, `equity_curve`, and `BacktestMetrics`.
 
 ## Scheduled paper/live execution (`backend/app/scheduler/`)

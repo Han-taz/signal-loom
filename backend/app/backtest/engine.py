@@ -17,7 +17,7 @@ from app.backtest.models import (
 )
 from app.db.store import StateStore
 from app.domain.errors import BrokerRejectedError, KillSwitchActiveError, RiskRejectedError
-from app.domain.models import Currency, Symbol, TradingMode
+from app.domain.models import Currency, OrderStatus, Symbol, TradingMode
 from app.engine.execution import ExecutionEngine
 from app.engine.risk import RiskManager
 from app.workflow.models import OHLCVBar, WorkflowGraph
@@ -134,7 +134,15 @@ class BacktestEngine:
 
             for step_idx, ts in enumerate(ordered_timestamps):
                 bars_at_ts = timeline_map[ts]
-                broker.advance_bar(bars_at_ts, ts)
+                for settled in broker.advance_bar(bars_at_ts, ts):
+                    # A settled order must stop reserving cash and shares in the risk checks.
+                    await store.update_order_status(
+                        settled.idempotency_key,
+                        status=OrderStatus.FILLED if settled.fill else OrderStatus.REJECTED,
+                        filled_qty=settled.fill.quantity if settled.fill else None,
+                        avg_fill_price=settled.fill.fill_price if settled.fill else None,
+                        rejection_reason=settled.rejection_reason,
+                    )
 
                 if eval_start is not None and ts < eval_start:
                     continue

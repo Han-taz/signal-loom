@@ -610,7 +610,13 @@ def test_no_single_removal_leaves_a_dangling_reference_in_any_shipped_graph() ->
             try:
                 left = _patch(graph, {"op": "remove_node", "node_id": node.id})
             except WorkflowValidationError as exc:
-                assert {i.code for i in exc.issues} <= {"removal_breaks_orders", "empty_workflow"}
+                # Refusals for a gate: it has several sources to choose from, or loses its main signal.
+                assert {i.code for i in exc.issues} <= {
+                    "removal_breaks_orders",
+                    "empty_workflow",
+                    "ambiguous_bypass",
+                    "removal_changes_strategy",
+                }
                 outcomes["rejected"] += 1
             else:
                 assert node.id not in left.model_dump_json(include={"nodes", "edges"}).split('"')

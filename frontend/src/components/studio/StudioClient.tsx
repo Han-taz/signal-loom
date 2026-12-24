@@ -11,7 +11,7 @@ import { TextInput } from "@astryxdesign/core/TextInput";
 import { Tab, TabList } from "@astryxdesign/core/TabList";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
-import { ArrowRight, CircleAlert, History, LayoutGrid, ListOrdered, Plus, Redo2, RotateCcw, Save, Sparkles, Trash2, Undo2, Workflow } from "lucide-react";
+import { ArrowRight, CircleAlert, History, LayoutGrid, Library, ListOrdered, Plus, Redo2, RotateCcw, Save, Sparkles, Trash2, Undo2, Workflow } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
@@ -28,6 +28,7 @@ import { BacktestStory } from "@/components/studio/BacktestStory";
 import { BlockPalette } from "@/components/studio/BlockPalette";
 import { IssueList } from "@/components/studio/IssueList";
 import { NodeInspector } from "@/components/studio/NodeInspector";
+import { PresetPicker } from "@/components/studio/PresetPicker";
 import { RecipeQuestions, RulePreview } from "@/components/studio/RecipeQuestions";
 import { RobustnessCard } from "@/components/studio/RobustnessCard";
 import { SchedulerPanel } from "@/components/studio/SchedulerPanel";
@@ -80,10 +81,12 @@ import {
 } from "@/lib/workflow-editor";
 import {
   flowToWorkflowGraph,
+  matchingPreset,
+  replayDays,
   resolveGraphSymbols,
-  STRATEGY_PRESETS,
-  workflowGraphToFlow,
   resolveSamples,
+  usesStarterSamples,
+  workflowGraphToFlow,
 } from "@/lib/workflow-graph";
 import { ExecutionPolicySchema } from "@/lib/workflow-schemas";
 import type {
@@ -118,7 +121,7 @@ export function StudioClient({ apiClient, initialQuery }: StudioClientProps) {
 
   const { graph: initialGraph, rejected: queryRejected } = useMemo(() => recipeFromQuery(initialQuery ?? {}), [initialQuery]);
   const initialBarSource = useMemo(
-    () => resolveSamples(workflowGraphToFlow(initialGraph).nodes) ? "sample" as const : "kis" as const,
+    () => usesStarterSamples(workflowGraphToFlow(initialGraph).nodes) ? "sample" as const : "kis" as const,
     [initialGraph],
   );
   const editor = useWorkflowEditor(initialGraph);
@@ -137,6 +140,7 @@ export function StudioClient({ apiClient, initialQuery }: StudioClientProps) {
   const [splitCopilot, setSplitCopilot] = useState(false);
   /** The open palette; `after` is the block its pick will follow. */
   const [palette, setPalette] = useState<{ after: string | null } | null>(null);
+  const [browsing, setBrowsing] = useState(false);
   const [panel, setPanel] = useState("results");
   const [inspect, setInspect] = useState(false);
   const [dnaSpec, setDnaSpec] = useState<StrategySpec | null>(null);
@@ -173,6 +177,7 @@ export function StudioClient({ apiClient, initialQuery }: StudioClientProps) {
   } | null>(null);
   const samples = useMemo(() => resolveSamples(nodes), [nodes]);
   const graphSymbols = useMemo(() => resolveGraphSymbols(nodes), [nodes]);
+  const kisDays = replayDays(nodes);
   const config = {
     initial_cash_krw: initialCashKrw.trim(), initial_cash_usd: initialCashUsd.trim(),
     fill_timing: fillTiming, kill_switch_active: killSwitchSim,
@@ -247,7 +252,7 @@ export function StudioClient({ apiClient, initialQuery }: StudioClientProps) {
     : "You have unsaved changes. Leave this page?");
 
   const matchPriceSource = useCallback((next: WorkflowGraph) => {
-    if (!resolveSamples(workflowGraphToFlow(next).nodes)) setBarSource("kis");
+    if (!usesStarterSamples(workflowGraphToFlow(next).nodes)) setBarSource("kis");
   }, []);
 
   const { replace } = editor;
@@ -350,7 +355,7 @@ export function StudioClient({ apiClient, initialQuery }: StudioClientProps) {
     if (copy) edit(() => copy.doc, { select: copy.id });
   }, [doc, catalog, edit]);
   const duplicateSelected = useCallback(() => duplicate(selectedNodeId), [duplicate, selectedNodeId]);
-  const shortcutsOn = !easy && !palette && !file.waiting;
+  const shortcutsOn = !easy && !palette && !browsing && !file.waiting;
   useEditorShortcuts(shortcutsOn, { undo, redo, duplicate: duplicateSelected });
 
   function deleteNode(id: string) {
@@ -527,7 +532,7 @@ export function StudioClient({ apiClient, initialQuery }: StudioClientProps) {
         if (!graphSymbols) return;
         const responses = await Promise.all(
           graphSymbols.symbols.map((sym) =>
-            client.getMarketBars(sym.exchange, sym.ticker, 120),
+            client.getMarketBars(sym.exchange, sym.ticker, kisDays),
           ),
         );
         barsToRun = responses.flatMap((res) => res.bars);
@@ -606,6 +611,9 @@ export function StudioClient({ apiClient, initialQuery }: StudioClientProps) {
     () => nodes.find((n) => n.id === selectedNodeId) ?? null,
     [nodes, selectedNodeId],
   );
+
+  const shipped = !rules.supported && graph ? matchingPreset(graph) : undefined;
+  const expertSummary = shipped ? (ko ? shipped.summaryKo : shipped.summaryEn) : rules.summary;
 
   const steps = useMemo(() => flowOrder(doc), [doc]);
   const next = steps[steps.findIndex(({ id }) => id === selectedNodeId) + 1];
@@ -694,14 +702,14 @@ export function StudioClient({ apiClient, initialQuery }: StudioClientProps) {
                     }}
                   >
                     <SegmentedControlItem value="sample" label={ko ? "샘플 시세" : "Sample prices"} />
-                    <SegmentedControlItem value="kis" label={ko ? "실제 KIS 일봉 (120일)" : "Real KIS daily (120d)"} />
+                    <SegmentedControlItem value="kis" label={ko ? `실제 KIS 일봉 (${kisDays}일)` : `Real KIS daily (${kisDays}d)`} />
                   </SegmentedControl>
                 </div>
                 <Text color="secondary" size="sm">
                   {barSource === "kis"
                     ? (ko
-                        ? "한국투자증권 실제 최근 120거래일 일봉(수정주가)으로 계산해요. 과거 결과가 미래 수익을 보장하지는 않아요."
-                        : "Runs on real KIS adjusted daily bars (last 120 trading days). Past results do not guarantee future returns.")
+                        ? `한국투자증권 실제 최근 ${kisDays}거래일 일봉(수정주가)으로 계산해요. 과거 결과가 미래 수익을 보장하지는 않아요.`
+                        : `Runs on real KIS adjusted daily bars (last ${kisDays} trading days). Past results do not guarantee future returns.`)
                     : (!samples
                         ? copy.noSample
                         : ko
@@ -804,7 +812,7 @@ export function StudioClient({ apiClient, initialQuery }: StudioClientProps) {
             isDisabled={file.saving} data-testid="save-workflow-btn" onClick={() => void handleSaveWorkflow()} />
         </HStack>
       </header>
-      <Text data-testid="expert-summary" aria-live="polite" color="secondary">{rules.summary}</Text>
+      <Text data-testid="expert-summary" aria-live="polite" color="secondary">{expertSummary}</Text>
       {errorMessage && <Alert role="alert" tone="error">{errorMessage}</Alert>}
       {removalRefusal?.key === graphKey && removalRefusal.nodeId === selectedNodeId && (
         <Alert role="alert" tone="warning" data-testid="removal-refused">{localized(removalRefusal.text, ko)}</Alert>
@@ -822,21 +830,12 @@ export function StudioClient({ apiClient, initialQuery }: StudioClientProps) {
       </Alert>}
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="space-y-1.5">
-          <Label htmlFor="preset">{s.presetsTitle}</Label>
-          <Select id="preset" value="" onChange={({ target }) => {
-            const preset = STRATEGY_PRESETS.find(({ key }) => key === target.value);
-            if (preset) {
-              file.guard(() => {
-                file.openGraph(preset.graph);
-                matchPriceSource(preset.graph);
-              });
-            }
-          }}>
-            <option value="" disabled>{s.loadSaved}</option>
-            {STRATEGY_PRESETS.map((preset) => <option key={preset.key} value={preset.key}>
-              {locale === "ko" ? preset.labelKo : preset.labelEn}
-            </option>)}
-          </Select>
+          <p className="text-xs font-medium text-muted-foreground">{s.presetsTitle}</p>
+          <Button id="preset" className="w-full" icon={<Library size={16} />} label={s.presetsBrowse} onClick={() => setBrowsing(true)} />
+          {browsing && <PresetPicker onClose={() => setBrowsing(false)} onPick={(preset) => {
+            setBrowsing(false);
+            file.guard(() => file.openGraph(preset.graph));
+          }} />}
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="saved">{s.savedTitle}</Label>
@@ -887,7 +886,7 @@ export function StudioClient({ apiClient, initialQuery }: StudioClientProps) {
                   }}
                 >
                   <SegmentedControlItem value="sample" label={ko ? "샘플 시세" : "Sample"} />
-                  <SegmentedControlItem value="kis" label={ko ? "실제 KIS 일봉 (120일)" : "Real KIS (120d)"} />
+                  <SegmentedControlItem value="kis" label={ko ? `실제 KIS 일봉 (${kisDays}일)` : `Real KIS (${kisDays}d)`} />
                 </SegmentedControl>
               </div>
               <div data-testid="sample-source" className="max-w-full">

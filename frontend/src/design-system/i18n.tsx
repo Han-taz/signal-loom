@@ -237,6 +237,8 @@ export interface Messages {
     subtitle: string;
     backToDashboard: string;
     presetsTitle: string;
+    presetsBrowse: string;
+    presetsSearch: string;
     savedTitle: string;
     savedEmpty: string;
     loadSaved: string;
@@ -570,6 +572,8 @@ export const MESSAGES: Record<Locale, Messages> = {
       subtitle: "전략을 선택하고 단계별 설정을 바꿔 성과를 비교하세요.",
       backToDashboard: "대시보드로",
       presetsTitle: "기본 전략 프리셋",
+      presetsBrowse: "전략 둘러보기",
+      presetsSearch: "이름, 종목, 지표로 찾기",
       savedTitle: "저장된 전략",
       savedEmpty: "저장된 전략이 아직 없습니다.",
       loadSaved: "불러오기",
@@ -902,6 +906,8 @@ export const MESSAGES: Record<Locale, Messages> = {
       subtitle: "Choose a strategy, adjust its steps and compare results.",
       backToDashboard: "Dashboard",
       presetsTitle: "Strategy Presets",
+      presetsBrowse: "Browse strategies",
+      presetsSearch: "Search by name, stock or indicator",
       savedTitle: "Saved Workflows",
       savedEmpty: "No saved workflows yet.",
       loadSaved: "Load",
