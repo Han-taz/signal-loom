@@ -11,7 +11,32 @@ Every persisted strategy is a `WorkflowGraph` JSON object validated by Pydantic 
 - `nodes[]`: `{ id, type, config, ui_position }` where `type` must exist in `NODE_REGISTRY` ([B.4](../core-guidelines/backend.md#b4)).
 - `edges[]`: `{ id, source, source_handle, target, target_handle }`.
 
-Load-time validation rejects cyclic graphs, missing node types, disconnected required inputs, and unknown config keys.
+Every load rejects cyclic graphs and edges to missing nodes. Saving and patching also run the input checks below, so an incomplete workflow stored earlier can still be opened, but cannot be saved until it is complete.
+
+## Input ports
+
+Each node class declares `inputs` next to its config model. `port` is the config field that stores the upstream node ID, or a list of IDs when `many` is true. `GET /api/v1/workflows/node-types` serves them as `inputs: [{port, accepts, required, many}]` with `label_ko` and `label_en`.
+
+`validate_workflow_semantics` requires that:
+
+- every required input is connected to a node of an accepted type;
+- every config reference has a matching edge, and every edge is used by an input;
+- a condition reads an output its source provides (`value` from an indicator, `latest_close` from price data).
+
+A required input whose config field is optional may stay unset when exactly one edge enters the node. A logic gate's `primary_node_id` is a choice among `source_node_ids`, not an input.
+
+`WorkflowValidationError` responses keep `detail` as a list of English strings and add `errors: [{op_index, node_id, field, code, message_ko, message_en}]`. `op_index` is null when no patch operation caused the issue.
+
+## Patch operations
+
+`POST /api/v1/workflows/validate-patch` and the Copilot apply operations through `apply_workflow_patch` ([decision](../../.agents/notes/implemented/architecture/2026-12-24-workflow-editor-agent-tools.md)). A batch returns a valid candidate or raises; it never returns a partial result.
+
+- `add_node`, `update_node_config`, `connect`, and `disconnect` write the reference and its edge together. A condition's `threshold` and `right_node_id` replace each other.
+- `remove_node` reconnects consumers of a signal node to its own signal source. Conditions that read a removed indicator are removed too. A logic gate left with one source is replaced by it.
+- Removal never changes what a logic gate trades. If the gate loses its main signal, another signal takes over only when it can buy, reads the same price data, and `bearish_policy` is not `primary_only`; a signal connected in the same batch needs the same symbol. A gate with `bearish_policy: none` is not replaced by a source that can sell. Otherwise the batch is rejected with `removal_changes_strategy`. The Studio refuses the same removals; both run [`gate_removal_cases.json`](../../backend/tests/fixtures/gate_removal_cases.json).
+- Removal that leaves a sizer or order node without input is rejected with `removal_breaks_orders`, unless the batch reconnects or removes that node.
+- `set_policy` only tightens unless the API caller sets `allow_policy_escalation`. The Copilot never sets it.
+- `add_edge`, `remove_edge`, and `rewire_input` remain accepted with the same request shape.
 
 ## Strategy Studio
 
@@ -31,7 +56,7 @@ The Studio's [sample resolver](../../frontend/src/lib/workflow-graph.ts) matches
 
 - **Quantitative / Indicator:** `ohlcv_data` -> `indicator` (pure-`Decimal` SMA, EMA, RSI, momentum, Bollinger upper/lower/%B, MACD histogram, prior-bar Donchian high/low, rolling drawdown %, SMA disparity %, and ATR %) -> `condition_filter` -> `position_sizer` -> `order_intent`.
 - **AI Research & Hybrid:** `ohlcv_data` -> (`indicator` -> `condition_filter` ->) `ai_signal` (OpenAI/LiteLLM-compatible `LLMClient`, deterministic in `BACKTEST`, fail-closed `neutral` on errors/low confidence, emits `NodeSignal` only per [B.1](../core-guidelines/backend.md#b1)) -> deterministic `position_sizer` -> `order_intent`. Selectable proxy models are discovered dynamically via `GET /api/v1/llm/models` (60s TTL cache, non-chat models filtered, fail-soft fallback) and exposed in both Easy Mode and the Expert `NodeInspector`. Natural-language stock/ETF discovery (`GET /api/v1/market/symbols/search`) combines a curated KR/US catalog with Korean chosung/theme matching and an optional fail-soft AI resolver strictly validated against `Symbol` schemas.
-- **DCA / Portfolio Rebalancing:** `ohlcv_data` (multi-symbol) -> `rebalance_allocator` (sell-before-buy target-weight drift rebalancing). Institutional SEC 13F-HR holdings tracking (`GET /api/v1/gurus`, `GET /api/v1/gurus/{guru_id}/holdings`) feeds `/gurus` copy-buys through standard `OrderIntent` submission and Top-5 portfolio copies through `rebalance_allocator` workflows ([13F Guru Tracker Agent Note](../../.agents/notes/implemented/feature/2026-12-18-sec-13f-guru-tracker.md)).
+- **DCA / Portfolio Rebalancing:** `rebalance_allocator` (sell-before-buy target-weight drift rebalancing; takes no input and reads its own prices). Institutional SEC 13F-HR holdings tracking (`GET /api/v1/gurus`, `GET /api/v1/gurus/{guru_id}/holdings`) feeds `/gurus` copy-buys through standard `OrderIntent` submission and Top-5 portfolio copies through `rebalance_allocator` workflows ([13F Guru Tracker Agent Note](../../.agents/notes/implemented/feature/2026-12-18-sec-13f-guru-tracker.md)).
 - **Hybrid & Custom:** Any combination above, optionally extended via future sandboxed `python_code` (`CodeNode`).
 
 ## Backtest replay parity (`backend/app/backtest/`)

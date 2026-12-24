@@ -792,6 +792,11 @@ def summarize_strategy_spec_ko(spec: StrategySpec) -> str:
     return " · ".join(parts)
 
 
+# 과매도/과매수 name an indicator state, not an order side.
+_SELL_INTENT_RE = re.compile(r"(?<!과)매도|팔아|팔고|\bsell\b", re.IGNORECASE)
+_BUY_INTENT_RE = re.compile(r"(?<!과)매수|진입|사고|사줘|사요|담아|\b(?:buy|entry)\b", re.IGNORECASE)
+
+
 def parse_korean_rule_fallback(prompt: str) -> StrategySpec | None:
     """Deterministically parse Korean/English trading strategy prose into StrategySpec, or None if unparseable."""
     cleaned_prompt = prompt.strip()
@@ -799,6 +804,10 @@ def parse_korean_rule_fallback(prompt: str) -> StrategySpec | None:
         return None
 
     _check_forbidden_constructs(cleaned_prompt)
+
+    # Entry conditions are always buys here, so a sell-only request would be inverted.
+    if _SELL_INTENT_RE.search(cleaned_prompt) and not _BUY_INTENT_RE.search(cleaned_prompt):
+        return None
 
     regime_filter, without_regime = _extract_regime_clause(cleaned_prompt)
     resolved = _resolve_target_symbol(without_regime)

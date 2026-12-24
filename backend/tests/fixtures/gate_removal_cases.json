@@ -1,0 +1,447 @@
+{
+  "nodes": {
+    "data": [
+      "ohlcv_data",
+      {
+        "symbol": {
+          "exchange": "NASDAQ",
+          "ticker": "NVDA"
+        },
+        "lookback": 40
+      }
+    ],
+    "market": [
+      "ohlcv_data",
+      {
+        "symbol": {
+          "exchange": "AMEX",
+          "ticker": "SPY"
+        },
+        "lookback": 40
+      }
+    ],
+    "rsi": [
+      "indicator",
+      {
+        "source_node_id": "data",
+        "indicator": "rsi",
+        "period": 14
+      }
+    ],
+    "macd": [
+      "indicator",
+      {
+        "source_node_id": "data",
+        "indicator": "macd_hist",
+        "period": 12
+      }
+    ],
+    "market_sma": [
+      "indicator",
+      {
+        "source_node_id": "market",
+        "indicator": "sma",
+        "period": 20
+      }
+    ],
+    "rsi_ok": [
+      "condition_filter",
+      {
+        "left_node_id": "rsi",
+        "left_field": "value",
+        "operator": "lte",
+        "threshold": "30"
+      }
+    ],
+    "macd_ok": [
+      "condition_filter",
+      {
+        "left_node_id": "macd",
+        "left_field": "value",
+        "operator": "gt",
+        "threshold": "0"
+      }
+    ],
+    "market_ok": [
+      "condition_filter",
+      {
+        "left_node_id": "market",
+        "left_field": "latest_close",
+        "operator": "gt",
+        "right_node_id": "market_sma",
+        "right_field": "value"
+      }
+    ],
+    "gate": [
+      "logic_gate",
+      {
+        "source_node_ids": [
+          "rsi_ok",
+          "macd_ok"
+        ],
+        "primary_node_id": "rsi_ok",
+        "operator": "and",
+        "bearish_policy": "any"
+      }
+    ],
+    "inner": [
+      "logic_gate",
+      {
+        "source_node_ids": [
+          "macd_ok",
+          "market_ok"
+        ],
+        "primary_node_id": "macd_ok",
+        "operator": "and",
+        "bearish_policy": "any"
+      }
+    ],
+    "sizer": [
+      "position_sizer",
+      {
+        "signal_node_id": "gate",
+        "sizing_mode": "percent_of_equity",
+        "equity_fraction": "0.10"
+      }
+    ],
+    "order": [
+      "order_intent",
+      {
+        "source_node_id": "sizer",
+        "order_kind": "limit"
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "entry removed, market filter left",
+      "set": {
+        "gate": {
+          "source_node_ids": [
+            "rsi_ok",
+            "market_ok"
+          ],
+          "primary_node_id": "rsi_ok",
+          "operator": "and",
+          "bearish_policy": "primary_only"
+        }
+      },
+      "remove": [
+        "rsi_ok"
+      ],
+      "signal": null
+    },
+    {
+      "name": "entry removed, market filter that exits left",
+      "set": {
+        "gate": {
+          "source_node_ids": [
+            "rsi_ok",
+            "market_ok"
+          ],
+          "primary_node_id": "rsi_ok",
+          "operator": "and",
+          "bearish_policy": "any"
+        },
+        "market_ok": {
+          "else_direction": "bearish"
+        }
+      },
+      "remove": [
+        "rsi_ok"
+      ],
+      "signal": null
+    },
+    {
+      "name": "market filter removed",
+      "set": {
+        "gate": {
+          "source_node_ids": [
+            "rsi_ok",
+            "market_ok"
+          ],
+          "primary_node_id": "rsi_ok",
+          "operator": "and",
+          "bearish_policy": "primary_only"
+        }
+      },
+      "remove": [
+        "market_ok"
+      ],
+      "signal": "rsi_ok"
+    },
+    {
+      "name": "entry removed, same-stock filter left",
+      "set": {
+        "gate": {
+          "source_node_ids": [
+            "rsi_ok",
+            "macd_ok"
+          ],
+          "primary_node_id": "rsi_ok",
+          "operator": "and",
+          "bearish_policy": "primary_only"
+        }
+      },
+      "remove": [
+        "rsi_ok"
+      ],
+      "signal": null
+    },
+    {
+      "name": "equal condition removed",
+      "set": {
+        "gate": {
+          "source_node_ids": [
+            "rsi_ok",
+            "macd_ok"
+          ],
+          "primary_node_id": "rsi_ok",
+          "operator": "and",
+          "bearish_policy": "any"
+        }
+      },
+      "remove": [
+        "rsi_ok"
+      ],
+      "signal": "macd_ok"
+    },
+    {
+      "name": "equal condition removed, gate never sells and neither does the rest",
+      "set": {
+        "gate": {
+          "source_node_ids": [
+            "rsi_ok",
+            "macd_ok"
+          ],
+          "primary_node_id": "rsi_ok",
+          "operator": "and",
+          "bearish_policy": "none"
+        }
+      },
+      "remove": [
+        "rsi_ok"
+      ],
+      "signal": "macd_ok"
+    },
+    {
+      "name": "gate never sells but the rest would",
+      "set": {
+        "gate": {
+          "source_node_ids": [
+            "rsi_ok",
+            "macd_ok"
+          ],
+          "primary_node_id": "rsi_ok",
+          "operator": "and",
+          "bearish_policy": "none"
+        },
+        "macd_ok": {
+          "else_direction": "bearish"
+        }
+      },
+      "remove": [
+        "rsi_ok"
+      ],
+      "signal": null
+    },
+    {
+      "name": "gate never sells but its main signal would",
+      "set": {
+        "gate": {
+          "source_node_ids": [
+            "rsi_ok",
+            "macd_ok"
+          ],
+          "primary_node_id": "rsi_ok",
+          "operator": "and",
+          "bearish_policy": "none"
+        },
+        "rsi_ok": {
+          "else_direction": "bearish"
+        }
+      },
+      "remove": [
+        "macd_ok"
+      ],
+      "signal": null
+    },
+    {
+      "name": "entry removed, exit left",
+      "set": {
+        "gate": {
+          "source_node_ids": [
+            "rsi_ok",
+            "macd_ok"
+          ],
+          "primary_node_id": "rsi_ok",
+          "operator": "or",
+          "bearish_policy": "any"
+        },
+        "macd_ok": {
+          "emit_direction": "bearish"
+        }
+      },
+      "remove": [
+        "rsi_ok"
+      ],
+      "signal": null
+    },
+    {
+      "name": "exit removed",
+      "set": {
+        "gate": {
+          "source_node_ids": [
+            "rsi_ok",
+            "macd_ok"
+          ],
+          "primary_node_id": "rsi_ok",
+          "operator": "or",
+          "bearish_policy": "any"
+        },
+        "macd_ok": {
+          "emit_direction": "bearish"
+        }
+      },
+      "remove": [
+        "macd_ok"
+      ],
+      "signal": "rsi_ok"
+    },
+    {
+      "name": "main signal moves to the equal condition, not the market filter",
+      "set": {
+        "gate": {
+          "source_node_ids": [
+            "rsi_ok",
+            "market_ok",
+            "macd_ok"
+          ],
+          "primary_node_id": "rsi_ok",
+          "operator": "and",
+          "bearish_policy": "any"
+        }
+      },
+      "remove": [
+        "rsi_ok"
+      ],
+      "signal": "gate",
+      "main": "macd_ok"
+    },
+    {
+      "name": "three signals, only filters left",
+      "set": {
+        "gate": {
+          "source_node_ids": [
+            "rsi_ok",
+            "market_ok",
+            "macd_ok"
+          ],
+          "primary_node_id": "rsi_ok",
+          "operator": "and",
+          "bearish_policy": "primary_only"
+        }
+      },
+      "remove": [
+        "rsi_ok"
+      ],
+      "signal": null
+    },
+    {
+      "name": "three signals, entry and one filter removed",
+      "set": {
+        "gate": {
+          "source_node_ids": [
+            "rsi_ok",
+            "market_ok",
+            "macd_ok"
+          ],
+          "primary_node_id": "rsi_ok",
+          "operator": "and",
+          "bearish_policy": "any"
+        }
+      },
+      "remove": [
+        "rsi_ok",
+        "macd_ok"
+      ],
+      "signal": null
+    },
+    {
+      "name": "entry removed, a filter gate collapses into the outer gate",
+      "set": {
+        "gate": {
+          "source_node_ids": [
+            "rsi_ok",
+            "inner"
+          ],
+          "primary_node_id": "rsi_ok",
+          "operator": "and",
+          "bearish_policy": "primary_only"
+        }
+      },
+      "remove": [
+        "rsi_ok",
+        "market_ok"
+      ],
+      "signal": null
+    },
+    {
+      "name": "gate and entry removed together",
+      "set": {
+        "gate": {
+          "source_node_ids": [
+            "rsi_ok",
+            "market_ok"
+          ],
+          "primary_node_id": "rsi_ok",
+          "operator": "and",
+          "bearish_policy": "any"
+        }
+      },
+      "remove": [
+        "gate",
+        "rsi_ok"
+      ],
+      "signal": null
+    },
+    {
+      "name": "entry and gate removed together",
+      "set": {
+        "gate": {
+          "source_node_ids": [
+            "rsi_ok",
+            "market_ok"
+          ],
+          "primary_node_id": "rsi_ok",
+          "operator": "and",
+          "bearish_policy": "any"
+        }
+      },
+      "remove": [
+        "rsi_ok",
+        "gate"
+      ],
+      "signal": null
+    },
+    {
+      "name": "gate and equal condition removed together",
+      "set": {
+        "gate": {
+          "source_node_ids": [
+            "rsi_ok",
+            "macd_ok"
+          ],
+          "primary_node_id": "rsi_ok",
+          "operator": "and",
+          "bearish_policy": "any"
+        }
+      },
+      "remove": [
+        "gate",
+        "rsi_ok"
+      ],
+      "signal": "macd_ok"
+    }
+  ]
+}

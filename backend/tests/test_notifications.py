@@ -262,6 +262,8 @@ async def test_execution_and_api_emit_alerts_for_lifecycle_and_kill_switch(
             store=store,
             broker=_StubBroker(),
             notifier=composite,
+            # The scheduler sends wall-clock radar briefings into the same recorder.
+            start_scheduler=False,
         )
         async with app.router.lifespan_context(app):
             transport = httpx.ASGITransport(app=app)
