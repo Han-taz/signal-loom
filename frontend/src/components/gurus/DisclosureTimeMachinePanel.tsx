@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { isSampleEvent, SampleOrderNotice } from "@/components/gurus/SampleOrderNotice";
 import { EquityCurveChart } from "@/components/studio/EquityCurveChart";
 import {
   Alert,
@@ -468,7 +469,7 @@ export function DisclosureTimeMachinePanel({
                             <Button
                               size="sm"
                               variant="secondary"
-                              isDisabled={safetyBlocked}
+                              isDisabled={safetyBlocked || isSampleEvent(srcEvent)}
                               icon={<ShoppingCart size={13} />}
                               label={ko ? "따라 사기" : "Copy buy"}
                               onClick={() => onCopyBuy(srcEvent)}
@@ -476,6 +477,7 @@ export function DisclosureTimeMachinePanel({
                           ) : (
                             <span className="text-muted-foreground">—</span>
                           )}
+                          {srcEvent && isSampleEvent(srcEvent) && <SampleOrderNotice ko={ko} />}
                         </TableCell>
                       )}
                     </TableRow>

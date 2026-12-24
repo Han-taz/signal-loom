@@ -6,6 +6,25 @@ import {
   SymbolSchema,
 } from "@/lib/schemas";
 
+/**
+ * Python writes small decimals in scientific notation, for example "0E-8" for an unchanged
+ * price. Expand it exactly, because one rejected value discards the whole briefing.
+ */
+const WireDecimalSchema = z
+  .string()
+  .transform((raw) => {
+    const match = /^(-?)(\d+)(?:\.(\d+))?E([+-]?\d{1,2})$/i.exec(raw);
+    if (!match) return raw;
+    const [, sign, whole = "", fraction = "", exponent] = match;
+    const point = whole.length + Number(exponent);
+    const digits = `${whole}${fraction}`.padEnd(point, "0");
+    const padded = point > 0 ? digits : digits.padStart(digits.length - point + 1, "0");
+    const split = Math.max(point, 1);
+    const tail = padded.slice(split);
+    return `${sign}${padded.slice(0, split)}${tail ? `.${tail}` : ""}`;
+  })
+  .pipe(DecimalStringSchema);
+
 export const RadarSignalKindSchema = z.enum([
   "rsi_oversold",
   "dip_pullback",
@@ -39,8 +58,8 @@ export const BellwetherQuoteSchema = z.object({
   symbol: SymbolSchema,
   name_ko: z.string().min(1),
   name_en: z.string().min(1),
-  latest_close: DecimalStringSchema,
-  change_1d_pct: DecimalStringSchema,
+  latest_close: WireDecimalSchema,
+  change_1d_pct: WireDecimalSchema,
   bar_timestamp_utc: z.string().datetime({ offset: true }),
   theme_ko: z.string().default(""),
 });
@@ -55,9 +74,9 @@ export const RadarSignalSchema = z.object({
   market: z.enum(["kr", "us"]),
   signal_kind: RadarSignalKindSchema,
   direction: RadarDirectionSchema,
-  score: DecimalStringSchema,
-  latest_close: DecimalStringSchema,
-  change_1d_pct: DecimalStringSchema,
+  score: WireDecimalSchema,
+  latest_close: WireDecimalSchema,
+  change_1d_pct: WireDecimalSchema,
   headline_ko: z.string().min(1),
   explanation_ko: z.string().min(1),
   recommended_technique: z.string().min(1),
@@ -118,8 +137,8 @@ export const IndicatorReadingSchema = z.object({
   node_id: z.string(),
   indicator: z.string(),
   period: z.number().int().positive(),
-  value: DecimalStringSchema.nullable().default(null),
-  previous_value: DecimalStringSchema.nullable().default(null),
+  value: WireDecimalSchema.nullable().default(null),
+  previous_value: WireDecimalSchema.nullable().default(null),
 });
 export type IndicatorReading = z.infer<typeof IndicatorReadingSchema>;
 
@@ -135,8 +154,8 @@ export const ConditionEvaluationSchema = z.object({
     "crosses_below",
   ]),
   right_label: z.string(),
-  left_value: DecimalStringSchema.nullable().default(null),
-  right_value: DecimalStringSchema.nullable().default(null),
+  left_value: WireDecimalSchema.nullable().default(null),
+  right_value: WireDecimalSchema.nullable().default(null),
   passed: z.boolean(),
   emitted_direction: z.enum(["bullish", "bearish", "neutral"]),
 });
@@ -148,8 +167,8 @@ export const AIEvaluationSchema = z.object({
   upstream_direction: z.enum(["bullish", "bearish", "neutral"]),
   raw_direction: z.enum(["bullish", "bearish", "neutral"]).nullable().default(null),
   effective_direction: z.enum(["bullish", "bearish", "neutral"]),
-  confidence: DecimalStringSchema,
-  min_confidence: DecimalStringSchema,
+  confidence: WireDecimalSchema,
+  min_confidence: WireDecimalSchema,
   guard_outcome: z.enum([
     "confirmed",
     "vetoed_low_confidence",
@@ -165,8 +184,8 @@ export type AIEvaluation = z.infer<typeof AIEvaluationSchema>;
 export const RiskCheckItemSchema = z.object({
   rule_code: z.string(),
   passed: z.boolean(),
-  observed: DecimalStringSchema.nullable().default(null),
-  limit: DecimalStringSchema.nullable().default(null),
+  observed: WireDecimalSchema.nullable().default(null),
+  limit: WireDecimalSchema.nullable().default(null),
   unit: z.enum(["ratio", "krw", "usd", "qty", "bool", "text"]),
   detail: z.string().default(""),
 });
@@ -174,15 +193,15 @@ export type RiskCheckItem = z.infer<typeof RiskCheckItemSchema>;
 
 export const PortfolioEvidenceSchema = z.object({
   currency: CurrencySchema,
-  cash_available: DecimalStringSchema,
-  total_equity: DecimalStringSchema,
-  daily_pnl: DecimalStringSchema,
-  peak_equity: DecimalStringSchema,
-  drawdown_pct: DecimalStringSchema,
-  held_qty: DecimalStringSchema.default("0"),
-  held_market_value: DecimalStringSchema.default("0"),
-  open_order_reserved_cash: DecimalStringSchema.default("0"),
-  open_order_symbol_notional: DecimalStringSchema.default("0"),
+  cash_available: WireDecimalSchema,
+  total_equity: WireDecimalSchema,
+  daily_pnl: WireDecimalSchema,
+  peak_equity: WireDecimalSchema,
+  drawdown_pct: WireDecimalSchema,
+  held_qty: WireDecimalSchema.default("0"),
+  held_market_value: WireDecimalSchema.default("0"),
+  open_order_reserved_cash: WireDecimalSchema.default("0"),
+  open_order_symbol_notional: WireDecimalSchema.default("0"),
 });
 export type PortfolioEvidence = z.infer<typeof PortfolioEvidenceSchema>;
 
@@ -196,7 +215,7 @@ export const EvidenceSnapshotSchema = z.object({
     "manual_quote",
   ]),
   symbol: SymbolSchema.nullable().default(null),
-  latest_close: DecimalStringSchema.nullable().default(null),
+  latest_close: WireDecimalSchema.nullable().default(null),
   bar_timestamp_utc: z.string().datetime({ offset: true }).nullable().default(null),
   latest_bar_date: z.string().default(""),
   is_stale: z.boolean().default(false),
@@ -204,8 +223,8 @@ export const EvidenceSnapshotSchema = z.object({
   indicators: z.array(IndicatorReadingSchema).default([]),
   conditions: z.array(ConditionEvaluationSchema).default([]),
   ai_evaluation: AIEvaluationSchema.nullable().default(null),
-  sizing_target_qty: DecimalStringSchema.nullable().default(null),
-  sizing_delta_qty: DecimalStringSchema.nullable().default(null),
+  sizing_target_qty: WireDecimalSchema.nullable().default(null),
+  sizing_delta_qty: WireDecimalSchema.nullable().default(null),
   portfolio_state: PortfolioEvidenceSchema.nullable().default(null),
   risk_checks: z.array(RiskCheckItemSchema).default([]),
   market_context: z.record(z.string(), z.string()).default({}),

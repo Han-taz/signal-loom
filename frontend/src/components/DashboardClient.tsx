@@ -19,6 +19,7 @@ import { OrderIntentForm } from "@/components/OrderIntentForm";
 import { PendingApprovalsPanel } from "@/components/PendingApprovalsPanel";
 import { RadarBriefingStrip } from "@/components/radar/RadarBriefingStrip";
 import { RadarDrawer } from "@/components/radar/RadarDrawer";
+import { useRadarScan } from "@/components/radar/useRadarScan";
 import { DecisionReceiptDrawer } from "@/components/receipts/DecisionReceiptDrawer";
 import { ParallelUniverseDialog } from "@/components/receipts/ParallelUniverseDialog";
 import { SleepDigestCard } from "@/components/sleep/SleepDigestCard";
@@ -37,10 +38,12 @@ import {
   TableRow,
 } from "@/components/ui";
 import { useI18n } from "@/design-system/i18n";
-import { SignalLoomApiClient } from "@/lib/api";
+import { isUnresolvedOrderStatus } from "@/lib/order-status";
+import { ApiRequestError, SignalLoomApiClient } from "@/lib/api";
 import { computePositionMetrics, decimalSign, formatMoney } from "@/lib/format";
-import { getRadarBriefing, triggerRadarScan } from "@/lib/radar-api";
+import { getRadarBriefing } from "@/lib/radar-api";
 import type { RadarBriefingResponse } from "@/lib/radar-schemas";
+import { humanizeRiskReasons, orderCurrency } from "@/lib/risk-reason";
 import { getLatestSleepDigest } from "@/lib/sleep-api";
 import type { SleepMorningDigest } from "@/lib/sleep-schemas";
 import type {
@@ -48,6 +51,7 @@ import type {
   OrderIntentRequest,
   OrderRecord,
   PendingApproval,
+  ReconciliationSummary,
   Balance,
 } from "@/lib/schemas";
 import type { StrategySchedule, WorkflowGraph } from "@/lib/workflow-schemas";
@@ -75,10 +79,19 @@ export function DashboardClient({
   const [cancellingKeys, setCancellingKeys] = useState<ReadonlySet<string>>(() => new Set());
   const cancellingKeysRef = useRef<Set<string>>(new Set());
   const [reconciling, setReconciling] = useState(false);
+  const [syncSummary, setSyncSummary] = useState<ReconciliationSummary | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [radarBriefing, setRadarBriefing] = useState<RadarBriefingResponse | null>(null);
   const [radarDrawerOpen, setRadarDrawerOpen] = useState(false);
-  const [radarScanning, setRadarScanning] = useState(false);
+  const showRadarBriefing = useCallback((next: RadarBriefingResponse) => {
+    // The scan poll and the dashboard poll overlap, so keep whichever briefing is newer.
+    setRadarBriefing((shown) =>
+      shown && Date.parse(shown.generated_at_utc) > Date.parse(next.generated_at_utc)
+        ? shown
+        : next,
+    );
+  }, []);
+  const radarScan = useRadarScan({ briefing: radarBriefing, onBriefing: showRadarBriefing });
   const [sleepDigest, setSleepDigest] = useState<SleepMorningDigest | null>(null);
   const [receiptTarget, setReceiptTarget] = useState<{
     scheduleId?: string;
@@ -94,7 +107,7 @@ export function DashboardClient({
     // Fire optional secondary briefings without blocking core account/order refresh (P1-21)
     void getRadarBriefing({ signal })
       .then((res) => {
-        if (!signal.aborted && res) setRadarBriefing(res);
+        if (!signal.aborted && res) showRadarBriefing(res);
       })
       .catch(() => {});
     void getLatestSleepDigest({ signal })
@@ -116,14 +129,41 @@ export function DashboardClient({
     setApprovals(pending.status === "fulfilled" ? pending.value : []);
     const failed = [balances, history].find((response) => response.status === "rejected");
     setBannerError(failed ? String(failed.reason) : null);
-  }, [client]);
+  }, [client, showRadarBriefing]);
   const safety = useTradingStatus(client, pollIntervalMs, refreshData);
   const { refreshAll, refreshing, blocked } = safety;
 
   async function handleSubmitIntent(intent: OrderIntentRequest) {
     if (blocked) throw new Error(messages.workspace.blocked);
-    await client.submitOrderIntent(intent);
+    await submitIntent(intent);
+  }
+
+  async function submitIntent(intent: OrderIntentRequest): Promise<OrderRecord> {
+    let record: OrderRecord;
+    try {
+      record = await client.submitOrderIntent(intent);
+      if (record.status === "rejected") {
+        // Replaying a rejected order returns the stored record with a success status code.
+        const reason = record.rejection_reason ?? "order_previously_rejected";
+        throw new ApiRequestError(422, "risk_rejected", reason, [reason]);
+      }
+      if (isUnresolvedOrderStatus(record.status)) {
+        // A 5xx-class error makes the order form keep its key instead of reporting success.
+        throw new ApiRequestError(
+          503,
+          record.status,
+          locale === "ko"
+            ? "증권사 접수 여부를 아직 확인하지 못했어요."
+            : "The broker has not confirmed this order yet.",
+        );
+      }
+    } catch (err) {
+      // The server records rejected orders too, so show the new audit log row.
+      void refreshAll();
+      throw err;
+    }
     await refreshAll();
+    return record;
   }
 
   async function handleCancelOrder(idempotencyKey: string) {
@@ -147,9 +187,10 @@ export function DashboardClient({
   async function handleReconcileOrders() {
     if (reconciling) return;
     setReconciling(true);
+    setSyncSummary(null);
     setBannerError(null);
     try {
-      await client.reconcileOrders();
+      setSyncSummary(await client.reconcileOrders());
       await refreshAll();
     } catch (err) {
       setBannerError(
@@ -162,15 +203,23 @@ export function DashboardClient({
 
   const error = safety.error ?? bannerError;
   const [orderSectionOpen, setOrderSectionOpen] = useState(false);
+  const [draftFills, setDraftFills] = useState(0);
+  const orderSectionRef = useRef<HTMLDetailsElement>(null);
 
   useEffect(() => {
     publishCopilotContext({ page: "/" });
     function onFillDraft() {
       setOrderSectionOpen(true);
+      setDraftFills((count) => count + 1);
     }
     window.addEventListener(COPILOT_FILL_ORDER_EVENT, onFillDraft);
     return () => window.removeEventListener(COPILOT_FILL_ORDER_EVENT, onFillDraft);
   }, []);
+
+  useEffect(() => {
+    // Runs after the section has opened, so the scroll target has its full height.
+    if (draftFills > 0) orderSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [draftFills]);
 
   const mode = safety.status?.trading_mode;
   const title = mode === "paper" ? (locale === "ko" ? "내 모의투자 계좌" : "My paper account")
@@ -222,17 +271,11 @@ export function DashboardClient({
       {radarBriefing && (
         <RadarBriefingStrip
           briefing={radarBriefing}
-          scanning={radarScanning}
+          scanning={radarScan.scanning}
+          error={radarScan.scanError}
           onOpenDrawer={() => setRadarDrawerOpen(true)}
           onSelectSignal={() => setRadarDrawerOpen(true)}
-          onTriggerScan={() => {
-            setRadarScanning(true);
-            void triggerRadarScan({ scope: "tier1" })
-              .then(() => getRadarBriefing())
-              .then((next) => setRadarBriefing(next))
-              .catch(() => undefined)
-              .finally(() => setRadarScanning(false));
-          }}
+          onTriggerScan={() => void radarScan.startScan()}
         />
       )}
       <AutopilotPanel
@@ -250,7 +293,8 @@ export function DashboardClient({
       />
       <Card padding={0}>
         <details
-          className="group"
+          ref={orderSectionRef}
+          className="group scroll-mt-20"
           open={orderSectionOpen}
           onToggle={(e) => setOrderSectionOpen(e.currentTarget.open)}
         >
@@ -366,6 +410,11 @@ export function DashboardClient({
                 onClick={() => void handleReconcileOrders()}
               />
             </CardHeader>
+            {syncSummary && (
+              <Alert role="status" tone="success" className="mb-3">
+                {describeSync(syncSummary, locale === "ko")}
+              </Alert>
+            )}
             {orders && orders.length > 0 ? (
               <Table className="text-xs sm:text-sm">
                 <TableHeader>
@@ -387,10 +436,7 @@ export function DashboardClient({
                 </TableHeader>
                 <TableBody>
                   {orders.map((ord) => {
-                    const ordCurrency =
-                      ord.symbol.exchange === "KRX" || ord.symbol.exchange === "NXT"
-                        ? "KRW"
-                        : "USD";
+                    const ordCurrency = orderCurrency(ord.symbol);
                     const hasFill = decimalSign(ord.filled_qty) > 0;
                     const badgeTone =
                       ord.status === "filled"
@@ -435,8 +481,11 @@ export function DashboardClient({
                             {messages.orderStatus[ord.status]}
                           </Badge>
                         </TableCell>
-                        <TableCell className="font-mono text-xs text-muted-foreground">
-                          {ord.broker_order_id ?? ord.rejection_reason ?? "—"}
+                        <TableCell className={`text-xs text-muted-foreground ${ord.broker_order_id ? "font-mono" : ""}`}>
+                          {ord.broker_order_id ??
+                            (ord.rejection_reason
+                              ? humanizeRiskReasons(ord.rejection_reason, { locale, currency: ordCurrency }).join(" ")
+                              : "—")}
                         </TableCell>
                         <TableCell className="pr-0 text-right">
                           <div className="inline-flex items-center justify-end gap-1.5">
@@ -494,16 +543,9 @@ export function DashboardClient({
         briefing={radarBriefing}
         safetyBlocked={!safety.paperReady}
         safetyReason={safety.status?.kill_switch.reason}
-        scanning={radarScanning}
+        scanning={radarScan.scanning}
         apiClient={client}
-        onTriggerScan={() => {
-          setRadarScanning(true);
-          void triggerRadarScan({ scope: "tier1" })
-            .then(() => getRadarBriefing())
-            .then((next) => setRadarBriefing(next))
-            .catch(() => undefined)
-            .finally(() => setRadarScanning(false));
-        }}
+        onTriggerScan={() => void radarScan.startScan()}
         onSubmitPracticeOrder={async (intent) => {
           const ok = await safety.verifyPaper();
           if (!ok) {
@@ -513,9 +555,7 @@ export function DashboardClient({
                 : "1-share practice orders are restricted to verified PAPER mode.",
             );
           }
-          const rec = await client.submitOrderIntent(intent);
-          await refreshAll();
-          return rec;
+          return submitIntent(intent);
         }}
       />
       <DecisionReceiptDrawer
@@ -552,6 +592,21 @@ export function DashboardClient({
       )}
     </Workspace>
   );
+}
+
+function describeSync(summary: ReconciliationSummary, ko: boolean): string {
+  const { checked, updated, filled, partially_filled: partial, cancelled, rejected } = summary;
+  if (checked === 0) {
+    return ko ? "동기화 완료 · 확인할 미체결 주문이 없어요." : "Synced · No open orders to check.";
+  }
+  if (updated === 0) {
+    return ko
+      ? `동기화 완료 · 미체결 주문 ${checked}건을 확인했고 바뀐 내용이 없어요.`
+      : `Synced · Checked ${checked} open orders, nothing changed.`;
+  }
+  return ko
+    ? `동기화 완료 · ${checked}건 확인, ${updated}건 변경 (체결 ${filled}, 부분 체결 ${partial}, 취소 ${cancelled}, 거절 ${rejected})`
+    : `Synced · ${checked} checked, ${updated} updated (${filled} filled, ${partial} partial, ${cancelled} cancelled, ${rejected} rejected)`;
 }
 
 function EquityCard({ currency, balance }: { currency: "KRW" | "USD"; balance?: Balance }) {

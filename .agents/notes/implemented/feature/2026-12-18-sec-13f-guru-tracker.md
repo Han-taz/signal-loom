@@ -11,7 +11,7 @@ Retail users want to inspect recent quarterly stock purchases and sales by promi
 SignalLoom adds a read-only `SecEdgarGuruTracker` service under `backend/app/market/gurus.py` exposed via `GET /api/v1/gurus` and `GET /api/v1/gurus/{guru_id}/holdings`:
 
 - Fetches the latest two official SEC EDGAR `13F-HR` filings per institutional CIK and parses their XML `informationTable` payloads using Python's standard-library `xml.etree.ElementTree`.
-- Aggregates duplicate subsidiary rows by `(cusip, option_type)`, computes exact `Decimal` weights and quarter-over-quarter share deltas (`NEW`, `ADD`, `TRIM`, `EXIT`, `HOLD`), and resolves CUSIP/issuer names to canonical `(Exchange, Ticker)` symbols via a curated CUSIP table plus SEC's public `company_tickers_exchange.json` directory (cached with 6h/24h TTLs).
+- Aggregates duplicate subsidiary rows by `(cusip, option_type)`, computes exact `Decimal` weights and quarter-over-quarter share deltas (`NEW`, `ADD`, `TRIM`, `EXIT`, `HOLD`), and resolves CUSIP/issuer names to canonical `(Exchange, Ticker)` symbols via a curated CUSIP table plus SEC's public `company_tickers_exchange.json` directory (cached with 6h/24h TTLs). The directory resolves an issuer name only when that name has exactly one exchange-listed ticker. Names with several (share classes, preferreds, notes) resolve only through the curated CUSIP table; any other CUSIP keeps `symbol = null` and cannot be copy-bought.
 - Degrades fail-soft to a labeled `curated_snapshot` when SEC EDGAR is unavailable so read-only discovery never breaks, while transparently displaying `source`, official `filing_date`, `report_date`, and SEC filing links alongside a 45-day quarterly disclosure lag notice.
 - Copy-follow actions on `/gurus` never bypass `RiskManager` or `ExecutionEngine`: single-stock copy-buys submit standard `OrderIntent` payloads (`POST /api/v1/orders/intents`), and portfolio copy actions persist a standard `rebalance_allocator` `WorkflowGraph` (`POST /api/v1/workflows`) defaulting to `APPROVAL_REQUIRED`.
 
@@ -19,6 +19,7 @@ SignalLoom adds a read-only `SecEdgarGuruTracker` service under `backend/app/mar
 
 - **Paid third-party 13F / politician-trade APIs (e.g., Quiver Quant, WhaleWisdom, Financial Modeling Prep):** Rejected because they require paid API keys, break open-source self-hosting out of the box, and introduce vendor lock-in. Official SEC EDGAR is free, authoritative, and requires only a compliant `User-Agent`.
 - **Direct broker order execution from a "Copy Guru" backend endpoint:** Rejected as a direct violation of [B.1](../../../../docs/core-guidelines/backend.md#b1). Routing copy-buys through `POST /api/v1/orders/intents` and copy-portfolios through `WorkflowGraph` preserves Kill Switch enforcement, paper-first defaults, risk caps, and idempotency automatically.
+- **Choosing the share class from the 13F `titleOfClass` text:** Rejected because filers do not state the class consistently. ARK reports Zillow class C (`98954M200`) as "Common Stock", which would resolve to the class A ticker.
 - **Scraping financial news websites with headless browsers:** Rejected due to fragility, rate limits/CAPTCHAs, and lack of deterministic verification.
 
 ## Consequences

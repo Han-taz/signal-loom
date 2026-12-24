@@ -1,7 +1,7 @@
 "use client";
 
 import * as AlertDialogPrimitive from "@radix-ui/react-alert-dialog";
-import type { ComponentPropsWithoutRef, HTMLAttributes } from "react";
+import { useCallback, useState, type ComponentPropsWithoutRef, type HTMLAttributes } from "react";
 
 import { cn } from "@/lib/utils";
 
@@ -27,17 +27,29 @@ export function AlertDialogContent({
   className,
   ...props
 }: ComponentPropsWithoutRef<typeof AlertDialogPrimitive.Content>) {
+  // A modal <dialog> sits in the browser top layer and makes everything outside it
+  // inert, so an alert opened from inside one must portal into that <dialog>.
+  const [container, setContainer] = useState<HTMLElement | null>(null);
+  const resolveContainer = useCallback((anchor: HTMLSpanElement | null) => {
+    if (anchor) setContainer(anchor.closest("dialog") ?? document.body);
+  }, []);
+
   return (
-    <AlertDialogPortal>
-      <AlertDialogOverlay />
-      <AlertDialogPrimitive.Content
-        className={cn(
-          "fixed top-1/2 left-1/2 z-50 w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border-strong bg-surface p-5 shadow-xl focus:outline-none",
-          className,
-        )}
-        {...props}
-      />
-    </AlertDialogPortal>
+    <>
+      <span ref={resolveContainer} hidden />
+      {container ? (
+        <AlertDialogPortal container={container}>
+          <AlertDialogOverlay />
+          <AlertDialogPrimitive.Content
+            className={cn(
+              "fixed top-1/2 left-1/2 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border-strong bg-surface p-5 shadow-xl focus:outline-none",
+              className,
+            )}
+            {...props}
+          />
+        </AlertDialogPortal>
+      ) : null}
+    </>
   );
 }
 

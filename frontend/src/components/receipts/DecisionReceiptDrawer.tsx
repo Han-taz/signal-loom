@@ -12,7 +12,7 @@ import { VStack } from "@astryxdesign/core/VStack";
 import { useEffect, useState } from "react";
 
 import type { FetchLike } from "@/lib/api";
-import { compactDecimal, formatMoney, percent } from "@/lib/format";
+import { compactDecimal, formatMoney, percent, roundDecimal } from "@/lib/format";
 import {
   formatConditionSummary,
   formatOutcomeLabel,
@@ -108,7 +108,7 @@ function EvidencePipeline({
                     {ind.indicator.toUpperCase()}({ind.period})
                   </span>
                   <span className="text-muted-foreground">
-                    {ind.value !== null ? compactDecimal(ind.value) : "—"}
+                    {ind.value !== null ? roundDecimal(ind.value, 4) : "—"}
                   </span>
                 </div>
               ))}
@@ -157,8 +157,8 @@ function EvidencePipeline({
                 />
               </div>
               <div className="sl-tabular text-muted-foreground">
-                {copy.aiConfidence}: {percent(evidence.ai_evaluation.confidence)} /{" "}
-                {percent(evidence.ai_evaluation.min_confidence)}
+                {copy.aiConfidence}: {percent(evidence.ai_evaluation.confidence, 2)} /{" "}
+                {percent(evidence.ai_evaluation.min_confidence, 2)}
               </div>
               {evidence.ai_evaluation.rationale && (
                 <p className="rounded-md bg-surface-elevated p-2 text-foreground">
@@ -233,7 +233,9 @@ function EvidencePipeline({
                   >
                     <div className="min-w-0">
                       <div className="font-medium text-foreground">{formatted.label}</div>
-                      <div className="text-muted-foreground">{formatted.summary}</div>
+                      {formatted.summary ? (
+                        <div className="text-muted-foreground">{formatted.summary}</div>
+                      ) : null}
                     </div>
                     <Badge
                       variant={formatted.passed ? "success" : "error"}

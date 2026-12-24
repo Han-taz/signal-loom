@@ -27,6 +27,8 @@ import { useTradingStatus, Workspace } from "@/components/Workspace";
 import { CopyBuyDrawer, type CopyBuyTarget } from "@/components/gurus/CopyBuyDrawer";
 import { DisclosureTimeMachinePanel } from "@/components/gurus/DisclosureTimeMachinePanel";
 import { InsiderFeedTab } from "@/components/gurus/InsiderFeedTab";
+import { SampleOrderNotice } from "@/components/gurus/SampleOrderNotice";
+import { useRevealPanel } from "@/components/gurus/use-reveal-panel";
 import {
   Alert,
   Badge,
@@ -38,6 +40,7 @@ import {
   TableRow,
 } from "@/components/ui";
 import { useI18n } from "@/design-system/i18n";
+import { isUnresolvedOrderStatus } from "@/lib/order-status";
 import { ApiRequestError, SignalLoomApiClient } from "@/lib/api";
 import { decimalSign, parseScaled, productMoney } from "@/lib/format";
 import { DecimalStringSchema, OrderIntentRequestSchema } from "@/lib/schemas";
@@ -141,12 +144,17 @@ export function GuruTrackerClient({ apiClient }: GuruTrackerClientProps) {
   const [copyPrice, setCopyPrice] = useState("");
   const [loadingQuote, setLoadingQuote] = useState(false);
   const [submittingOrder, setSubmittingOrder] = useState(false);
+  const copyDraftRef = useRef<{ sig: string; runId: string } | null>(null);
   const [copyOrderResult, setCopyOrderResult] = useState<string | null>(null);
   const [copyOrderError, setCopyOrderError] = useState<string | null>(null);
 
   // Copy-portfolio state
   const [savingPortfolio, setSavingPortfolio] = useState(false);
   const [savedPortfolioId, setSavedPortfolioId] = useState<string | null>(null);
+
+  const copyPanelRef = useRevealPanel(copyTarget);
+  const timeMachineRef = useRevealPanel(timeMachineEvents);
+  const sampleHoldings = snapshot?.source === "curated_snapshot";
 
   const holdingsAbort = useRef<AbortController | null>(null);
   const quoteAbort = useRef<AbortController | null>(null);
@@ -220,7 +228,7 @@ export function GuruTrackerClient({ apiClient }: GuruTrackerClientProps) {
     quoteAbort.current?.abort();
     const controller = new AbortController();
     quoteAbort.current = controller;
-    setCopyTarget(holding);
+    setCopyTarget({ ...holding });
     setCopyQty("1");
     setCopyPrice("");
     setCopyOrderResult(null);
@@ -243,13 +251,19 @@ export function GuruTrackerClient({ apiClient }: GuruTrackerClientProps) {
   }
 
   async function submitCopyBuy() {
-    if (!copyTarget?.symbol || !snapshot || safety.blocked || submittingOrder) return;
+    if (!copyTarget?.symbol || !snapshot || sampleHoldings || safety.blocked || submittingOrder) return;
     setCopyOrderError(null);
     setCopyOrderResult(null);
 
+    // One key per logical order, so retrying after a timeout cannot buy twice.
+    const draftSig = `${snapshot.guru.id}:${copyTarget.symbol.exchange}:${copyTarget.symbol.ticker}:${copyQty.trim()}:${copyPrice.trim()}`;
+    if (copyDraftRef.current?.sig !== draftSig) {
+      copyDraftRef.current = { sig: draftSig, runId: `guru-${snapshot.guru.id}-${Date.now()}` };
+    }
+    const runId = copyDraftRef.current.runId;
     const parsed = OrderIntentRequestSchema.safeParse({
       strategy_id: `guru-copy-${snapshot.guru.id}`,
-      run_id: `guru-${snapshot.guru.id}-${Date.now()}`,
+      run_id: runId,
       symbol: copyTarget.symbol,
       side: "buy",
       quantity: copyQty.trim(),
@@ -271,6 +285,15 @@ export function GuruTrackerClient({ apiClient }: GuruTrackerClientProps) {
     setSubmittingOrder(true);
     try {
       const order = await client.submitOrderIntent(parsed.data);
+      if (!isUnresolvedOrderStatus(order.status)) copyDraftRef.current = null;
+      if (isUnresolvedOrderStatus(order.status)) {
+        setCopyOrderError(
+          ko
+            ? "증권사 접수 여부를 아직 확인하지 못했어요. 체결 동기화로 먼저 확인하세요."
+            : "The broker has not confirmed this order yet. Sync fills first.",
+        );
+        return;
+      }
       setCopyOrderResult(
         ko
           ? `주문 접수 완료! (${order.symbol.exchange}:${order.symbol.ticker} · ${order.quantity}주 · 상태: ${order.status})`
@@ -289,7 +312,7 @@ export function GuruTrackerClient({ apiClient }: GuruTrackerClientProps) {
   }
 
   async function copyTopPortfolioToStudio() {
-    if (!snapshot || savingPortfolio) return;
+    if (!snapshot || savingPortfolio || sampleHoldings) return;
     const targetWeights = buildTopHoldingsWeights(snapshot.holdings);
     if (!Object.keys(targetWeights).length) return;
     setSavingPortfolio(true);
@@ -383,21 +406,29 @@ export function GuruTrackerClient({ apiClient }: GuruTrackerClientProps) {
       </SegmentedControl>
 
       {timeMachineEvents.length > 0 && (
-        <DisclosureTimeMachinePanel
-          events={timeMachineEvents}
-          title={timeMachineTitle}
-          safetyBlocked={safety.blocked}
-          onCopyBuy={(ev) =>
-            setDrawerCopyTarget({
-              symbol: ev.symbol,
-              nameKo: ev.name_ko,
-              nameEn: ev.name_en,
-              currency: ev.currency,
-              strategyId: `${ev.source}-copy-${ev.symbol.ticker.toLowerCase()}`,
-              defaultRationale: ev.note || ev.actor_name,
-            })
-          }
-        />
+        <div
+          ref={timeMachineRef}
+          tabIndex={-1}
+          role="region"
+          aria-label={ko ? "타임머신 검증 결과" : "Time Machine result"}
+          className="scroll-mt-20"
+        >
+          <DisclosureTimeMachinePanel
+            events={timeMachineEvents}
+            title={timeMachineTitle}
+            safetyBlocked={safety.blocked}
+            onCopyBuy={(ev) =>
+              setDrawerCopyTarget({
+                symbol: ev.symbol,
+                nameKo: ev.name_ko,
+                nameEn: ev.name_en,
+                currency: ev.currency,
+                strategyId: `${ev.source}-copy-${ev.symbol.ticker.toLowerCase()}`,
+                defaultRationale: ev.note || ev.actor_name,
+              })
+            }
+          />
+        </div>
       )}
 
       {activeTab === "form4" ? (
@@ -526,7 +557,7 @@ export function GuruTrackerClient({ apiClient }: GuruTrackerClientProps) {
                   size="sm"
                   data-testid="copy-guru-portfolio-btn"
                   icon={<CopyPlus size={15} />}
-                  isDisabled={savingPortfolio}
+                  isDisabled={savingPortfolio || sampleHoldings}
                   label={
                     savingPortfolio
                       ? (ko ? "전략 저장 중…" : "Saving strategy…")
@@ -566,8 +597,12 @@ export function GuruTrackerClient({ apiClient }: GuruTrackerClientProps) {
 
             {copyTarget?.symbol && (
               <div
+                ref={copyPanelRef}
+                tabIndex={-1}
+                role="region"
+                aria-label={ko ? `${copyTarget.name_ko} 따라 사기` : `Copy buy ${copyTarget.name_ko}`}
                 data-testid="copy-buy-panel"
-                className="rounded-lg border border-border-strong bg-canvas p-4"
+                className="scroll-mt-20 rounded-lg border border-border-strong bg-canvas p-4"
               >
                 <VStack gap={3}>
                   <HStack justify="between" align="center" gap={2}>
@@ -631,7 +666,7 @@ export function GuruTrackerClient({ apiClient }: GuruTrackerClientProps) {
                       variant="primary"
                       data-testid="confirm-copy-buy-btn"
                       icon={<ShoppingCart size={15} />}
-                      isDisabled={safety.blocked || submittingOrder || !copyPrice.trim()}
+                      isDisabled={safety.blocked || sampleHoldings || submittingOrder || !copyPrice.trim()}
                       label={
                         submittingOrder
                           ? (ko ? "주문 중…" : "Submitting…")
@@ -722,12 +757,14 @@ export function GuruTrackerClient({ apiClient }: GuruTrackerClientProps) {
                               variant="secondary"
                               data-testid={`copy-buy-${item.symbol!.ticker}`}
                               icon={<ShoppingCart size={13} />}
+                              isDisabled={sampleHoldings}
                               label={ko ? "따라 사기" : "Copy buy"}
                               onClick={() => void openCopyBuy(item)}
                             />
                           ) : (
                             <span className="text-xs text-muted-foreground">—</span>
                           )}
+                          {canCopy && sampleHoldings && <SampleOrderNotice ko={ko} />}
                         </TableCell>
                       </TableRow>
                     );

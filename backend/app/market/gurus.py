@@ -258,7 +258,7 @@ _CURATED_CUSIP_MAP: dict[str, tuple[Exchange, str]] = {
     "77543R102": (Exchange.NASDAQ, "ROKU"),
     "770700102": (Exchange.NASDAQ, "HOOD"),
     "82509L107": (Exchange.NYSE, "SHOP"),
-    "881624209": (Exchange.NASDAQ, "TEM"),
+    "881624209": (Exchange.NYSE, "TEVA"),
     "90353T100": (Exchange.NYSE, "UBER"),
     "169656105": (Exchange.NYSE, "CMG"),
     "43300A203": (Exchange.NYSE, "HLT"),
@@ -298,6 +298,91 @@ _CURATED_CUSIP_MAP: dict[str, tuple[Exchange, str]] = {
     "756109104": (Exchange.NYSE, "O"),
     "21037T109": (Exchange.NASDAQ, "CEG"),
     "92840M102": (Exchange.NYSE, "VST"),
+    # Issuers with several listed tickers (share classes, preferreds, notes). The SEC directory
+    # cannot say which one a CUSIP is, so these resolve only from this table.
+    "0076CA104": (Exchange.NYSE, "AEG"),
+    "012653101": (Exchange.NYSE, "ALB"),
+    "020002101": (Exchange.NYSE, "ALL"),
+    "M0740A108": (Exchange.NASDAQ, "DRTS"),
+    "025932104": (Exchange.NYSE, "AFG"),
+    "03990B101": (Exchange.NYSE, "ARES"),
+    "045487105": (Exchange.NYSE, "ASB"),
+    "04621X108": (Exchange.NYSE, "AIZ"),
+    "00206R102": (Exchange.NYSE, "T"),
+    "084423102": (Exchange.NYSE, "WRB"),
+    "09175A206": (Exchange.NYSE, "BMNR"),
+    "097023105": (Exchange.NYSE, "BA"),
+    "018581108": (Exchange.NYSE, "BFH"),
+    "110122108": (Exchange.NYSE, "BMY"),
+    "115637209": (Exchange.NYSE, "BF.B"),
+    "116794108": (Exchange.NASDAQ, "BRKR"),
+    "14316J108": (Exchange.NASDAQ, "CG"),
+    "125896100": (Exchange.NYSE, "CMS"),
+    "G2662B103": (Exchange.NASDAQ, "CRML"),
+    "233331107": (Exchange.NYSE, "DTE"),
+    "26441C204": (Exchange.NYSE, "DUK"),
+    "29452E101": (Exchange.NYSE, "EQH"),
+    "316773100": (Exchange.NYSE, "FITB"),
+    "320517105": (Exchange.NYSE, "FHN"),
+    "35137L105": (Exchange.NASDAQ, "FOXA"),
+    "35137L204": (Exchange.NASDAQ, "FOX"),
+    "G3730V105": (Exchange.NASDAQ, "FTAI"),
+    "668771108": (Exchange.NASDAQ, "GEN"),
+    "37959E102": (Exchange.NYSE, "GL"),
+    "384637104": (Exchange.NYSE, "GHC"),
+    "410120109": (Exchange.NASDAQ, "HWC"),
+    "416515104": (Exchange.NYSE, "HIG"),
+    "422806109": (Exchange.NYSE, "HEI"),
+    "422806208": (Exchange.NYSE, "HEI.A"),
+    "42806J700": (Exchange.NASDAQ, "HTZ"),
+    "42824C109": (Exchange.NYSE, "HPE"),
+    "46817M107": (Exchange.NYSE, "JXN"),
+    "488401100": (Exchange.NYSE, "KMPR"),
+    "493267108": (Exchange.NYSE, "KEY"),
+    "49446R109": (Exchange.NYSE, "KIM"),
+    "49456B101": (Exchange.NYSE, "KMI"),
+    "48251W104": (Exchange.NYSE, "KKR"),
+    "500081104": (Exchange.NASDAQ, "KDK"),
+    "526057104": (Exchange.NYSE, "LEN"),
+    "526057302": (Exchange.NYSE, "LEN.B"),
+    "530909100": (Exchange.NASDAQ, "LLYVA"),
+    "530909308": (Exchange.NASDAQ, "LLYVK"),
+    "531229755": (Exchange.NASDAQ, "FWONK"),
+    "579780206": (Exchange.NYSE, "MKC"),
+    "59156R108": (Exchange.NYSE, "MET"),
+    "595017104": (Exchange.NASDAQ, "MCHP"),
+    "60871R209": (Exchange.NYSE, "TAP"),
+    "615394202": (Exchange.NYSE, "MOG.A"),
+    "644393308": (Exchange.NASDAQ, "NFE"),
+    "65249B109": (Exchange.NASDAQ, "NWSA"),
+    "65339F101": (Exchange.NYSE, "NEE"),
+    "G65431127": (Exchange.NYSE, "NE"),
+    "67000B104": (Exchange.NASDAQ, "NOVT"),
+    "M7S64L123": (Exchange.NASDAQ, "PGY"),
+    "69331C108": (Exchange.NYSE, "PCG"),
+    "733174700": (Exchange.NASDAQ, "BPOP"),
+    "69351T106": (Exchange.NYSE, "PPL"),
+    "74460D109": (Exchange.NYSE, "PSA"),
+    "74623V103": (Exchange.NASDAQ, "PCT"),
+    "7591EP100": (Exchange.NYSE, "RF"),
+    "G7496G103": (Exchange.NYSE, "RNR"),
+    "76155X100": (Exchange.NASDAQ, "RVMD"),
+    "816851109": (Exchange.NYSE, "SRE"),
+    "78442P106": (Exchange.NASDAQ, "SLM"),
+    "842587107": (Exchange.NYSE, "SO"),
+    "594972408": (Exchange.NASDAQ, "MSTR"),
+    "86800U302": (Exchange.NASDAQ, "SMCI"),
+    "87165B103": (Exchange.NYSE, "SYF"),
+    "872590104": (Exchange.NASDAQ, "TMUS"),
+    "891092108": (Exchange.NYSE, "TTC"),
+    "904311107": (Exchange.NYSE, "UAA"),
+    "904311206": (Exchange.NYSE, "UA"),
+    "91529Y106": (Exchange.NYSE, "UNM"),
+    "929089100": (Exchange.NYSE, "VOYA"),
+    "918284100": (Exchange.NASDAQ, "VSEC"),
+    "942622200": (Exchange.NYSE, "WSO"),
+    "98389B100": (Exchange.NASDAQ, "XEL"),
+    "98954M200": (Exchange.NASDAQ, "Z"),
 }
 
 
@@ -645,7 +730,7 @@ class SecEdgarGuruTracker:
         if not isinstance(rows, list):
             return self._ticker_dir or {}
 
-        mapping: dict[str, tuple[Exchange, str]] = {}
+        candidates: dict[str, set[tuple[Exchange, str]]] = {}
         for row in rows:
             if not isinstance(row, list) or len(row) < 4:
                 continue
@@ -655,8 +740,10 @@ class SecEdgarGuruTracker:
             if not raw_ticker or ex is None:
                 continue
             norm = normalize_issuer_name(raw_name)
-            if norm and norm not in mapping:
-                mapping[norm] = (ex, raw_ticker)
+            if norm:
+                candidates.setdefault(norm, set()).add((ex, raw_ticker))
+        # A name with several listed tickers cannot identify a share class; leave it unmapped.
+        mapping = {norm: next(iter(found)) for norm, found in candidates.items() if len(found) == 1}
         self._ticker_dir = mapping
         self._ticker_dir_at = now
         return mapping

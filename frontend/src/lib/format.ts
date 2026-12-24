@@ -66,9 +66,15 @@ export function ratio(numerator: bigint, denominator: bigint): string {
   return formatScaled({ value: numerator < 0n ? -units : units, scale: 8 }, 8).replaceAll(",", "");
 }
 
-export function percent(fraction: string): string {
+/** Rounds half-up to at most `maxDecimals` places and drops trailing zeros. */
+export function roundDecimal(raw: string, maxDecimals: number): string {
+  const dec = parseScaled(raw);
+  return compactDecimal(formatScaled(dec, Math.min(dec.scale, maxDecimals)));
+}
+
+export function percent(fraction: string, maxDecimals = Infinity): string {
   const { value, scale } = parseScaled(fraction);
-  return `${compactDecimal(formatScaled({ value: value * 100n, scale }, scale))}%`;
+  return `${compactDecimal(formatScaled({ value: value * 100n, scale }, Math.min(scale, maxDecimals)))}%`;
 }
 
 export function productMoney(amount: string, multiplier: string, currency: Currency): string {

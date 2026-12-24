@@ -73,7 +73,10 @@ export function RiskXRayDrawer({
         ]);
         if (signal?.aborted) return;
         setReport(nextReport);
-        setLimits(nextLimits);
+        // Keep the same object when nothing changed so a refresh cannot wipe an unsaved draft.
+        setLimits((prev) =>
+          JSON.stringify(prev) === JSON.stringify(nextLimits) ? prev : nextLimits,
+        );
         onReportUpdated?.(nextReport);
       } catch (err) {
         if (signal?.aborted) return;

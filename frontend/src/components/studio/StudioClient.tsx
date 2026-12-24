@@ -52,10 +52,11 @@ import {
   currentPace,
   detectTechnique,
   PACES,
-  recipeFor,
   recipeForSymbol,
+  recipeFromQuery,
   withAiGuard,
   type StrategyTechniqueKey,
+  type StudioQuery,
 } from "@/lib/recipes";
 import { DecimalStringSchema } from "@/lib/schemas";
 import { refineStrategyDna, verifyStrategyDna } from "@/lib/strategy-dna-api";
@@ -96,10 +97,10 @@ const NODE_TYPES: NodeTypes = {
 
 interface StudioClientProps {
   apiClient?: SignalLoomApiClient;
-  initialStock?: string;
+  initialQuery?: StudioQuery;
 }
 
-export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
+export function StudioClient({ apiClient, initialQuery }: StudioClientProps) {
   const { locale, messages } = useI18n();
   const ko = locale === "ko";
   const s = messages.studio;
@@ -110,11 +111,12 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
     [apiClient],
   );
 
-  const initialGraph = useMemo(() => recipeFor(initialStock), [initialStock]);
+  const { graph: initialGraph, rejected: queryRejected } = useMemo(() => recipeFromQuery(initialQuery ?? {}), [initialQuery]);
   const initialFlow = useMemo(
     () => workflowGraphToFlow(initialGraph),
     [initialGraph],
   );
+  const initialBarSource = resolveSamples(initialFlow.nodes) ? "sample" : "kis";
 
   const [workflowId, setWorkflowId] = useState(initialGraph.id);
   const [workflowName, setWorkflowName] = useState(initialGraph.name);
@@ -164,7 +166,7 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // Backtest state
-  const [barSource, setBarSource] = useState<"sample" | "kis">("sample");
+  const [barSource, setBarSource] = useState<"sample" | "kis">(initialBarSource);
   const [initialCashKrw, setInitialCashKrw] = useState("10000000");
   const [initialCashUsd, setInitialCashUsd] = useState("10000");
   const [fillTiming, setFillTiming] = useState<BacktestFillTiming>("next_open");
@@ -470,12 +472,11 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
   }
 
   function resetEasyRules() {
-    const fresh = recipeFor(initialStock);
     setSelectedStockLabel(null);
     setActivation(null);
     setActivationError(null);
-    setBarSource("sample");
-    applySavedWorkflow(fresh);
+    setBarSource(initialBarSource);
+    applySavedWorkflow(initialGraph);
   }
 
   function changeAllocation(fraction: string) {
@@ -720,6 +721,13 @@ export function StudioClient({ apiClient, initialStock }: StudioClientProps) {
               label={ko ? "전문가 모드" : "Expert mode"} onClick={() => setEasy(false)} />
           </HStack>
         </HStack>
+        {queryRejected && revision === 0 && (
+          <Alert role="status" tone="warning" data-testid="studio-link-rejected">
+            {ko
+              ? "링크의 종목이나 투자 기법을 알 수 없어 기본 규칙을 열었어요. 종목과 기법을 확인해 주세요."
+              : "This link has an unknown stock or technique, so default rules are shown. Check both before you continue."}
+          </Alert>
+        )}
         <StrategyDnaBar
           activeSpec={dnaSpec}
           latestDiff={dnaDiff}

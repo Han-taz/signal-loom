@@ -1,14 +1,15 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { RadarBriefingStrip } from "@/components/radar/RadarBriefingStrip";
+import { formatSignedPct, RadarBriefingStrip } from "@/components/radar/RadarBriefingStrip";
 import { RadarDrawer } from "@/components/radar/RadarDrawer";
 import { I18nProvider } from "@/design-system/i18n";
 import { ThemeProvider } from "@/design-system/theme-provider";
-import type {
-  EvidenceSnapshot,
-  RadarBriefingResponse,
+import {
+  RadarBriefingResponseSchema,
+  type EvidenceSnapshot,
+  type RadarBriefingResponse,
 } from "@/lib/radar-schemas";
 import type { OrderIntentRequest, OrderRecord } from "@/lib/schemas";
 
@@ -394,5 +395,114 @@ describe("Market Radar UI components", () => {
     expect(submittedIntents[0]!.quantity).toBe("1");
     expect(submittedIntents[0]!.side).toBe("buy");
     expect(submittedIntents[0]!.spec).toEqual({ kind: "market" });
+  });
+
+  describe("scan polling", () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    function radarServer(isScanning: (reads: number) => boolean) {
+      const server = { reads: 0, scanStarted: false };
+      const fetchImpl = async (input: RequestInfo | URL) => {
+        if (String(input).endsWith("/radar/scan")) {
+          server.scanStarted = true;
+          return jsonResponse({ accepted: true, coalesced: false, scope: "tier1", message: "" }, 202);
+        }
+        if (server.scanStarted) server.reads += 1;
+        return jsonResponse({
+          ...SAMPLE_BRIEFING,
+          is_scanning: server.scanStarted && isScanning(server.reads),
+        });
+      };
+      return { server, fetchImpl };
+    }
+
+    async function startScan() {
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      fireEvent.click(screen.getByTestId("radar-trigger-scan-btn"));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+    }
+
+    it("follows an accepted scan until the server reports it finished, then stops", async () => {
+      const { server, fetchImpl } = radarServer((reads) => reads < 10);
+      renderWithProviders(<RadarBriefingStrip fetchImpl={fetchImpl} />);
+      await startScan();
+      await act(() => vi.advanceTimersByTimeAsync(18_500));
+      expect(screen.getByTestId("radar-freshness-badge")).toHaveTextContent("스캔 중");
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
+      expect(screen.getByTestId("radar-freshness-badge")).toHaveTextContent("최신 스캔 완료");
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(server.reads).toBe(10);
+    });
+
+    it("gives up on a scan that never finishes and lets the user scan again", async () => {
+      const { server, fetchImpl } = radarServer(() => true);
+      renderWithProviders(<RadarBriefingStrip fetchImpl={fetchImpl} />);
+      await startScan();
+      await act(() => vi.advanceTimersByTimeAsync(301_000));
+      expect(screen.getByRole("alert")).toHaveTextContent("스캔이 예상보다 오래 걸리고 있어요");
+      expect(screen.getByTestId("radar-trigger-scan-btn")).toBeEnabled();
+      const reads = server.reads;
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(server.reads).toBe(reads);
+    });
+
+    it("stops polling after unmount", async () => {
+      const { server, fetchImpl } = radarServer(() => true);
+      const { unmount } = renderWithProviders(<RadarBriefingStrip fetchImpl={fetchImpl} />);
+      await startScan();
+      await act(() => vi.advanceTimersByTimeAsync(4_500));
+      expect(server.reads).toBe(2);
+      unmount();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(server.reads).toBe(2);
+    });
+  });
+
+  it.each([
+    ["0E-8", "0.00000000"],
+    ["1.5E-7", "0.00000015"],
+    ["-12E-1", "-1.2"],
+    ["1.25E+3", "1250"],
+    ["0.0120", "0.0120"],
+  ])("accepts the backend decimal %s without losing digits", (raw, expected) => {
+    const signal = { ...SAMPLE_BRIEFING.signals[0], change_1d_pct: raw };
+    const parsed = RadarBriefingResponseSchema.parse({ ...SAMPLE_BRIEFING, signals: [signal] });
+    expect(parsed.signals[0]?.change_1d_pct).toBe(expected);
+  });
+
+  it("still rejects a value that is not a decimal", () => {
+    const signal = { ...SAMPLE_BRIEFING.signals[0], change_1d_pct: "NaN" };
+    expect(RadarBriefingResponseSchema.safeParse({ ...SAMPLE_BRIEFING, signals: [signal] }).success).toBe(false);
+  });
+
+  it("rounds signed percentages to two decimals", () => {
+    expect(formatSignedPct("0.00570539")).toBe("+0.57%");
+    expect(formatSignedPct("-0.021")).toBe("-2.10%");
+    expect(formatSignedPct("0.00001")).toBe("0.00%");
+  });
+
+  it("leaves no Korean interface text in English mode beyond the server's signal text", async () => {
+    const english: RadarBriefingResponse = {
+      ...SAMPLE_BRIEFING,
+      signals: SAMPLE_BRIEFING.signals.map((signal) => ({
+        ...signal, sector_ko: "", headline_ko: "headline", explanation_ko: "explanation", is_stale: true,
+      })),
+    };
+    const { container } = render(
+      <I18nProvider defaultLocale="en">
+        <ThemeProvider>
+          <RadarBriefingStrip briefing={english} onOpenDrawer={vi.fn()} onSelectSignal={vi.fn()} />
+          <RadarDrawer isOpen onOpenChange={vi.fn()} briefing={english} safetyBlocked onTriggerScan={vi.fn()}
+            fetchImpl={async () => jsonResponse({ ...SAMPLE_EVIDENCE,
+              conditions: SAMPLE_EVIDENCE.conditions.map((cond) => ({ ...cond, left_label: "NVDA 1d" })) })} />
+        </ThemeProvider>
+      </I18nProvider>,
+    );
+    fireEvent.click(screen.getAllByTestId("radar-practice-toggle-000660")[0]!);
+    fireEvent.click(screen.getAllByTestId("radar-evidence-toggle-000660")[0]!);
+    expect(await screen.findByText("Measured")).toBeInTheDocument();
+    expect(container.innerHTML).toContain("opportunity radar");
+    expect(screen.getByTestId("radar-drawer").outerHTML + container.innerHTML).not.toMatch(/[가-힣]/);
   });
 });

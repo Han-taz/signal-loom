@@ -294,6 +294,41 @@ describe("DecisionReceiptDrawer & ParallelUniverseDialog (F.3, D.1)", () => {
     });
   });
 
+  it("names passed checks neutrally, keeps failure sentences for failed ones, and rounds ratios", () => {
+    const view: DecisionReceiptView = {
+      ...RISK_REJECTED_RECEIPT,
+      evidence: {
+        ...RISK_REJECTED_RECEIPT.evidence!,
+        risk_checks: [
+          { rule_code: "RISK_KILL_SWITCH", passed: true, observed: null, limit: null, unit: "bool", detail: "" },
+          {
+            rule_code: "RISK_SYMBOL_WEIGHT",
+            passed: true,
+            observed: "0.03846153846153846153846153846",
+            limit: "0.20",
+            unit: "ratio",
+            detail: "",
+          },
+          { rule_code: "RISK_DAILY_LOSS", passed: false, observed: "0.03", limit: "0.03", unit: "ratio", detail: "" },
+          { rule_code: "RISK_OPEN_ORDER_EXPOSURE", passed: false, observed: "0.200001", limit: "0.20", unit: "ratio", detail: "" },
+        ],
+      },
+    };
+    render(
+      <ThemeProvider>
+        <DecisionReceiptDrawer isOpen onOpenChange={() => {}} initialItems={[view]} />
+      </ThemeProvider>,
+    );
+
+    const pipeline = screen.getByTestId("receipt-evidence-pipeline");
+    expect(pipeline).toHaveTextContent("긴급 정지(Kill Switch) 상태통과");
+    expect(pipeline).not.toHaveTextContent("켜져 있어 주문 차단");
+    expect(pipeline).toHaveTextContent("한 종목 비중 한도3.85% ≤ 20%통과");
+    expect(pipeline).toHaveTextContent("일일 손실 한도 도달로 신규 매수 중단3% ≥ 3%차단");
+    // Rounding must not turn a real breach into "20% > 20%"
+    expect(pipeline).toHaveTextContent("20.0001% > 20%");
+  });
+
   it("renders Parallel Universe verdict, chart, disclosure, and jumps from divergence to receipt", async () => {
     const user = userEvent.setup();
     const onSelectReceipt = vi.fn();

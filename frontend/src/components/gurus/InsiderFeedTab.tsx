@@ -25,6 +25,7 @@ import {
   type CopyBuyTarget,
 } from "@/components/gurus/CopyBuyDrawer";
 import { DisclosureTimeMachinePanel } from "@/components/gurus/DisclosureTimeMachinePanel";
+import { isSampleEvent, SampleOrderNotice } from "@/components/gurus/SampleOrderNotice";
 import {
   Alert,
   Badge,
@@ -468,12 +469,13 @@ export function InsiderFeedTab({
                             size="sm"
                             variant="primary"
                             data-testid={`copy-buy-btn-${event.symbol.ticker}`}
-                            isDisabled={safetyBlocked}
+                            isDisabled={safetyBlocked || isSampleEvent(event)}
                             icon={<ShoppingCart size={13} />}
                             label={ko ? "따라 사기" : "Copy buy"}
                             onClick={() => handleCopyBuy(event)}
                           />
                         </HStack>
+                        {isSampleEvent(event) && <SampleOrderNotice ko={ko} />}
                       </TableCell>
                     </TableRow>
                   );
