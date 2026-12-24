@@ -240,6 +240,15 @@ def _surface_bundle(
     ]
 
 
+_SHARE_COUNT_RE = re.compile(r"(?<![\d.,])(\d[\d,]*)\s*(?:주(?![가문식])|shares?\b)", re.IGNORECASE)
+
+
+def _extract_share_count(message: str) -> int | None:
+    match = _SHARE_COUNT_RE.search(message)
+    count = int(match.group(1).replace(",", "")) if match else 0
+    return count if count > 0 else None
+
+
 def _extract_budget(message: str) -> tuple[Decimal, Literal["KRW", "USD"]] | None:
     m_man = _KRW_MANWON_RE.search(message)
     if m_man:
@@ -287,6 +296,9 @@ def _detect_symbol_from_text(message: str, fallback_canonical: str | None = None
             "손절",
             "익절",
             "비중",
+            "자동",
+            "주문",
+            "당장",
         }:
             continue
         items, _total, _more = search_symbol_catalog_page(tok, limit=1, offset=0)
@@ -705,6 +717,10 @@ class CopilotService:
                 keeps_keyword_match = det_intent == "delete_workflow" or (
                     det_intent in {"diagnose_rejections", "prepare_order"}
                     and raw_i not in _WORKFLOW_INTENTS
+                )
+                # "자동 주문으로 바꿔줘" changes the open strategy; it is not a manual order.
+                keeps_keyword_match = keeps_keyword_match or (
+                    det_intent == "edit_workflow" and raw_i == "prepare_order"
                 )
                 intent = det_intent if keeps_keyword_match else raw_i
 
@@ -1394,10 +1410,14 @@ class CopilotService:
                 quote = None
 
         limit_price = str(quote.last_price) if quote is not None and quote.last_price > 0 else ""
-        qty = "1"
+        shares = _extract_share_count(req.message)
+        qty = str(shares) if shares is not None else "1"
+        market = sym.exchange == Exchange.KRX and any(
+            k in req.message.lower() for k in ("시장가", "market order")
+        )
         est_total = ""
         if quote is not None and quote.last_price > 0:
-            if budget is not None and budget[1] == currency:
+            if shares is None and budget is not None and budget[1] == currency:
                 raw_shares = (budget[0] / quote.last_price).to_integral_value(rounding=ROUND_DOWN)
                 qty = str(max(1, int(raw_shares)))
             est_val = Decimal(qty) * quote.last_price
@@ -1412,7 +1432,7 @@ class CopilotService:
             ticker=sym.ticker,
             name=display_name,
             side=side,
-            order_kind="limit",
+            order_kind="market" if market else "limit",
             quantity=qty,
             limit_price=limit_price,
             currency=currency,
