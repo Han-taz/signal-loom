@@ -19,3 +19,4 @@ Review checks for `frontend/` Next.js dashboard and `@xyflow/react` strategy stu
 
 - **Defect prevented:** Saving a visual strategy drops backend-required `schema_version` or node `config` fields, or strips layout positions on reload.
 - **Review check:** Round-trip tests verify `WorkflowGraph -> React Flow nodes/edges -> WorkflowGraph` preserves `schema_version`, node IDs, typed `config`, and UI coordinates without loss.
+- **Review check:** Edits to a node input change its config reference and its edge together through `frontend/src/lib/workflow-editor.ts`, never one without the other.

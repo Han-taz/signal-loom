@@ -223,6 +223,17 @@ class WorkflowRunResult(BaseModel):
         return _require_utc(v)
 
 
+class InputPortDescriptor(BaseModel):
+    """One input of a node type; `port` is the config field that stores the upstream node ID."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    port: str
+    accepts: tuple[str, ...]
+    required: bool
+    many: bool
+
+
 class NodeTypeDescriptor(BaseModel):
     """Metadata and JSON Schema for one registered node type (for visual studio)."""
 
@@ -230,6 +241,9 @@ class NodeTypeDescriptor(BaseModel):
 
     type: str
     title: str
+    label_ko: str
+    label_en: str
     category: Literal["data", "indicator", "signal", "sizing", "execution", "rebalance"]
     description: str
     config_schema: dict[str, Any]
+    inputs: tuple[InputPortDescriptor, ...]

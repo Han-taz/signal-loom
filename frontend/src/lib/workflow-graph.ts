@@ -1,7 +1,7 @@
 import type { Edge, Node } from "@xyflow/react";
 
 import { SymbolSchema } from "@/lib/schemas";
-
+import { BUILTIN_BLOCKS } from "@/lib/workflow-blocks";
 import type {
   ExecutionPolicy,
   NodeCategory,
@@ -27,18 +27,6 @@ export interface WorkflowMeta {
   execution_policy: ExecutionPolicy;
 }
 
-export const NODE_CATEGORY_BY_TYPE: Record<string, NodeCategory> = {
-  ohlcv_data: "data",
-  indicator: "indicator",
-  condition_filter: "signal",
-  logic_gate: "signal",
-  position_guard: "signal",
-  ai_signal: "signal",
-  position_sizer: "sizing",
-  order_intent: "execution",
-  rebalance_allocator: "rebalance",
-};
-
 export function workflowGraphToFlow(graph: WorkflowGraph): {
   nodes: StrategyFlowNode[];
   edges: StrategyFlowEdge[];
@@ -53,7 +41,7 @@ export function workflowGraphToFlow(graph: WorkflowGraph): {
     data: {
       nodeType: spec.type,
       label: spec.id,
-      category: NODE_CATEGORY_BY_TYPE[spec.type] ?? "data",
+      category: BUILTIN_BLOCKS.get(spec.type)?.category ?? "data",
       config: { ...spec.config },
     },
   }));
@@ -98,59 +86,6 @@ export function flowToWorkflowGraph(
       target_handle: e.targetHandle ?? "in",
     })),
   });
-}
-
-export function createDefaultConfigForNodeType(
-  nodeType: string,
-): Record<string, unknown> {
-  switch (nodeType) {
-    case "ohlcv_data":
-      return {
-        symbol: { exchange: "KRX", ticker: "005930" },
-        lookback: 30,
-      };
-    case "indicator":
-      return {
-        indicator: "sma",
-        period: 5,
-      };
-    case "condition_filter":
-      return {
-        left_node_id: "fast_sma",
-        operator: "gt",
-        threshold: "70000",
-        emit_direction: "bullish",
-        else_direction: "bearish",
-      };
-    case "ai_signal":
-      return {
-        source_node_id: "signal",
-        prompt: "추세 강도와 하방 리스크를 평가해 상승 추세가 명확할 때만 bullish를 반환하세요.",
-        model: "",
-        min_confidence: "0.65",
-        require_upstream_bullish: true,
-        backtest_behavior: "pass_through",
-      };
-    case "position_sizer":
-      return {
-        sizing_mode: "percent_of_equity",
-        equity_fraction: "0.50",
-        exit_on_bearish: true,
-      };
-    case "order_intent":
-      return {
-        order_kind: "market",
-        limit_offset_bps: "0",
-      };
-    case "rebalance_allocator":
-      return {
-        target_weights: { "NASDAQ:AAPL": "0.50", "NASDAQ:MSFT": "0.50" },
-        drift_threshold: "0.05",
-        order_kind: "market",
-      };
-    default:
-      return {};
-  }
 }
 
 function buildSampleBars(

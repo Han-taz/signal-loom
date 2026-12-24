@@ -55,6 +55,21 @@ function asStringList(val: unknown): string[] {
   return val.filter((item): item is string => typeof item === "string");
 }
 
+interface RequestOutcome {
+  text: string;
+  done: boolean;
+  detail: string;
+}
+
+function asRequestOutcomes(val: unknown): RequestOutcome[] {
+  if (!Array.isArray(val)) return [];
+  return val.flatMap((item: unknown) => {
+    if (typeof item !== "object" || item === null) return [];
+    const { text, done, detail } = item as { text?: unknown; done?: unknown; detail?: unknown };
+    return typeof text === "string" ? [{ text, done: done === true, detail: asString(detail) }] : [];
+  });
+}
+
 function extractPointer(raw: unknown): string | null {
   if (
     typeof raw === "object" &&
@@ -254,6 +269,7 @@ export function A2UISurfaceRenderer({
       const title = asString(resolvePropValue(model, props.title));
       const wfName = asString(resolvePropValue(model, props.workflowName));
       const changes = asStringList(resolvePropValue(model, props.changes));
+      const requests = asRequestOutcomes(resolvePropValue(model, props.requests));
       const hasActiveSchedule = Boolean(resolvePropValue(model, props.hasActiveSchedule));
       const proposalId = asString(resolvePropValue(model, props.proposalId));
       const proposalSignature = asString(resolvePropValue(model, props.proposalSignature));
@@ -276,6 +292,34 @@ export function A2UISurfaceRenderer({
               )}
             </HStack>
             {wfName && <Text size="sm" color="secondary">{wfName}</Text>}
+
+            {requests.length > 0 && (
+              <div data-testid="a2ui-request-outcomes" className="space-y-1.5">
+                <Text size="sm" color="secondary">
+                  {asString(
+                    resolvePropValue(model, props.requestsTitle),
+                    ko ? "요청별 처리 결과" : "Result per request",
+                  )}
+                </Text>
+                <ul className="space-y-1.5 text-sm text-foreground">
+                  {requests.map((request, idx) => (
+                    <li key={idx} className="flex items-start gap-2">
+                      <Badge
+                        variant={request.done ? "info" : "warning"}
+                        label={request.done ? (ko ? "완료" : "Done") : ko ? "안 됨" : "Not done"}
+                      />
+                      <span>
+                        {request.text}
+                        {request.detail && (
+                          <span className="text-muted-foreground">{` · ${request.detail}`}</span>
+                        )}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                <Text size="sm" color="secondary">{ko ? "실제 변경 내용" : "Actual changes"}</Text>
+              </div>
+            )}
 
             <ul className="space-y-1 rounded-md border border-dashed border-border-strong bg-canvas p-2.5 text-xs font-mono text-foreground">
               {changes.map((line, idx) => (

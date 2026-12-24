@@ -660,6 +660,14 @@ def _classify_theme(entry: _CatalogEntry) -> ThemeId:
     return "unclassified"
 
 
+def catalog_names(symbol: Symbol) -> tuple[str, ...]:
+    """Return every catalog name and alias a user may write for `symbol`, ticker included."""
+    entry = _BY_CANONICAL.get(symbol.canonical)
+    if entry is None:
+        return (symbol.ticker,)
+    return (symbol.ticker, entry.name_ko, entry.name_en, *entry.aliases)
+
+
 def lookup_catalog_meta(symbol: Symbol) -> CatalogRiskMeta:
     """Resolve deterministic cross-border theme, leverage, and FX exposure for a Symbol."""
     entry = _BY_CANONICAL.get(symbol.canonical)

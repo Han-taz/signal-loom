@@ -54,6 +54,8 @@ export interface CopilotPageContext {
 }
 
 let latestContext: CopilotPageContext = { page: "/" };
+/** Graph applied from another page; handed over once the Studio mounts. */
+let pendingGraph: WorkflowGraph | null = null;
 
 export function getLatestCopilotContext(): CopilotPageContext {
   return latestContext;
@@ -63,13 +65,31 @@ export function publishCopilotContext(ctx: CopilotPageContext) {
   latestContext = ctx;
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent<CopilotPageContext>(COPILOT_CONTEXT_EVENT, { detail: ctx }));
+    // The Studio publishes its context before it subscribes to the apply event in the same commit.
+    if (ctx.page === "/studio" && pendingGraph) queueMicrotask(deliverPendingGraph);
   }
 }
 
-export function emitApplyGraph(graph: WorkflowGraph) {
-  if (typeof window !== "undefined") {
-    window.dispatchEvent(new CustomEvent<WorkflowGraph>(COPILOT_APPLY_GRAPH_EVENT, { detail: graph }));
+function deliverPendingGraph() {
+  if (!pendingGraph) return;
+  const graph = pendingGraph;
+  pendingGraph = null;
+  dispatchApplyGraph(graph);
+}
+
+function dispatchApplyGraph(graph: WorkflowGraph) {
+  window.dispatchEvent(new CustomEvent<WorkflowGraph>(COPILOT_APPLY_GRAPH_EVENT, { detail: graph }));
+}
+
+/** Loads `graph` into the Studio canvas. Returns false when it waits for the Studio to open. */
+export function emitApplyGraph(graph: WorkflowGraph): boolean {
+  if (typeof window === "undefined") return false;
+  if (window.location.pathname.startsWith("/studio")) {
+    dispatchApplyGraph(graph);
+    return true;
   }
+  pendingGraph = graph;
+  return false;
 }
 
 export function emitFillOrderDraft(draft: OrderDraftPayload) {

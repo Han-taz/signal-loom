@@ -17,13 +17,17 @@ from app.domain.models import (
     TradingMode,
 )
 from app.workflow.models import NodeOutput, NodeSignal, SignalDirection
-from app.workflow.registry import NodeCategory, NodeContext, register_node
+from app.workflow.registry import NodeCategory, NodeContext, NodeInput, register_node
 
 DECIMAL_ZERO = Decimal("0")
 DECIMAL_ONE = Decimal("1")
 DECIMAL_TWO = Decimal("2")
 DECIMAL_HUNDRED = Decimal("100")
 QUANT_8 = Decimal("0.00000001")
+
+# Node types that emit a NodeSignal, and node types whose output a condition can compare.
+SIGNAL_NODE_TYPES = ("condition_filter", "logic_gate", "position_guard", "ai_signal")
+NUMERIC_NODE_TYPES = ("ohlcv_data", "indicator", "ai_signal")
 
 
 def _q(value: Decimal) -> Decimal:
@@ -243,6 +247,10 @@ class OhlcvDataNode:
 
     node_type: ClassVar[str] = "ohlcv_data"
     title: ClassVar[str] = "OHLCV Market Data"
+    label_ko: ClassVar[str] = "시세 데이터"
+    label_en: ClassVar[str] = "Price data"
+    inputs: ClassVar[tuple[NodeInput, ...]] = ()
+    numeric_outputs: ClassVar[tuple[str, ...]] = ("latest_close", "previous_close", "bar_count")
     category: ClassVar[NodeCategory] = "data"
     description: ClassVar[str] = "Fetches point-in-time historical OHLCV bars up to as_of_utc."
     config_model: ClassVar[type[BaseModel]] = OhlcvDataConfig
@@ -313,6 +321,10 @@ class IndicatorNode:
 
     node_type: ClassVar[str] = "indicator"
     title: ClassVar[str] = "Technical Indicator"
+    label_ko: ClassVar[str] = "기술 지표"
+    label_en: ClassVar[str] = "Indicator"
+    inputs: ClassVar[tuple[NodeInput, ...]] = (NodeInput(port="source_node_id", accepts=("ohlcv_data",)),)
+    numeric_outputs: ClassVar[tuple[str, ...]] = ("value", "previous_value", "latest_close", "previous_close")
     category: ClassVar[NodeCategory] = "indicator"
     description: ClassVar[str] = (
         "Computes deterministic Decimal SMA, EMA, RSI, Momentum, Bollinger Bands, "
@@ -429,6 +441,19 @@ class ConditionFilterNode:
 
     node_type: ClassVar[str] = "condition_filter"
     title: ClassVar[str] = "Condition Filter"
+    label_ko: ClassVar[str] = "매매 조건"
+    label_en: ClassVar[str] = "Condition"
+    inputs: ClassVar[tuple[NodeInput, ...]] = (
+        NodeInput(port="left_node_id", accepts=NUMERIC_NODE_TYPES, field_key="left_field"),
+        NodeInput(
+            port="right_node_id",
+            accepts=NUMERIC_NODE_TYPES,
+            required=False,
+            replaces="threshold",
+            field_key="right_field",
+        ),
+    )
+    numeric_outputs: ClassVar[tuple[str, ...]] = ()
     category: ClassVar[NodeCategory] = "signal"
     description: ClassVar[str] = "Compares indicator or price values and emits a directional signal."
     config_model: ClassVar[type[BaseModel]] = ConditionFilterConfig
@@ -566,6 +591,10 @@ class PositionSizerNode:
 
     node_type: ClassVar[str] = "position_sizer"
     title: ClassVar[str] = "Position Sizer"
+    label_ko: ClassVar[str] = "주문 비중"
+    label_en: ClassVar[str] = "Position size"
+    inputs: ClassVar[tuple[NodeInput, ...]] = (NodeInput(port="signal_node_id", accepts=SIGNAL_NODE_TYPES),)
+    numeric_outputs: ClassVar[tuple[str, ...]] = ()
     category: ClassVar[NodeCategory] = "sizing"
     description: ClassVar[str] = "Converts directional signal and equity into target order size."
     config_model: ClassVar[type[BaseModel]] = PositionSizerConfig
@@ -726,6 +755,12 @@ class OrderIntentNode:
 
     node_type: ClassVar[str] = "order_intent"
     title: ClassVar[str] = "Order Intent Emitter"
+    label_ko: ClassVar[str] = "주문 생성"
+    label_en: ClassVar[str] = "Order"
+    inputs: ClassVar[tuple[NodeInput, ...]] = (
+        NodeInput(port="source_node_id", accepts=("position_sizer", "rebalance_allocator")),
+    )
+    numeric_outputs: ClassVar[tuple[str, ...]] = ()
     category: ClassVar[NodeCategory] = "execution"
     description: ClassVar[str] = "Emits OrderIntent values for RiskManager and ExecutionEngine."
     config_model: ClassVar[type[BaseModel]] = OrderIntentNodeConfig
@@ -797,6 +832,10 @@ class RebalanceAllocatorNode:
 
     node_type: ClassVar[str] = "rebalance_allocator"
     title: ClassVar[str] = "Portfolio Rebalance Allocator"
+    label_ko: ClassVar[str] = "비중 리밸런싱"
+    label_en: ClassVar[str] = "Portfolio rebalance"
+    inputs: ClassVar[tuple[NodeInput, ...]] = ()
+    numeric_outputs: ClassVar[tuple[str, ...]] = ()
     category: ClassVar[NodeCategory] = "rebalance"
     description: ClassVar[str] = "Emits sell-first then buy OrderIntents to restore target weights."
     config_model: ClassVar[type[BaseModel]] = RebalanceAllocatorConfig
@@ -899,6 +938,15 @@ class AISignalNode:
 
     node_type: ClassVar[str] = "ai_signal"
     title: ClassVar[str] = "AI Research Signal"
+    label_ko: ClassVar[str] = "AI 신호 검토"
+    label_en: ClassVar[str] = "AI review"
+    inputs: ClassVar[tuple[NodeInput, ...]] = (
+        NodeInput(
+            port="source_node_id",
+            accepts=("ohlcv_data", "indicator", *SIGNAL_NODE_TYPES),
+        ),
+    )
+    numeric_outputs: ClassVar[tuple[str, ...]] = ("confidence", "latest_close")
     category: ClassVar[NodeCategory] = "signal"
     description: ClassVar[str] = (
         "Queries an OpenAI/LiteLLM gateway for directional confirmation; deterministic in backtest and fail-closed on errors."
@@ -1133,6 +1181,17 @@ class LogicGateNode:
 
     node_type: ClassVar[str] = "logic_gate"
     title: ClassVar[str] = "Logic Gate (AND / OR)"
+    label_ko: ClassVar[str] = "조건 결합 (AND/OR)"
+    label_en: ClassVar[str] = "Logic gate (AND/OR)"
+    inputs: ClassVar[tuple[NodeInput, ...]] = (
+        NodeInput(
+            port="source_node_ids",
+            accepts=SIGNAL_NODE_TYPES,
+            many=True,
+            primary_key="primary_node_id",
+        ),
+    )
+    numeric_outputs: ClassVar[tuple[str, ...]] = ()
     category: ClassVar[NodeCategory] = "signal"
     description: ClassVar[str] = (
         "Combines multiple upstream condition or regime signals deterministically."
@@ -1240,6 +1299,10 @@ class PositionGuardNode:
 
     node_type: ClassVar[str] = "position_guard"
     title: ClassVar[str] = "Position Guard (SL / TP / Trailing)"
+    label_ko: ClassVar[str] = "손절·익절 가드"
+    label_en: ClassVar[str] = "Stop-loss / take-profit guard"
+    inputs: ClassVar[tuple[NodeInput, ...]] = (NodeInput(port="source_node_id", accepts=SIGNAL_NODE_TYPES),)
+    numeric_outputs: ClassVar[tuple[str, ...]] = ()
     category: ClassVar[NodeCategory] = "signal"
     description: ClassVar[str] = (
         "Monitors held position avg_cost and high_watermark to emit deterministic protective exits."

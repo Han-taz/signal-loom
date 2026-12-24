@@ -27,7 +27,7 @@ from app.market.smart_money_models import (
     require_utc,
 )
 from app.workflow.models import NodeOutput, OHLCVBar, WorkflowGraph, WorkflowNodeSpec
-from app.workflow.registry import NodeCategory, NodeContext, register_node
+from app.workflow.registry import NodeCategory, NodeContext, NodeInput, register_node
 
 ZERO = Decimal("0")
 HUNDRED = Decimal("100")
@@ -69,6 +69,10 @@ class DisclosureReplayNode:
 
     node_type: ClassVar[str] = "disclosure_replay"
     title: ClassVar[str] = "Disclosure T+1 Replay"
+    label_ko: ClassVar[str] = "공시 재현"
+    label_en: ClassVar[str] = "Disclosure replay"
+    inputs: ClassVar[tuple[NodeInput, ...]] = ()
+    numeric_outputs: ClassVar[tuple[str, ...]] = ()
     category: ClassVar[NodeCategory] = "execution"
     description: ClassVar[str] = (
         "Emits a single BUY OrderIntent on or after filed_at_utc (filled at T+1 open) "

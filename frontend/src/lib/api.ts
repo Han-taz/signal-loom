@@ -63,8 +63,10 @@ import {
   StrategyScheduleListSchema,
   StrategyScheduleSchema,
   SymbolSearchResponseSchema,
+  WorkflowDependenciesSchema,
   WorkflowGraphListSchema,
   WorkflowGraphSchema,
+  WorkflowIssuesBodySchema,
   type BacktestResult,
   type BacktestRunRequest,
   type GuruPortfolioSnapshot,
@@ -76,25 +78,30 @@ import {
   type StrategyRunSummary,
   type StrategySchedule,
   type SymbolSearchResponse,
+  type WorkflowDependencies,
   type WorkflowGraph,
+  type WorkflowServerIssue,
 } from "@/lib/workflow-schemas";
 
 export class ApiRequestError extends Error {
   readonly status: number;
   readonly code: string;
   readonly detail: string[] | string | null;
+  readonly issues: readonly WorkflowServerIssue[];
 
   constructor(
     status: number,
     code: string,
     message: string,
     detail: string[] | string | null = null,
+    issues: readonly WorkflowServerIssue[] = [],
   ) {
     super(message);
     this.name = "ApiRequestError";
     this.status = status;
     this.code = code;
     this.detail = detail;
+    this.issues = issues;
   }
 }
 
@@ -145,6 +152,7 @@ export class SignalLoomApiClient {
           errParsed.data.code,
           errParsed.data.message,
           errParsed.data.detail ?? null,
+          WorkflowIssuesBodySchema.safeParse(parsedJson).data?.errors,
         );
       }
       throw new ApiRequestError(
@@ -373,12 +381,38 @@ export class SignalLoomApiClient {
     });
   }
 
+  getWorkflow(workflowId: string, signal?: AbortSignal): Promise<WorkflowGraph> {
+    return this.request(
+      `/api/v1/workflows/${encodeURIComponent(workflowId)}`,
+      WorkflowGraphSchema,
+      { method: "GET", signal },
+    );
+  }
+
+  getWorkflowDependencies(
+    workflowId: string,
+    signal?: AbortSignal,
+  ): Promise<WorkflowDependencies> {
+    return this.request(
+      `/api/v1/workflows/${encodeURIComponent(workflowId)}/dependencies`,
+      WorkflowDependenciesSchema,
+      { method: "GET", signal },
+    );
+  }
+
+  /**
+   * With `expectedRevision`, the backend answers 409 `workflow_revision_conflict`
+   * unless that is still the stored revision (0 means "must not exist yet"), and a
+   * success stores `expectedRevision + 1`. Without it the save overwrites.
+   */
   saveWorkflow(
     graph: WorkflowGraph,
     signal?: AbortSignal,
+    expectedRevision?: number,
   ): Promise<WorkflowGraph> {
     const validated = WorkflowGraphSchema.parse(graph);
-    return this.request("/api/v1/workflows", WorkflowGraphSchema, {
+    const query = expectedRevision === undefined ? "" : `?expected_revision=${expectedRevision}`;
+    return this.request(`/api/v1/workflows${query}`, WorkflowGraphSchema, {
       method: "POST",
       body: JSON.stringify(validated),
       signal,

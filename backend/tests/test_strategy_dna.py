@@ -713,3 +713,12 @@ async def test_dna_router_contract_compile_refine_verify_and_422() -> None:
             assert httpx is not None
     finally:
         await store.close()
+
+
+@pytest.mark.parametrize("prompt", ["삼성전자 RSI 30 이하 매도", "삼성전자 골든크로스 매도 전략 만들어줘", "sell NVDA when RSI below 30"])
+def test_fallback_parser_refuses_a_sell_only_request_instead_of_buying(prompt: str) -> None:
+    assert parse_korean_rule_fallback(prompt) is None
+
+
+def test_fallback_parser_still_accepts_oversold_wording() -> None:
+    assert parse_korean_rule_fallback("삼성전자 RSI 30 과매도 반등") is not None

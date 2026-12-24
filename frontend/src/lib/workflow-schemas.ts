@@ -59,15 +59,46 @@ export type WorkflowGraph = z.infer<typeof WorkflowGraphSchema>;
 
 export const WorkflowGraphListSchema = z.array(WorkflowGraphSchema);
 
+export const NodeInputSchema = z.object({
+  /** Config field that stores the upstream node id, such as `source_node_id`. */
+  port: z.string().min(1),
+  /** Node types whose output this input can read. */
+  accepts: z.array(z.string()),
+  required: z.boolean(),
+  many: z.boolean(),
+});
+export type NodeInput = z.infer<typeof NodeInputSchema>;
+
 export const NodeTypeDescriptorSchema = z.object({
   type: z.string(),
   title: z.string(),
   category: NodeCategorySchema,
   description: z.string(),
   config_schema: z.record(z.unknown()),
+  // Absent on servers that predate the editor metadata.
+  label_ko: z.string().nullish(),
+  label_en: z.string().nullish(),
+  inputs: z.array(NodeInputSchema).nullish(),
 });
 export type NodeTypeDescriptor = z.infer<typeof NodeTypeDescriptorSchema>;
 export const NodeTypeDescriptorListSchema = z.array(NodeTypeDescriptorSchema);
+
+/** Located defects in a 422 body. Older servers omit `errors`. */
+export const WorkflowIssuesBodySchema = z.object({
+  errors: z.array(z.object({
+    node_id: z.string().nullable(),
+    message_ko: z.string(),
+    message_en: z.string(),
+  })),
+});
+export type WorkflowServerIssue = z.infer<typeof WorkflowIssuesBodySchema>["errors"][number];
+
+export const WorkflowDependenciesSchema = z.object({
+  workflow_id: z.string(),
+  exists: z.boolean(),
+  revision: z.number().int().nonnegative().nullable(),
+});
+export type WorkflowDependencies = z.infer<typeof WorkflowDependenciesSchema>;
 
 export const LlmModelsResponseSchema = z.object({
   configured: z.boolean(),

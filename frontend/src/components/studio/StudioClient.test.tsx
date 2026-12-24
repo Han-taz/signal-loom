@@ -1,6 +1,6 @@
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { StudioClient } from "@/components/studio/StudioClient";
 import { I18nProvider } from "@/design-system/i18n";
@@ -8,6 +8,12 @@ import { ThemeProvider } from "@/design-system/theme-provider";
 import { SignalLoomApiClient, type FetchLike } from "@/lib/api";
 import { STRATEGY_PRESETS } from "@/lib/workflow-graph";
 import type { OHLCVBar, WorkflowGraph } from "@/lib/workflow-schemas";
+
+beforeAll(() => {
+  // jsdom does not implement native <dialog> showModal/close methods
+  HTMLDialogElement.prototype.showModal ??= function showModal(this: HTMLDialogElement) { this.open = true; };
+  HTMLDialogElement.prototype.close ??= function close(this: HTMLDialogElement) { this.open = false; };
+});
 
 afterEach(() => {
   cleanup();
@@ -257,12 +263,16 @@ describe("StudioClient visual workflow editor & backtest runner", () => {
         trading_mode: "live", broker: "kis",
         kill_switch: { active: true, reason: "halt", updated_at_utc: "2026-12-14T01:00:00Z" },
       });
-      if (url.endsWith("/workflows") && init?.method === "POST") {
+      if (init?.method === "POST" && url.includes("/workflows?expected_revision=")) {
         const graph = JSON.parse(String(init.body));
         saves.push(graph);
         return jsonResponse(graph, 201);
       }
       if (url.endsWith("/workflows")) return jsonResponse([saved]);
+      if (url.endsWith("/workflows/custom-us")) return jsonResponse(saved);
+      if (url.endsWith("/workflows/custom-us/dependencies")) {
+        return jsonResponse({ workflow_id: "custom-us", exists: true, revision: 3 });
+      }
       if (url.endsWith("/backtests/run")) {
         requests.push(JSON.parse(String(init?.body)));
         return jsonResponse({ code: "unavailable", message: "offline" }, 503);
@@ -274,7 +284,7 @@ describe("StudioClient visual workflow editor & backtest runner", () => {
     expect(screen.getByTestId("start-autopilot")).toBeDisabled();
     await user.click(screen.getByTestId("expert-mode"));
     await user.selectOptions(screen.getByLabelText("저장된 전략"), "custom-us");
-    expect(screen.getByTestId("sample-source")).toHaveTextContent(/샘플.*NASDAQ:AAPL.*USD/);
+    await waitFor(() => expect(screen.getByTestId("sample-source")).toHaveTextContent(/샘플.*NASDAQ:AAPL.*USD/));
     expect(screen.queryByRole("textbox", { name: /JSON/ })).not.toBeInTheDocument();
     const lookback = screen.getByLabelText("조회 기간 (봉)");
     await user.clear(lookback);
@@ -394,7 +404,7 @@ describe("StudioClient visual workflow editor & backtest runner", () => {
           messages: ["[DRY_RUN] BUY KRX:005930 qty=1"],
         });
       }
-      if (url.endsWith("/api/v1/workflows") && init?.method === "POST") {
+      if (url.includes("/api/v1/workflows?expected_revision=") && init?.method === "POST") {
         if (failFirstSave) {
           failFirstSave = false;
           return jsonResponse(
@@ -493,10 +503,10 @@ describe("StudioClient visual workflow editor & backtest runner", () => {
     // Korean default heading + loaded node palette button
     await user.click(screen.getByTestId("expert-mode"));
     expect(screen.getByText("비주얼 전략 스튜디오")).toBeInTheDocument();
-    await user.click(screen.getByText("노드 추가"));
-    expect(
-      await screen.findByRole("button", { name: /ohlcv_data/i }),
-    ).toBeInTheDocument();
+    await user.click(screen.getByTestId("open-palette"));
+    expect(await screen.findByRole("button", { name: /시세 데이터/ })).toBeInTheDocument();
+    expect(screen.queryByText(/ohlcv_data/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /close|닫기/i }));
 
     // First save fails with 422 -> surfaced cleanly
     await user.click(screen.getByTestId("save-workflow-btn"));
