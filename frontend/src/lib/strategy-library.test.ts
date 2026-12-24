@@ -29,10 +29,10 @@ function shippedGraphs(): Record<string, WorkflowGraph> {
   return graphs;
 }
 
-/** The sample bars of every library preset, once per symbol, as [open, high, low, close] rows. */
+/** The sample bars of every preset, once per symbol, as [open, high, low, close] rows. */
 function librarySamples() {
   const bySymbol: Record<string, { start: string; rows: string[][] }> = {};
-  for (const preset of STRATEGY_LIBRARY) {
+  for (const preset of STRATEGY_PRESETS) {
     const fresh = new Map<string, OHLCVBar[]>();
     for (const bar of preset.sampleBars) {
       const key = `${bar.symbol.exchange}:${bar.symbol.ticker}`;
@@ -95,7 +95,7 @@ describe("strategy library", () => {
     expect(new Set(rules).size).toBe(rules.length);
   });
 
-  it.each(STRATEGY_LIBRARY)("$key asks first, avoids US market orders and states its numbers", ({ graph, currency, summaryKo, summaryEn }) => {
+  it.each(STRATEGY_PRESETS)("$key asks first, avoids US market orders and states its numbers", ({ graph, currency, summaryKo, summaryEn }) => {
     expect(graph.execution_policy).not.toBe("AUTO");
     if (currency === "USD") {
       for (const { order_kind } of [...configs(graph, "order_intent"), ...configs(graph, "rebalance_allocator")]) expect(order_kind).toBe("limit");

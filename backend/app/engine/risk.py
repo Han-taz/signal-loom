@@ -144,22 +144,24 @@ class RiskManager:
                 )
             )
 
-        # 4. Per-order notional cap
-        max_notional = self._config.max_notional_for(currency)
-        notional_ok = intent.estimated_notional <= max_notional
-        if not notional_ok:
-            reasons.append(
-                f"order_notional_exceeds_limit:{intent.estimated_notional}>{max_notional}"
+        # 4. Per-order notional cap: buys only. A sell is bounded by the unreserved held
+        # quantity below, and capping its value would strand stop-losses on grown positions.
+        if intent.side == OrderSide.BUY:
+            max_notional = self._config.max_notional_for(currency)
+            notional_ok = intent.estimated_notional <= max_notional
+            if not notional_ok:
+                reasons.append(
+                    f"order_notional_exceeds_limit:{intent.estimated_notional}>{max_notional}"
+                )
+            checks.append(
+                RiskCheckItem(
+                    rule_code=ReasonCode.RISK_ORDER_NOTIONAL,
+                    passed=notional_ok,
+                    observed=intent.estimated_notional,
+                    limit=max_notional,
+                    unit=unit_ccy,
+                )
             )
-        checks.append(
-            RiskCheckItem(
-                rule_code=ReasonCode.RISK_ORDER_NOTIONAL,
-                passed=notional_ok,
-                observed=intent.estimated_notional,
-                limit=max_notional,
-                unit=unit_ccy,
-            )
-        )
 
         # 5. Balance & portfolio exposure checks (including open-order reservations)
         balance = account.balances.get(currency)

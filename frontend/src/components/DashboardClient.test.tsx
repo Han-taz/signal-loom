@@ -911,7 +911,7 @@ describe("DashboardClient behavioral & safety guarantees (F.2, F.3, D.1)", () =>
     await user.click(await screen.findByTestId("approve-order-approval-1"));
     const card = screen.getByTestId("pending-approval-approval-1");
     const alert = await within(card).findByRole("alert");
-    expect(alert).toHaveTextContent("1회 주문 한도를 넘어요 (주문 1,770,000원, 한도 1,000,000원).");
+    expect(alert).toHaveTextContent("1회 매수 한도를 넘어요 (주문 1,770,000원, 한도 1,000,000원).");
     expect(alert).toHaveTextContent("건너뛰기");
     expect(within(screen.getByTestId("pending-approval-approval-2")).queryByRole("alert")).toBeNull();
   });

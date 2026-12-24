@@ -214,7 +214,7 @@ export function RecipeQuestions({
                   <Text size="sm" color="secondary">
                     {currentPct <= 20
                       ? (ko
-                          ? `현재 ${currentPct}% · 기본 종목당 한도(20%) 이내예요. (1,000만원 계좌 기준 10% 이하면 1회 100만원 한도도 바로 통과)`
+                          ? `현재 ${currentPct}% · 기본 종목당 한도(20%) 이내예요. (1,000만원 계좌 기준 10% 이하면 1회 매수 100만원 한도도 바로 통과)`
                           : `Currently ${currentPct}% — within the default 20% per-symbol risk limit.`)
                       : (ko
                           ? `현재 ${currentPct}% · 기본 안전 한도(종목 최대 20%)보다 높아 자동 주문 시 차단될 수 있어요.`
@@ -339,8 +339,8 @@ export function RulePreview({ rules, cash, currency, policy, llmDefaultModel }: 
         {policy === "AUTO" && exceedsDefaultWeight && (
           <Alert tone="warning" className="text-xs">
             {ko
-              ? "기본 안전 한도(1회 최대 100만원 · 종목당 최대 20%)보다 큰 비중이에요. 실제 자동 주문을 넣으려면 비중을 낮추거나 백엔드 리스크 한도(RISK_MAX_*)를 조정해 주세요."
-              : "This exceeds default risk limits (1M KRW per order, 20% per symbol). Lower the allocation or update backend RISK_MAX_* settings before auto-ordering."}
+              ? "기본 안전 한도(1회 매수 최대 100만원 · 종목당 최대 20%)보다 큰 비중이에요. 실제 자동 주문을 넣으려면 비중을 낮추거나 백엔드 리스크 한도(RISK_MAX_*)를 조정해 주세요."
+              : "This exceeds default risk limits (1M KRW per buy order, 20% per symbol). Lower the allocation or update backend RISK_MAX_* settings before auto-ordering."}
           </Alert>
         )}
         <details className="rounded-lg border border-border bg-canvas/50 px-3 py-2.5">

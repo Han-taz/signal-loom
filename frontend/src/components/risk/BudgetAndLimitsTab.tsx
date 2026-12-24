@@ -198,7 +198,7 @@ export function BudgetAndLimitsTab({
       const isLoosened = compareDecimals(krwStr, active.max_order_notional_krw) > 0;
       diffs.push({
         field: "max_order_notional_krw",
-        label: isKo ? "1회 최대 주문 (KRW)" : "Max order (KRW)",
+        label: isKo ? "1회 최대 매수 (KRW)" : "Max buy (KRW)",
         before: formatMoney(active.max_order_notional_krw, "KRW"),
         after: formatMoney(krwStr, "KRW"),
         loosened: isLoosened,
@@ -210,7 +210,7 @@ export function BudgetAndLimitsTab({
       const isLoosened = compareDecimals(usdStr, active.max_order_notional_usd) > 0;
       diffs.push({
         field: "max_order_notional_usd",
-        label: isKo ? "1회 최대 주문 (USD)" : "Max order (USD)",
+        label: isKo ? "1회 최대 매수 (USD)" : "Max buy (USD)",
         before: formatMoney(active.max_order_notional_usd, "USD"),
         after: formatMoney(usdStr, "USD"),
         loosened: isLoosened,
@@ -496,7 +496,7 @@ export function BudgetAndLimitsTab({
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1">
                 <Label htmlFor="rl-max-krw">
-                  {isKo ? "1회 최대 주문 (KRW)" : "Max order notional (KRW)"}
+                  {isKo ? "1회 최대 매수 (KRW)" : "Max buy notional (KRW)"}
                 </Label>
                 <Input
                   id="rl-max-krw"
@@ -512,7 +512,7 @@ export function BudgetAndLimitsTab({
 
               <div className="space-y-1">
                 <Label htmlFor="rl-max-usd">
-                  {isKo ? "1회 최대 주문 (USD)" : "Max order notional (USD)"}
+                  {isKo ? "1회 최대 매수 (USD)" : "Max buy notional (USD)"}
                 </Label>
                 <Input
                   id="rl-max-usd"

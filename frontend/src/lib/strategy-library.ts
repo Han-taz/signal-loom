@@ -1,9 +1,9 @@
 /**
  * Ready-made strategies beyond the original starters in workflow-graph.ts.
  *
- * Sizes fit the default risk limits on a 10,000,000 KRW / 10,000 USD account: 20% per symbol
- * and 1,000,000 KRW / 1,000 USD per order. The per-order limit also applies when selling, so
- * signal strategies buy 5%, which leaves room for a position to double before its exit.
+ * Every shipped preset, here and in workflow-graph.ts, fits the default risk limits on a
+ * 10,000,000 KRW / 10,000 USD account: 20% per symbol and 1,000,000 KRW / 1,000 USD per buy
+ * order. Signal strategies buy 5% and allocations put 10% in each holding.
  */
 import { sampleBars, type SampleSymbol } from "@/lib/sample-bars";
 import type { StrategyPreset } from "@/lib/workflow-graph";

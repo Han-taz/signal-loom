@@ -356,7 +356,7 @@ describe("Risk X-Ray UI behavioral & F.2/F.3 safety tests", () => {
     expect(screen.getByTestId("active-limit-krw")).toHaveTextContent("1,000,000 KRW");
 
     // Loosen max_order_notional_krw to 2,500,000
-    const krwInput = screen.getByLabelText("1회 최대 주문 (KRW)");
+    const krwInput = screen.getByLabelText("1회 최대 매수 (KRW)");
     await user.clear(krwInput);
     await user.type(krwInput, "2500000");
 
@@ -415,7 +415,7 @@ describe("Risk X-Ray UI behavioral & F.2/F.3 safety tests", () => {
     holdXray = true;
     const refresh = screen.getByTestId("risk-xray-refresh");
     await user.click(refresh);
-    const krwInput = screen.getByLabelText("1회 최대 주문 (KRW)");
+    const krwInput = screen.getByLabelText("1회 최대 매수 (KRW)");
     await user.clear(krwInput);
     await user.type(krwInput, "2500000");
     await user.click(screen.getByTestId("risk-limits-save-trigger"));

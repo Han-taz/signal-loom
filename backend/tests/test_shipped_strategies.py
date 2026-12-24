@@ -26,27 +26,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 SHIPPED: dict[str, Any] = json.loads((FIXTURES / "shipped_studio_graphs.json").read_text(encoding="utf-8"))
 SAMPLES: dict[str, Any] = json.loads((FIXTURES / "library_sample_bars.json").read_text(encoding="utf-8"))
 
-# The starters keep their original sizes, some above the default per-symbol limit.
-STARTERS = {
-    "krx-sma-crossover",
-    "us-aapl-momentum",
-    "us-rebalance-50-50",
-    "krx-samsung-ai-hybrid",
-    "krx-rsi-oversold",
-    "krx-bollinger-reversion",
-    "us-nvda-macd-trend",
-    "us-nvda-turtle-breakout",
-    "krx-hynix-dip-buy",
-    "us-all-weather",
-    "us-60-40-classic",
-    "us-dividend-growth",
-    "krx-core-rebalance",
-}
-LIBRARY = [
-    key.removeprefix("preset:")
-    for key in SHIPPED
-    if key.startswith("preset:") and key.removeprefix("preset:") not in STARTERS
-]
+PRESETS = [key.removeprefix("preset:") for key in SHIPPED if key.startswith("preset:")]
 TECHNIQUES = [key for key in SHIPPED if key.startswith("technique:") and key.endswith(":005930:plain")]
 
 Bars = dict[Symbol, list[OHLCVBar]]
@@ -175,6 +155,12 @@ def _promised_exits(graph: WorkflowGraph) -> set[str]:
     return exits
 
 
+def _never_sells(graph: WorkflowGraph) -> bool:
+    """A preset whose summary says there is no automatic sale."""
+    sizers = [node for node in graph.nodes if node.type == "position_sizer"]
+    return bool(sizers) and not any(node.config["exit_on_bearish"] for node in sizers)
+
+
 def _exits_behind_sells(runs: list[WorkflowRunResult]) -> set[str]:
     causes: set[str] = set()
     for run in runs:
@@ -195,16 +181,16 @@ def test_default_limits_are_the_shipped_ones() -> None:
     assert DEFAULT_LIMITS.max_symbol_weight == Decimal("0.20")
     assert DEFAULT_LIMITS.max_order_notional_krw == Decimal("1000000")
     assert DEFAULT_LIMITS.max_order_notional_usd == Decimal("1000")
-    assert len(LIBRARY) >= 25
+    assert len(PRESETS) >= 45
 
 
-@pytest.mark.parametrize("key", LIBRARY)
-async def test_library_strategy_trades_its_samples_within_default_limits(key: str) -> None:
+@pytest.mark.parametrize("key", PRESETS)
+async def test_preset_trades_its_samples_within_default_limits(key: str) -> None:
     graph = _graph(f"preset:{key}")
     result, runs = await _replay(graph, {symbol: _sample(symbol) for symbol in _symbols(graph)})
 
     sides = {fill.side for fill in result.fills}
-    assert sides == {OrderSide.BUY, OrderSide.SELL}
+    assert sides == ({OrderSide.BUY} if _never_sells(graph) else {OrderSide.BUY, OrderSide.SELL})
     # The samples include a bear market, where the account-wide drawdown stop may block buying.
     assert [
         order.reason
@@ -223,9 +209,9 @@ async def test_library_strategy_trades_its_samples_within_default_limits(key: st
 
 
 @pytest.mark.parametrize(
-    "key", [key for key in LIBRARY if _promised_exits(_graph(f"preset:{key}"))]
+    "key", [key for key in PRESETS if _promised_exits(_graph(f"preset:{key}"))]
 )
-async def test_every_promised_exit_of_a_library_strategy_can_sell(key: str) -> None:
+async def test_every_promised_exit_of_a_preset_can_sell(key: str) -> None:
     graph = _graph(f"preset:{key}")
     sample = {symbol: _sample(symbol) for symbol in _symbols(graph)}
     result, runs = await _replay(graph, sample)

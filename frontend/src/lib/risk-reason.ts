@@ -66,7 +66,7 @@ const REASONS = new Map<string, Describe>([
     en: `${exchange} is outside regular market hours.`,
   })],
   ["order_notional_exceeds_limit", compared(money, (amount, limit) => ({
-    ko: `1회 주문 한도를 넘어요 (주문 ${amount}, 한도 ${limit}).`,
+    ko: `1회 매수 한도를 넘어요 (주문 ${amount}, 한도 ${limit}).`,
     en: `Order value ${amount} is over the per-order limit of ${limit}.`,
   }))],
   ["missing_balance", (currency) => ({

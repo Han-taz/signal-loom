@@ -197,3 +197,37 @@ def test_rejects_sell_exceeding_held_position() -> None:
     verdict = rm.evaluate(sell_intent, _base_account(), _ks(), now_utc=KRX_OPEN_UTC)
     assert isinstance(verdict, RiskRejected)
     assert any(r.startswith("insufficient_position") for r in verdict.reasons)
+
+
+def _held(qty: str) -> Position:
+    return Position(
+        symbol=Symbol(exchange=Exchange.KRX, ticker="005930"),
+        quantity=Decimal(qty),
+        avg_cost=Decimal("70000"),
+        last_price=Decimal("70000"),
+        currency=Currency.KRW,
+    )
+
+
+def _sell(qty: str) -> OrderIntent:
+    return _kr_buy_intent(qty=Decimal(qty)).model_copy(update={"side": OrderSide.SELL})
+
+
+def test_sell_above_the_order_notional_cap_is_approved() -> None:
+    # 100 * 70,000 = 7,000,000 KRW, seven times the buy cap: a stop-loss must still get out.
+    verdict = RiskManager(_base_config()).evaluate(
+        _sell("100"), _base_account(positions=(_held("100"),)), _ks(), now_utc=KRX_OPEN_UTC
+    )
+    assert isinstance(verdict, RiskApproved)
+
+
+def test_large_sell_still_rejects_short_selling_and_kill_switch() -> None:
+    rm = RiskManager(_base_config())
+    account = _base_account(positions=(_held("100"),))
+    short = rm.evaluate(_sell("101"), account, _ks(), now_utc=KRX_OPEN_UTC)
+    assert isinstance(short, RiskRejected)
+    assert short.reasons == ("insufficient_position:101>100",)
+
+    halted = rm.evaluate(_sell("100"), account, _ks(active=True), now_utc=KRX_OPEN_UTC)
+    assert isinstance(halted, RiskRejected)
+    assert any(r.startswith("kill_switch_active") for r in halted.reasons)
