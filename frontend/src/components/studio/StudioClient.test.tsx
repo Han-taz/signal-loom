@@ -535,7 +535,7 @@ describe("StudioClient visual workflow editor & backtest runner", () => {
     await user.click(screen.getByTestId("easy-mode"));
     expect(screen.getByTestId("backtest-story")).toHaveTextContent(/10,000,000원.*10,642,500원.*\+642,500원.*\+6.425%/);
     expect(screen.getByTestId("trade-story")).toHaveTextContent(/삼성전자 80주.*샀어요.*2일.*5일.*팔았어요/);
-    expect(screen.getByTestId("trade-story")).toHaveTextContent(/2026-11-08.*71,900원.*71,420원/);
+    expect(screen.getByTestId("trade-story")).toHaveTextContent(/2026-11-08.*136,900원.*136,463원/);
     await user.click(screen.getByTestId("expert-mode"));
     await user.clear(screen.getByLabelText("조회 기간 (봉)"));
     expect(screen.getByTestId("stale-result")).toBeVisible();

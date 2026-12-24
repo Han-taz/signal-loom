@@ -90,13 +90,16 @@ function actionLabel(action: GuruAction, changePct: string | null, ko: boolean):
   return ko ? "보유 유지" : "HOLD";
 }
 
+/** 10% of equity, inside the default per-symbol and per-buy risk limits. */
+const MAX_COPY_WEIGHT_BP = 1000n;
+
 function buildTopHoldingsWeights(holdings: readonly GuruHoldingChange[]): Record<string, string> {
   const tradable = holdings
     .filter((h) => h.symbol !== null && h.option_type === "" && h.action !== "EXIT")
     .slice(0, 5);
   if (!tradable.length) return {};
 
-  // Exact BigInt basis-point normalization to 90.00% total (10% cash safety buffer)
+  // Exact BigInt basis points: each holding's share of 90%, capped at 10%. The rest stays cash.
   const scaled = tradable.map((h) => {
     const p = parseScaled(h.weight_pct);
     const scaleDiff = 2 - p.scale;
@@ -104,19 +107,13 @@ function buildTopHoldingsWeights(holdings: readonly GuruHoldingChange[]): Record
     return { key: `${h.symbol!.exchange}:${h.symbol!.ticker}`, bp: bp > 0n ? bp : 100n };
   });
   const totalBp = scaled.reduce((sum, item) => sum + item.bp, 0n);
-  if (totalBp <= 0n) return {};
 
-  const targetTotalBps = 9000n; // 0.9000
-  let assigned = 0n;
   const weights: Record<string, string> = {};
-  scaled.forEach((item, idx) => {
-    const isLast = idx === scaled.length - 1;
-    const share = isLast ? targetTotalBps - assigned : (item.bp * targetTotalBps) / totalBp;
-    assigned += share;
-    const safeShare = share > 0n ? share : 100n;
-    const frac = `${safeShare / 10000n}.${String(safeShare % 10000n).padStart(4, "0")}`;
-    weights[item.key] = frac;
-  });
+  for (const item of scaled) {
+    const share = (item.bp * 9000n) / totalBp || 100n;
+    const capped = share < MAX_COPY_WEIGHT_BP ? share : MAX_COPY_WEIGHT_BP;
+    weights[item.key] = `0.${String(capped).padStart(4, "0")}`;
+  }
   return weights;
 }
 
@@ -326,7 +323,7 @@ export function GuruTrackerClient({ apiClient }: GuruTrackerClientProps) {
         name: ko
           ? `${snapshot.guru.name_ko} 상위 ${Object.keys(targetWeights).length}종목 따라하기`
           : `${snapshot.guru.name_en} Top ${Object.keys(targetWeights).length} Portfolio`,
-        description: `SEC 13F (${snapshot.report_date}) 기반 상위 비중 자동 리밸런싱 (현금 10% 버퍼)`,
+        description: `SEC 13F (${snapshot.report_date}) 기반 상위 종목 리밸런싱 (종목당 최대 10%, 나머지는 현금)`,
         execution_policy: "APPROVAL_REQUIRED",
         nodes: [
           {
@@ -334,7 +331,7 @@ export function GuruTrackerClient({ apiClient }: GuruTrackerClientProps) {
             type: "rebalance_allocator",
             config: {
               target_weights: targetWeights,
-              drift_threshold: "0.04",
+              drift_threshold: "0.02",
               order_kind: "limit",
             },
             ui_position: { x: 320, y: 120 },

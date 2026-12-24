@@ -165,7 +165,7 @@ export function defaultConfig(type: string): Record<string, unknown> {
       return { order_kind: "market", limit_offset_bps: "0" };
     case "rebalance_allocator":
       return {
-        target_weights: { "NASDAQ:AAPL": "0.50", "NASDAQ:MSFT": "0.50" },
+        target_weights: { "NASDAQ:AAPL": "0.10", "NASDAQ:MSFT": "0.10" },
         drift_threshold: "0.05",
         order_kind: "limit",
       };

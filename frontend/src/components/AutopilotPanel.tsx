@@ -22,7 +22,7 @@ import type { StrategySchedule, WorkflowGraph } from "@/lib/workflow-schemas";
 function explainScheduleError(raw: string, ko: boolean): string {
   if (raw.includes("order_notional_exceeds_limit")) {
     return ko
-      ? "1회 최대 주문 금액 한도(기본 100만원)를 초과해 리스크 엔진이 주문을 차단했어요. 비중을 낮추거나 한도 설정을 조정해 주세요."
+      ? "1회 최대 매수 금액 한도(기본 100만원)를 초과해 리스크 엔진이 주문을 차단했어요. 비중을 낮추거나 한도 설정을 조정해 주세요."
       : "Blocked by the per-order notional risk cap (default 1,000,000 KRW). Lower the share or raise the risk cap.";
   }
   if (raw.includes("symbol_weight_exceeds_limit")) {

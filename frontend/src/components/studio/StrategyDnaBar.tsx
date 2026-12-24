@@ -27,17 +27,17 @@ export const STRATEGY_DNA_STARTER_CHIPS: readonly StrategyDnaPresetSuggestion[] 
   {
     label_ko: "엔비디아 -5% 분할매수 + S&P500 방어",
     prompt:
-      "엔비디아가 고점 대비 5% 떨어지고 S&P500 200일선 위일 때 10%씩 분할 매수하고 -7% 손절, +15% 익절",
+      "엔비디아가 고점 대비 5% 떨어지고 S&P500 200일선 위일 때 5%씩 분할 매수하고 -7% 손절, +15% 익절",
   },
   {
     label_ko: "삼성전자 RSI 30 과매도 반등",
     prompt:
-      "삼성전자 RSI 30 이하일 때 20% 비중으로 매수하고 RSI 70 이상이면 매도, 손절 -5%",
+      "삼성전자 RSI 30 이하일 때 5% 비중으로 매수하고 RSI 70 이상이면 매도, 손절 -5%",
   },
   {
     label_ko: "테슬라 20일 돌파 + 트레일링 스탑",
     prompt:
-      "테슬라 20일 신고가 돌파할 때 15% 비중으로 매수하고 트레일링 스탑 -7%",
+      "테슬라 20일 신고가 돌파할 때 5% 비중으로 매수하고 트레일링 스탑 -7%",
   },
 ];
 
@@ -205,7 +205,7 @@ export function StrategyDnaBar({
                 id="strategy-dna-prompt"
                 label="전략 설명 입력"
                 isLabelHidden
-                placeholder="예: 엔비디아가 고점 대비 5% 떨어지고 S&P500 200일선 위일 때 10%씩 분할 매수, -7% 손절"
+                placeholder="예: 엔비디아가 고점 대비 5% 떨어지고 S&P500 200일선 위일 때 5%씩 분할 매수, -7% 손절"
                 value={prompt}
                 onChange={setPrompt}
                 isDisabled={busy}

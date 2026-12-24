@@ -22,7 +22,7 @@ OrderIntent
 1. **Kill Switch check:** Reject immediately if global Kill Switch is active.
 2. **Symbol whitelist / blacklist:** Reject symbols outside allowed markets or on the denylist.
 3. **Market-hours guard:** Reject regular-session orders outside exchange hours (using `Asia/Seoul` / `America/New_York` calendars) unless extended-hours execution is explicitly enabled for that strategy.
-4. **Per-order & single-symbol exposure cap:** Reject if order notional exceeds `max_order_notional` or projected post-trade position weight exceeds `max_symbol_weight`.
+4. **Per-order & single-symbol exposure cap (buys only):** Reject a buy whose notional exceeds `max_order_notional` or whose projected post-trade position weight exceeds `max_symbol_weight`. Sells are exempt from both so exits and stop-losses are never stranded; a sell is instead rejected when it exceeds the held quantity minus open sell reservations.
 5. **Daily loss & MDD circuit breaker:** Reject new opening orders once realized + unrealized daily loss or peak-to-trough drawdown crosses configured thresholds.
 6. **Optional Human-in-the-Loop gate:** When strategy execution policy is `APPROVAL_REQUIRED`, `StrategyScheduler` persists each proposed `OrderIntent` into `pending_approvals` (30-minute UTC expiry) without touching the broker. Operator approval via `POST /api/v1/approvals/{approval_id}/approve` re-runs full `ExecutionEngine.process_intent()` checks (Kill Switch, fresh balance, risk limits, idempotency) before submission; expired, rejected, or already-approved entries fail closed.
 

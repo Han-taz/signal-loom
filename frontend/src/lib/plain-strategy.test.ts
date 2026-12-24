@@ -5,14 +5,14 @@ import { signalEvidence, translateStrategy } from "@/lib/plain-strategy";
 import { STRATEGY_PRESETS } from "@/lib/workflow-graph";
 
 describe("plain strategy rules", () => {
-  it("describes all presets in both languages, including the actual 45/45 targets", () => {
+  it("describes all presets in both languages, including the actual 10/10 targets", () => {
     const [samsung, apple, pair] = STRATEGY_PRESETS.map(({ graph }) => graph);
-    expect(translateStrategy(samsung!, "ko").summary).toMatch(/삼성전자.*2일.*5일.*60%/);
+    expect(translateStrategy(samsung!, "ko").summary).toMatch(/삼성전자.*2일.*5일.*5%/);
     expect(translateStrategy(samsung!, "en").sell).toMatch(/2-day.*at or below.*5-day/);
     expect(translateStrategy(apple!, "ko").buy).toMatch(/3일.*1.5%/);
-    expect(translateStrategy(apple!, "en").summary).toMatch(/Apple.*3-day.*1.5%.*50%/);
-    expect(translateStrategy(pair!, "ko").size).toMatch(/애플 45%.*마이크로소프트 45%/);
-    expect(translateStrategy(pair!, "en").buy).toMatch(/3 percentage points/);
+    expect(translateStrategy(apple!, "en").summary).toMatch(/Apple.*3-day.*1.5%.*5%/);
+    expect(translateStrategy(pair!, "ko").size).toMatch(/애플 10%.*마이크로소프트 10%/);
+    expect(translateStrategy(pair!, "en").buy).toMatch(/2 percentage points/);
   });
 
   it("uses edges and edited parameters rather than preset names, ids or rationale", () => {
@@ -63,8 +63,8 @@ describe("plain strategy rules", () => {
     expect(rules.buy).toContain("at or below 1.5%");
     expect(rules.sell).toContain("above 1.5%");
     const fill = { symbol: sampleBars[4]!.symbol, filled_at_utc: sampleBars[4]!.timestamp_utc };
-    expect(signalEvidence(rules, sampleBars, fill, "next_open", "USD", "en")).toBe("2026-11-04 · 3-day return -0.40404%");
-    expect(signalEvidence(rules, sampleBars, fill, "same_close", "USD", "ko")).toBe("2026-11-05 · 3일 수익률 2.035623%");
+    expect(signalEvidence(rules, sampleBars, fill, "next_open", "USD", "en")).toBe("2025-10-08 · 3-day return 0.707689%");
+    expect(signalEvidence(rules, sampleBars, fill, "same_close", "USD", "ko")).toBe("2025-10-09 · 3일 수익률 0.876276%");
     expect(signalEvidence(rules, [], fill, "same_close", "USD", "en")).toBeNull();
     expect(ratio(-1n, 200_000_000n)).toBe("-0.00000001");
     expect(() => ratio(1n, 0n)).toThrow(RangeError);

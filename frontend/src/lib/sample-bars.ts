@@ -4,7 +4,7 @@ import type { OHLCVBar } from "@/lib/workflow-schemas";
 type SampleExchange = "KRX" | "NASDAQ" | "NYSE" | "AMEX";
 export type SampleSymbol = `${SampleExchange}:${string}`;
 
-export function buildSampleBars(
+function buildSampleBars(
   exchange: SampleExchange,
   ticker: string,
   closes: readonly string[],
@@ -65,6 +65,7 @@ const SERIES: Record<SampleSymbol, readonly [start: bigint, profile: keyof typeo
   "KRX:000270": [98_000n, "stock"],
   "KRX:000660": [185_000n, "stock"],
   "KRX:005380": [215_000n, "stock"],
+  "KRX:005930": [74_000n, "stock"],
   "KRX:034020": [62_000n, "stock"],
   "KRX:035420": [212_000n, "stock"],
   "KRX:066570": [88_000n, "stock"],
@@ -82,10 +83,12 @@ const SERIES: Record<SampleSymbol, readonly [start: bigint, profile: keyof typeo
   "KRX:381180": [23_000n, "stock"],
   "KRX:411060": [21_000n, "defensive"],
   "KRX:458730": [12_300n, "index"],
+  "NASDAQ:AAPL": [19_800n, "stock"],
   "NASDAQ:AMZN": [21_000n, "stock"],
   "NASDAQ:AVGO": [24_000n, "stock"],
   "NASDAQ:GOOGL": [17_800n, "stock"],
   "NASDAQ:INTC": [3_600n, "stock"],
+  "NASDAQ:MSFT": [41_000n, "stock"],
   "NASDAQ:NFLX": [9_400n, "stock"],
   "NASDAQ:NVDA": [12_000n, "stock"],
   "NASDAQ:PLTR": [9_800n, "stock"],

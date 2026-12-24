@@ -44,7 +44,7 @@ describe("humanizeRiskReasons", () => {
       "This stock would be 22.24% of your account, over the 20% single-stock limit.",
     ]);
     expect(humanizeRiskReasons("order_notional_exceeds_limit:1770000.0>1000000", KO_KRW)).toEqual([
-      "1회 주문 한도를 넘어요 (주문 1,770,000원, 한도 1,000,000원).",
+      "1회 매수 한도를 넘어요 (주문 1,770,000원, 한도 1,000,000원).",
     ]);
     expect(humanizeRiskReasons("insufficient_cash:90071992547409931.005>20.129", EN_USD)).toEqual([
       "Order value $90,071,992,547,409,931.01 is more than your available cash of $20.13.",

@@ -35,7 +35,8 @@ export function sampleSeriesForTicker(ticker: string): SampleSeriesSummary | nul
   for (const preset of STARTER_PRESETS) {
     const matching = preset.sampleBars.filter((bar) => bar.symbol.ticker.toUpperCase() === normalized);
     if (matching.length >= 2) {
-      const closes = matching.map((bar) => bar.close);
+      // The card badge shows the latest month, not the whole synthetic history used for backtests.
+      const closes = matching.slice(-30).map((bar) => bar.close);
       const { text, positive } = exactChangePct(closes[0]!, closes[closes.length - 1]!);
       return { closes, days: closes.length, changePct: text, positive };
     }
