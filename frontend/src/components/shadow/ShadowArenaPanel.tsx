@@ -166,7 +166,7 @@ export function ShadowArenaPanel({ apiClient = defaultShadowApi }: ShadowArenaPa
   if (loading && !leaderboard) {
     return (
       <Card>
-        <div className="p-6">
+        <div className="p-6 max-sm:p-1">
           <Text size="sm" color="secondary">
             Shadow Arena 가상 원장을 불러오는 중...
           </Text>
@@ -178,7 +178,7 @@ export function ShadowArenaPanel({ apiClient = defaultShadowApi }: ShadowArenaPa
   if (!leaderboard) {
     return (
       <Card>
-        <VStack gap={4} className="p-6">
+        <VStack gap={4} className="p-6 max-sm:p-1">
           <HStack gap={2} align="center">
             <Trophy className="h-5 w-5 text-accent" />
             <Heading level={2}>
@@ -219,7 +219,7 @@ export function ShadowArenaPanel({ apiClient = defaultShadowApi }: ShadowArenaPa
   return (
     <VStack gap={4} className="sl-panel-container">
       <Card>
-        <VStack gap={4} className="p-5">
+        <VStack gap={4} className="p-5 max-sm:p-1">
           <HStack justify="between" align="center" wrap="wrap" gap={3}>
             <VStack gap={1}>
               <HStack gap={2} align="center" wrap="wrap">
@@ -314,7 +314,7 @@ export function ShadowArenaPanel({ apiClient = defaultShadowApi }: ShadowArenaPa
                       <TableCell className="sl-tabular font-mono font-semibold">
                         #{entry.rank ?? "-"}
                       </TableCell>
-                      <TableCell>
+                      <TableCell className="max-sm:col-span-full">
                         <VStack gap={1}>
                           <HStack gap={1.5} align="center" wrap="wrap">
                             <span className="font-medium text-foreground">
@@ -417,8 +417,8 @@ export function ShadowArenaPanel({ apiClient = defaultShadowApi }: ShadowArenaPa
                     className="bg-surface-elevated"
                   >
                     <TableCell className="text-xs text-muted-foreground">기준선</TableCell>
-                    <TableCell>
-                      <HStack gap={1.5} align="center">
+                    <TableCell className="max-sm:col-span-full">
+                      <HStack gap={1.5} align="center" wrap="wrap">
                         <span className="font-medium text-foreground">
                           {benchmark.workflow_name}
                         </span>

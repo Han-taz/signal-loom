@@ -515,7 +515,7 @@ export function SleepModeDrawer({
                       className="flex items-center justify-between gap-2 rounded-md border border-border bg-surface-elevated p-2.5"
                     >
                       <VStack gap={1}>
-                        <HStack gap={2} align="center">
+                        <HStack gap={2} align="center" wrap="wrap">
                           <Badge
                             variant={ev.kind === "FOMC" ? "error" : "warning"}
                             label={ev.kind}

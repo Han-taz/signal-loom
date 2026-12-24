@@ -16,10 +16,23 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.config import Settings
-from app.copilot.workflow_agent import MAX_REPAIRS
+from app.copilot.service import _extract_share_count
+from app.copilot.workflow_agent import (
+    MAX_REPAIRS,
+    _missing_exits,
+    _reject_disguised_indicator,
+    _reject_split_buy_setting,
+)
+from app.domain.errors import WorkflowValidationError
 from app.domain.models import TradingMode
 from app.main import create_app
-from app.workflow.models import WorkflowGraph
+from app.workflow.models import ExecutionPolicy, WorkflowGraph
+from app.workflow.patch_ops import (
+    AddNodeOp,
+    UpdateNodeConfigOp,
+    apply_workflow_patch,
+    build_workflow,
+)
 from app.workflow.semantic_validator import validate_workflow_semantics
 from tests.test_a2ui_copilot import _QuoteRecordingBroker
 
@@ -713,3 +726,61 @@ def test_one_turn_proposes_one_kind_of_change(tmp_path: Path) -> None:
     assert body["delete_target_id"] is None
     assert _shape(body["candidate_graph"]) == _changed(set_={"sizer": {"equity_fraction": "0.20"}})
     assert [r["done"] for r in _card(body)["requests"]] == [True, False]
+
+
+@pytest.mark.parametrize(
+    ("message", "count"),
+    [("삼성전자 100주 사", 100), ("buy 3 shares of AAPL", 3), ("1,000주 매수", 1000),
+     ("삼성전자 주가 얼마야", None), ("2주문 넣어", None), ("삼성전자 사줘", None)],
+)
+def test_order_draft_reads_the_stated_share_count(message: str, count: int | None) -> None:
+    assert _extract_share_count(message) == count
+
+
+def test_patch_stores_integer_settings_as_integers() -> None:
+    base = WorkflowGraph.model_validate(
+        {"id": "g", "name": "g", "nodes": [
+            {"id": "data", "type": "ohlcv_data", "config": {"symbol": {"exchange": "KRX", "ticker": "005930"}, "lookback": 40}},
+            {"id": "sma", "type": "indicator", "config": {"source_node_id": "data", "indicator": "sma", "period": 5}},
+            {"id": "cond", "type": "condition_filter", "config": {"left_node_id": "sma", "operator": "gt", "threshold": "1"}},
+            {"id": "size", "type": "position_sizer", "config": {"signal_node_id": "cond", "equity_fraction": "0.05"}},
+            {"id": "order", "type": "order_intent", "config": {"source_node_id": "size", "order_kind": "market"}},
+        ], "edges": [
+            {"id": "a", "source": "data", "target": "sma"}, {"id": "b", "source": "sma", "target": "cond"},
+            {"id": "c", "source": "cond", "target": "size"}, {"id": "d", "source": "size", "target": "order"},
+        ]}
+    )
+    preview = apply_workflow_patch(base, [UpdateNodeConfigOp(node_id="sma", changes={"period": "10"})])
+    period = next(n for n in preview.candidate.nodes if n.id == "sma").config["period"]
+    assert period == 10 and isinstance(period, int)
+
+
+@pytest.mark.parametrize(
+    ("message", "missing"),
+    [("손절 5% 추가해줘", ["stop_loss_pct"]), ("add take profit 15% and a trailing stop 8%",
+     ["take_profit_pct", "trailing_stop_pct"]), ("손절 가드 삭제해줘", []), ("비중 10%", [])],
+)
+def test_a_requested_exit_needs_a_position_guard(message: str, missing: list[str]) -> None:
+    unguarded = build_workflow(
+        [
+            AddNodeOp(node_id="data", node_type="ohlcv_data", config={"symbol": {"exchange": "KRX", "ticker": "005930"}, "lookback": 40}),
+            AddNodeOp(node_id="sma", node_type="indicator", config={"source_node_id": "data", "indicator": "sma", "period": 5}),
+            AddNodeOp(node_id="cond", node_type="condition_filter", config={"left_node_id": "sma", "operator": "gt", "threshold": "1"}),
+            AddNodeOp(node_id="size", node_type="position_sizer", config={"signal_node_id": "cond", "equity_fraction": "0.05"}),
+            AddNodeOp(node_id="order", node_type="order_intent", config={"source_node_id": "size", "order_kind": "market"}),
+        ],
+        workflow_id="g", name="g", description="", execution_policy=ExecutionPolicy.APPROVAL_REQUIRED,
+    )
+    assert _missing_exits(message, unguarded) == missing
+    with pytest.raises(WorkflowValidationError) as rejected:
+        ops = [UpdateNodeConfigOp(node_id="size", changes={"min_drop_from_avg_cost_pct": "0.05"})]
+        _reject_split_buy_setting(ops, apply_workflow_patch(unguarded, list(ops)).candidate)
+    assert rejected.value.issues[0].code == "split_buy_setting_is_not_a_stop"
+
+
+def test_a_substitute_labelled_as_an_unsupported_indicator_is_rejected() -> None:
+    ops = [AddNodeOp(node_id="stoch_k", node_type="indicator", config={"source_node_id": "data", "indicator": "momentum_pct", "period": 14})]
+    with pytest.raises(WorkflowValidationError) as rejected:
+        _reject_disguised_indicator(ops)
+    assert rejected.value.issues[0].code == "unsupported_indicator"
+    _reject_disguised_indicator([AddNodeOp(node_id="rsi", node_type="indicator", config={"source_node_id": "data", "indicator": "rsi", "period": 14})])

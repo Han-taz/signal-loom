@@ -172,7 +172,7 @@ export function RecipeQuestions({
                           key={presetPct}
                           type="button"
                           onClick={() => applyPercent(presetPct)}
-                          className={`rounded-md border px-2 py-0.5 text-xs font-medium transition-colors ${
+                          className={`rounded-md border px-2 py-0.5 text-xs font-medium transition-colors max-sm:min-w-10 ${
                             currentPct === presetPct
                               ? "border-accent bg-accent text-accent-foreground"
                               : "border-border-strong bg-surface text-muted-foreground hover:bg-surface-elevated hover:text-foreground"

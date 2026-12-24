@@ -504,7 +504,7 @@ export function GuruTrackerClient({ apiClient }: GuruTrackerClientProps) {
                   value={g.id}
                   label={`${ko ? g.name_ko : g.name_en} · ${ko ? g.fund_ko : g.fund_en}`}
                   padding={3}
-                  className="flex-1 basis-48"
+                  className="flex-1 basis-32 sm:basis-48"
                 >
                   <VStack gap={1}>
                     <Text weight="semibold">{ko ? g.name_ko : g.name_en}</Text>
@@ -544,7 +544,7 @@ export function GuruTrackerClient({ apiClient }: GuruTrackerClientProps) {
                   href={snapshot.filing_url}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex items-center gap-1.5 rounded-md border border-border-strong bg-surface px-3 py-2 text-xs font-semibold text-foreground hover:bg-surface-elevated"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-border-strong bg-surface px-3 py-2 text-xs font-semibold text-foreground max-sm:min-h-10 hover:bg-surface-elevated"
                 >
                   <ExternalLink size={14} />
                   {ko ? "SEC 공시 원문" : "SEC Filing"}

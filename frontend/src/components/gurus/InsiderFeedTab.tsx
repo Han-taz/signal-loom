@@ -448,7 +448,7 @@ export function InsiderFeedTab({
                           href={event.filing_url}
                           target="_blank"
                           rel="noreferrer"
-                          className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-accent hover:underline"
+                          className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-accent hover:underline max-sm:min-h-10"
                         >
                           <ExternalLink size={11} />
                           {ko ? "원문 공시" : "Filing"}

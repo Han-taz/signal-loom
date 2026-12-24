@@ -42,13 +42,13 @@ export function AIProvidersButton() {
           aria-modal="true"
           aria-label={ko ? "AI 프로바이더 설정" : "AI Provider Settings"}
           data-testid="ai-settings-dialog"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-canvas/80 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-canvas/80 p-4 max-sm:p-2 backdrop-blur-sm"
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) setOpen(false);
           }}
         >
-          <div className="max-h-[88vh] w-full max-w-3xl overflow-y-auto rounded-xl border border-border-strong bg-surface p-5 shadow-2xl">
-            <HStack justify="end" className="mb-2">
+          <div className="max-h-[88dvh] w-full max-w-3xl overflow-y-auto rounded-xl border border-border-strong bg-surface p-5 max-sm:p-3 shadow-2xl">
+            <HStack justify="end" className="mb-2 max-sm:sticky max-sm:top-0 max-sm:z-10">
               <Button
                 type="button"
                 size="sm"
