@@ -335,6 +335,9 @@ class BrokerOrderFill(BaseModel):
     avg_fill_price: Decimal | None = Field(default=None, ge=Decimal("0"))
     status: OrderStatus
     rejection_reason: str | None = None
+    limit_price: Decimal | None = Field(default=None, gt=Decimal("0"))
+    ordered_at_utc: datetime | None = None
+    is_amendment: bool = False  # Broker row for a cancel or revision of another order
     as_of_utc: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
     @field_validator("as_of_utc")

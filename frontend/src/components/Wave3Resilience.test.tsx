@@ -114,9 +114,9 @@ describe("Wave 3 frontend resilience & safety invariants (P0-04, P1-18, P1-20)",
     });
   });
 
-  it("P1-18: blocks disarming Kill Switch while backend status is unverified", async () => {
+  it("P1-18: offers only a halt, never a resume, while backend status is unverified", async () => {
     const user = userEvent.setup();
-    const onToggle = vi.fn(async () => {});
+    const onToggle = vi.fn(async (_active: boolean, _reason: string) => {});
     render(
       <I18nProvider defaultLocale="en">
         <KillSwitchControl
@@ -127,9 +127,26 @@ describe("Wave 3 frontend resilience & safety invariants (P0-04, P1-18, P1-20)",
       </I18nProvider>,
     );
 
-    const trigger = screen.getByTestId("kill-switch-trigger");
-    expect(trigger).toHaveAttribute("aria-disabled", "true");
-    await user.click(trigger);
-    expect(onToggle).not.toHaveBeenCalled();
+    // The stored "halted" value is stale, so the control offers a halt and never a resume.
+    await user.click(screen.getByTestId("kill-switch-trigger"));
+    expect(screen.queryByText(/Resume trading\?/)).toBeNull();
+    await user.click(screen.getByTestId("kill-switch-confirm"));
+    expect(onToggle.mock.calls).toEqual([[true, "operator-halt"]]);
+  });
+
+  it("disables an open resume confirmation when the status stops being verified", async () => {
+    const user = userEvent.setup();
+    const onToggle = vi.fn(async () => {});
+    const control = (unverified: boolean) => (
+      <I18nProvider defaultLocale="en">
+        <KillSwitchControl unverified={unverified} onToggle={onToggle}
+          state={{ active: true, reason: "halt", updated_at_utc: "2026-12-19T10:00:00Z" }} />
+      </I18nProvider>
+    );
+    const { rerender } = render(control(false));
+    await user.click(screen.getByTestId("kill-switch-trigger"));
+    expect(screen.getByTestId("kill-switch-confirm")).toBeEnabled();
+    rerender(control(true));
+    expect(screen.getByTestId("kill-switch-confirm")).toBeDisabled();
   });
 });

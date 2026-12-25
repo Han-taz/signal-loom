@@ -62,7 +62,14 @@ class OrderFillProvider(Protocol):
         start_date_utc: datetime,
         end_date_utc: datetime,
         overseas: bool = False,
-    ) -> tuple[BrokerOrderFill, ...]: ...
+        require_complete: bool = False,
+    ) -> tuple[BrokerOrderFill, ...]:
+        """List broker orders in the range.
+
+        With ``require_complete`` the call raises ``BrokerUnavailableError`` instead of returning
+        a list that is truncated or that skipped a row, so absence from the result is meaningful.
+        """
+        ...
 
 
 TBroker = TypeVar("TBroker")

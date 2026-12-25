@@ -102,8 +102,8 @@ const REASONS = new Map<string, Describe>([
     en: "Practice orders are blocked in live mode.",
   })],
   ["unresolved_unknown_submit_for_symbol", (symbol) => ({
-    ko: `${symbol}에 접수 여부가 확인되지 않은 주문이 있어요. 먼저 체결 동기화로 확인해 주세요.`,
-    en: `${symbol} has an order with an unconfirmed result. Sync fills first.`,
+    ko: `${symbol}에 접수 여부가 확인되지 않은 주문이 있어요. 홈의 주문 감사 로그에서 체결 동기화로 확인하고, 그래도 그대로면 ‘접수 여부 정리’를 눌러 주세요.`,
+    en: `${symbol} has an order with an unconfirmed result. Sync fills in the order log on the home page. If it stays unconfirmed, choose Resolve.`,
   })],
   ["market_order_quote_unavailable", () => ({
     ko: "현재가를 확인할 수 없어 시장가 주문을 막았어요.",
@@ -121,9 +121,21 @@ const REASONS = new Map<string, Describe>([
     ko: "야간 방패가 매수 수량을 0주로 줄였어요.",
     en: "Sleep Mode reduced this buy to zero shares.",
   })],
+  ["operator_confirmed_not_placed", (reason) => ({
+    ko: `접수되지 않은 주문으로 직접 정리했어요 (${reason}).`,
+    en: `You closed this order as not placed (${reason}).`,
+  })],
+  ["transport_uncertain", () => ({
+    ko: "증권사 응답이 끊겨 접수 여부를 알 수 없어요.",
+    en: "The broker connection dropped, so it is unknown whether the order was placed.",
+  })],
   ["order_previously_rejected", () => ({
     ko: "이미 거절된 주문이에요.",
     en: "This order was already rejected.",
+  })],
+  ["order_previously_cancelled", () => ({
+    ko: "이미 취소된 주문이에요. 새 주문은 보내지 않았어요.",
+    en: "This order was already cancelled. No new order was sent.",
   })],
 ]);
 

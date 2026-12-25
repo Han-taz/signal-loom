@@ -553,6 +553,17 @@ class StateStore:
             rows = await cur.fetchall()
         return [_row_to_order(r) for r in rows]
 
+    async def list_orders_created_between(
+        self, start_utc: datetime, end_utc: datetime
+    ) -> list[OrderRecord]:
+        conn = self._require_conn()
+        async with conn.execute(
+            "SELECT * FROM orders WHERE created_at_utc BETWEEN ? AND ?",
+            (start_utc.astimezone(UTC).isoformat(), end_utc.astimezone(UTC).isoformat()),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [_row_to_order(r) for r in rows]
+
     async def list_reconcilable_orders(self, limit: int | None = None) -> list[OrderRecord]:
         """Return orders in non-terminal statuses eligible for broker fill reconciliation (P1-01)."""
         conn = self._require_conn()
@@ -2309,6 +2320,7 @@ def _row_to_intervention(row: aiosqlite.Row) -> InterventionEvent:
             "approval_expired",
             "manual_order",
             "manual_cancel",
+            "unknown_order_resolved",
         ],
         str(row["kind"]),
     )

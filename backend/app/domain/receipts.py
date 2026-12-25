@@ -258,6 +258,7 @@ class InterventionEvent(BaseModel):
         "approval_expired",
         "manual_order",
         "manual_cancel",
+        "unknown_order_resolved",
     ]
     linked_receipt_id: str | None = None
     order_idempotency_key: str | None = None

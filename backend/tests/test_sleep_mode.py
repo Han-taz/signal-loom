@@ -375,7 +375,7 @@ async def test_morning_digest_exact_decimal_valuation_offline_fallback_and_idemp
                 reference_price=Decimal("200.00"),
                 outcome=DecisionOutcome.SLEEP_MODE_BLOCKED,
                 primary_reason_code=ReasonCode.SLEEP_MODE_BLOCKED,
-                reason_params={"original_quantity": "4"},
+                reason_params={"original_qty": "4", "executed_qty": "0"},
                 decided_at_utc=datetime(2026, 12, 18, 15, 0, tzinfo=UTC),
                 last_observed_at_utc=datetime(2026, 12, 18, 15, 0, tzinfo=UTC),
             )
@@ -392,7 +392,7 @@ async def test_morning_digest_exact_decimal_valuation_offline_fallback_and_idemp
                 reference_price=Decimal("100.00"),
                 outcome=DecisionOutcome.SLEEP_MODE_CAPPED,
                 primary_reason_code=ReasonCode.SLEEP_MODE_CAPPED,
-                reason_params={"original_quantity": "5", "capped_quantity": "2"},
+                reason_params={"original_qty": "5", "executed_qty": "2"},
                 decided_at_utc=datetime(2026, 12, 18, 16, 0, tzinfo=UTC),
                 last_observed_at_utc=datetime(2026, 12, 18, 16, 0, tzinfo=UTC),
             )

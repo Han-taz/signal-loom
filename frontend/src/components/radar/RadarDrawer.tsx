@@ -49,7 +49,15 @@ import type {
   RadarSignal,
   RadarSignalKind,
 } from "@/lib/radar-schemas";
-import { orderCurrency, riskRejectionMessage } from "@/lib/risk-reason";
+import {
+  isDefiniteRejection,
+  endedOrderReason,
+  isUnresolvedOrderStatus,
+  reuseUnresolvedIntent,
+  settleIntent,
+  unconfirmedOrderMessage,
+} from "@/lib/order-status";
+import { humanizeRiskReasons, orderCurrency, riskRejectionMessage } from "@/lib/risk-reason";
 import type { OrderIntentRequest, OrderRecord } from "@/lib/schemas";
 
 const ALL_SIGNAL_KINDS: readonly RadarSignalKind[] = [
@@ -188,7 +196,10 @@ export function RadarDrawer({
       setOrderResult(null);
 
       const isKr = signal.symbol.exchange === "KRX" || signal.symbol.exchange === "NXT";
-      const intent: OrderIntentRequest = {
+      const reasonContext = { locale, currency: orderCurrency(signal.symbol) };
+      // One share of one stock is the logical order. A rescan changes the price and evidence hash.
+      const orderSignature = `radar-practice:${signal.symbol.exchange}:${signal.symbol.ticker}`;
+      const intent = reuseUnresolvedIntent(orderSignature, {
         strategy_id: "radar-practice-1share",
         run_id: `radar-${signal.evidence_hash.slice(0, 16)}-${Date.now()}`,
         symbol: signal.symbol,
@@ -201,7 +212,7 @@ export function RadarDrawer({
         rationale: ko
           ? `Market Radar 1주 연습 주문 (${RADAR_SIGNAL_LABELS.ko[signal.signal_kind]})`
           : `Market Radar 1-share practice order (${RADAR_SIGNAL_LABELS.en[signal.signal_kind]})`,
-      };
+      });
 
       try {
         let record: OrderRecord;
@@ -212,10 +223,21 @@ export function RadarDrawer({
             apiClient ?? new SignalLoomApiClient(baseUrl, fetchImpl);
           record = await client.submitOrderIntent(intent);
         }
+        if (isUnresolvedOrderStatus(record.status)) {
+          setOrderError(unconfirmedOrderMessage(ko));
+          return;
+        }
+        settleIntent(orderSignature);
+        const ended = endedOrderReason(record);
+        if (ended) {
+          setOrderError(humanizeRiskReasons(ended, reasonContext).join(" "));
+          return;
+        }
         setOrderResult({ hash: signal.evidence_hash, record });
       } catch (err) {
+        if (isDefiniteRejection(err)) settleIntent(orderSignature);
         setOrderError(
-          riskRejectionMessage(err, { locale, currency: orderCurrency(signal.symbol) }) ??
+          riskRejectionMessage(err, reasonContext) ??
             (err instanceof Error
               ? err.message
               : ko

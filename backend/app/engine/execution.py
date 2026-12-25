@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime, timedelta
+import logging
+from collections.abc import Sequence
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 
 from app.brokers.base import BrokerAdapter, OrderFillProvider
 from app.db.store import StateStore
@@ -13,6 +16,7 @@ from app.domain.errors import (
     BrokerRateLimitError,
     BrokerRejectedError,
     KillSwitchActiveError,
+    OrderResolutionError,
     RiskRejectedError,
 )
 from app.domain.models import (
@@ -53,6 +57,18 @@ from app.notifications.base import AlertEvent, AlertSeverity, CompositeNotifier,
 _TERMINAL_ORDER_STATUSES = frozenset(
     {OrderStatus.FILLED, OrderStatus.CANCELLED, OrderStatus.REJECTED}
 )
+_ADOPTED_OUTCOMES = {
+    OrderStatus.CANCELLED: DecisionOutcome.ORDER_CANCELLED,
+    OrderStatus.REJECTED: DecisionOutcome.BROKER_REJECTED,
+}
+# The broker may list an order late. Until this has passed, its list neither proves nor disproves
+# that an unconfirmed order exists.
+_SUBMIT_SETTLE_TIME = timedelta(minutes=2)
+# Allowed difference between our clock and the broker's order time. Keep it to seconds: an
+# identical order placed by hand outside this window must not be taken for ours.
+_SUBMIT_CLOCK_SLACK = timedelta(seconds=10)
+
+logger = logging.getLogger(__name__)
 
 
 def _normalize_odno(broker_order_id: str) -> str:
@@ -514,10 +530,11 @@ class ExecutionEngine:
                     as_of_utc=now,
                 )
 
-            earliest = min(o.created_at_utc.astimezone(UTC) for o in open_orders)
+            numbered = [o for o in open_orders if o.broker_order_id]
+            earliest = min((o.created_at_utc.astimezone(UTC) for o in numbered), default=now)
             start_utc = max(earliest - timedelta(days=1), now - timedelta(days=89))
-            has_kr = any(o.symbol.exchange.is_domestic_kr for o in open_orders)
-            has_us = any(not o.symbol.exchange.is_domestic_kr for o in open_orders)
+            has_kr = any(o.symbol.exchange.is_domestic_kr for o in numbered)
+            has_us = any(not o.symbol.exchange.is_domestic_kr for o in numbered)
 
             fills_by_key: dict[tuple[bool, str], BrokerOrderFill] = {}
             if has_kr:
@@ -531,6 +548,7 @@ class ExecutionEngine:
                 ):
                     fills_by_key[(False, _normalize_odno(us_fill.broker_order_id))] = us_fill
 
+            listings: dict[tuple[bool, date, date], tuple[BrokerOrderFill, ...]] = {}
             updated = 0
             filled_cnt = 0
             partial_cnt = 0
@@ -539,124 +557,36 @@ class ExecutionEngine:
             unchanged = 0
 
             for order in open_orders:
-                if not order.broker_order_id:
-                    unchanged += 1
-                    continue
-                matched = fills_by_key.get(
-                    (order.symbol.exchange.is_domestic_kr, _normalize_odno(order.broker_order_id))
-                )
+                matched: BrokerOrderFill | None = None
+                if order.broker_order_id:
+                    matched = fills_by_key.get(
+                        (order.symbol.exchange.is_domestic_kr, _normalize_odno(order.broker_order_id))
+                    )
+                elif (
+                    order.status == OrderStatus.UNKNOWN_SUBMIT
+                    and now >= order.updated_at_utc + _SUBMIT_SETTLE_TIME
+                ):
+                    try:
+                        _, matched = await self._find_submitted_order(order, listings)
+                    except BrokerError as exc:
+                        # No answer is not evidence. The order stays unknown until a later pass.
+                        logger.warning("Unconfirmed order lookup failed: %s", exc)
                 if matched is None:
                     unchanged += 1
                     continue
 
-                # Guard against ODNO collision across different instruments or sides (P0-10)
-                if matched.symbol.ticker != order.symbol.ticker or matched.side != order.side:
-                    id_mismatch = (
-                        f"reconcile_identity_mismatch:broker={matched.symbol.canonical}/{matched.side.value}"
-                        f"!=order={order.symbol.canonical}/{order.side.value}"
-                    )
-                    if order.rejection_reason != id_mismatch:
-                        await self._store.update_order_status(
-                            order.idempotency_key,
-                            status=OrderStatus.UNKNOWN_SUBMIT,
-                            rejection_reason=id_mismatch,
-                        )
-                        updated += 1
-                    else:
-                        unchanged += 1
-                    continue
-
-                # Guard against mismatched broker fill records exceeding ordered quantity
-                if matched.filled_qty > order.quantity:
-                    mismatch_reason = (
-                        f"reconcile_qty_mismatch:broker_filled={matched.filled_qty}>ordered={order.quantity}"
-                    )
-                    if order.rejection_reason != mismatch_reason:
-                        await self._store.update_order_status(
-                            order.idempotency_key,
-                            status=OrderStatus.UNKNOWN_SUBMIT,
-                            rejection_reason=mismatch_reason,
-                        )
-                        updated += 1
-                    else:
-                        unchanged += 1
-                    continue
-
-                next_status = matched.status
-                # Never regress a PARTIALLY_FILLED order back to plain SUBMITTED
-                if (
-                    order.status == OrderStatus.PARTIALLY_FILLED
-                    and next_status == OrderStatus.SUBMITTED
-                ):
-                    next_status = OrderStatus.PARTIALLY_FILLED
-
-                next_filled = max(order.filled_qty, matched.filled_qty)
-                next_avg = matched.avg_fill_price or order.avg_fill_price
-                next_reason = matched.rejection_reason or order.rejection_reason
-
-                changed = (
-                    next_status != order.status
-                    or next_filled != order.filled_qty
-                    or next_avg != order.avg_fill_price
-                    or next_reason != order.rejection_reason
-                )
-                if not changed:
+                applied = await self._apply_broker_order(order, matched, now)
+                if applied is None:
                     unchanged += 1
                     continue
-
-                persisted = await self._store.update_order_status(
-                    order.idempotency_key,
-                    status=next_status,
-                    filled_qty=next_filled,
-                    avg_fill_price=next_avg,
-                    rejection_reason=next_reason,
-                    only_if_non_terminal=True,
-                )
-                # If a concurrent cancel/fill already finalized this order, skip stale overwrite (P1-02)
-                if persisted.status != next_status:
-                    unchanged += 1
-                    continue
-                # Invalidate broker account cache on fill/cancel transitions so risk never reads stale holdings (P0-09)
-                invalidate_cache = getattr(self._broker, "invalidate_account_cache", None)
-                if callable(invalidate_cache):
-                    invalidate_cache()
                 updated += 1
-                if next_status == OrderStatus.FILLED:
+                if applied == OrderStatus.FILLED:
                     filled_cnt += 1
-                    await self._store.update_receipt_for_order(
-                        order.idempotency_key,
-                        outcome=DecisionOutcome.ORDER_FILLED,
-                        reason_params_update={
-                            "filled_qty": str(next_filled),
-                            **(
-                                {"fill_price": str(next_avg)}
-                                if next_avg is not None
-                                else {}
-                            ),
-                        },
-                        observed_at_utc=now,
-                    )
-                    if order.status != OrderStatus.FILLED:
-                        price_txt = f" @ {next_avg}" if next_avg is not None else ""
-                        await self._notifier.send(
-                            AlertEvent(
-                                kind="order_filled",
-                                severity=AlertSeverity.INFO,
-                                title=f"Order filled: {order.side.value.upper()} {order.symbol.canonical}",
-                                message=f"Filled {next_filled}/{order.quantity}{price_txt}.",
-                                details={
-                                    "broker_order_id": order.broker_order_id,
-                                    "filled_qty": str(next_filled),
-                                    "avg_fill_price": str(next_avg) if next_avg is not None else "",
-                                },
-                                occurred_at_utc=now,
-                            )
-                        )
-                elif next_status == OrderStatus.PARTIALLY_FILLED:
+                elif applied == OrderStatus.PARTIALLY_FILLED:
                     partial_cnt += 1
-                elif next_status == OrderStatus.CANCELLED:
+                elif applied == OrderStatus.CANCELLED:
                     cancelled_cnt += 1
-                elif next_status == OrderStatus.REJECTED:
+                elif applied == OrderStatus.REJECTED:
                     rejected_cnt += 1
 
             return ReconciliationSummary(
@@ -669,6 +599,284 @@ class ExecutionEngine:
                 unchanged=unchanged,
                 as_of_utc=now,
             )
+
+    async def _apply_broker_order(
+        self, order: OrderRecord, matched: BrokerOrderFill, now: datetime
+    ) -> OrderStatus | None:
+        """Persist what the broker reports for one order; return the new status if it changed."""
+        broker_order_id = order.broker_order_id or matched.broker_order_id
+        # Guard against ODNO collision across different instruments or sides (P0-10)
+        if matched.symbol.ticker != order.symbol.ticker or matched.side != order.side:
+            id_mismatch = (
+                f"reconcile_identity_mismatch:broker={matched.symbol.canonical}/{matched.side.value}"
+                f"!=order={order.symbol.canonical}/{order.side.value}"
+            )
+            if order.rejection_reason != id_mismatch:
+                await self._store.update_order_status(
+                    order.idempotency_key,
+                    status=OrderStatus.UNKNOWN_SUBMIT,
+                    rejection_reason=id_mismatch,
+                )
+                return OrderStatus.UNKNOWN_SUBMIT
+            return None
+
+        # Guard against mismatched broker fill records exceeding ordered quantity
+        if matched.filled_qty > order.quantity:
+            mismatch_reason = (
+                f"reconcile_qty_mismatch:broker_filled={matched.filled_qty}>ordered={order.quantity}"
+            )
+            if order.rejection_reason != mismatch_reason:
+                await self._store.update_order_status(
+                    order.idempotency_key,
+                    status=OrderStatus.UNKNOWN_SUBMIT,
+                    rejection_reason=mismatch_reason,
+                )
+                return OrderStatus.UNKNOWN_SUBMIT
+            return None
+
+        next_status = matched.status
+        # Never regress a PARTIALLY_FILLED order back to plain SUBMITTED
+        if (
+            order.status == OrderStatus.PARTIALLY_FILLED
+            and next_status == OrderStatus.SUBMITTED
+        ):
+            next_status = OrderStatus.PARTIALLY_FILLED
+
+        next_filled = max(order.filled_qty, matched.filled_qty)
+        next_avg = matched.avg_fill_price or order.avg_fill_price
+        next_reason = matched.rejection_reason or order.rejection_reason
+
+        changed = (
+            next_status != order.status
+            or next_filled != order.filled_qty
+            or next_avg != order.avg_fill_price
+            or next_reason != order.rejection_reason
+        )
+        if not changed:
+            return None
+
+        persisted = await self._store.update_order_status(
+            order.idempotency_key,
+            status=next_status,
+            broker_order_id=broker_order_id,
+            filled_qty=next_filled,
+            avg_fill_price=next_avg,
+            rejection_reason=next_reason,
+            only_if_non_terminal=True,
+        )
+        # If a concurrent cancel/fill already finalized this order, skip stale overwrite (P1-02)
+        if persisted.status != next_status:
+            return None
+        # Invalidate broker account cache on fill/cancel transitions so risk never reads stale holdings (P0-09)
+        invalidate_cache = getattr(self._broker, "invalidate_account_cache", None)
+        if callable(invalidate_cache):
+            invalidate_cache()
+        if next_status == OrderStatus.FILLED:
+            await self._store.update_receipt_for_order(
+                order.idempotency_key,
+                outcome=DecisionOutcome.ORDER_FILLED,
+                reason_params_update={
+                    "filled_qty": str(next_filled),
+                    **(
+                        {"fill_price": str(next_avg)}
+                        if next_avg is not None
+                        else {}
+                    ),
+                },
+                observed_at_utc=now,
+            )
+            if order.status != OrderStatus.FILLED:
+                price_txt = f" @ {next_avg}" if next_avg is not None else ""
+                await self._notifier.send(
+                    AlertEvent(
+                        kind="order_filled",
+                        severity=AlertSeverity.INFO,
+                        title=f"Order filled: {order.side.value.upper()} {order.symbol.canonical}",
+                        message=f"Filled {next_filled}/{order.quantity}{price_txt}.",
+                        details={
+                            "broker_order_id": broker_order_id,
+                            "filled_qty": str(next_filled),
+                            "avg_fill_price": str(next_avg) if next_avg is not None else "",
+                        },
+                        occurred_at_utc=now,
+                    )
+                )
+        elif order.broker_order_id is None:
+            # The receipt says HALTED_ERROR; the broker has now shown what really happened.
+            await self._store.update_receipt_for_order(
+                order.idempotency_key,
+                outcome=_ADOPTED_OUTCOMES.get(next_status, DecisionOutcome.ORDER_SUBMITTED),
+                observed_at_utc=now,
+            )
+        return next_status
+
+    async def _find_submitted_order(
+        self,
+        order: OrderRecord,
+        listings: dict[tuple[bool, date, date], tuple[BrokerOrderFill, ...]] | None = None,
+    ) -> tuple[list[BrokerOrderFill], BrokerOrderFill | None]:
+        """Return broker orders that may be `order`, and the one that provably is it.
+
+        KIS accepts no client order ID, so identity comes from the listed fields. The lookup raises
+        rather than return a partial list.
+        """
+        if not isinstance(self._broker, OrderFillProvider):
+            raise OrderResolutionError(
+                "broker_lookup_unsupported", "This broker cannot list orders to check against."
+            )
+        start = order.created_at_utc.astimezone(UTC) - timedelta(days=1)
+        end = order.updated_at_utc.astimezone(UTC) + timedelta(days=1)
+        domestic = order.symbol.exchange.is_domestic_kr
+        listing_key = (domestic, start.date(), end.date())
+        rows = listings.get(listing_key) if listings is not None else None
+        if rows is None:
+            rows = await self._broker.list_order_fills(
+                start_date_utc=start, end_date_utc=end, overseas=not domestic, require_complete=True
+            )
+            if listings is not None:
+                listings[listing_key] = rows
+
+        # Read local orders after the broker list, so an order placed meanwhile is already here.
+        claimed: set[str] = set()
+        rival = False
+        for other in await self._store.list_orders_created_between(start, end):
+            if (
+                other.idempotency_key == order.idempotency_key
+                or other.symbol.ticker != order.symbol.ticker
+                or other.side != order.side
+            ):
+                continue
+            if other.broker_order_id is not None:
+                claimed.add(_normalize_odno(other.broker_order_id))
+            elif other.status not in _TERMINAL_ORDER_STATUSES:
+                rival = rival or other.quantity == order.quantity
+
+        possible = [
+            row
+            for row in rows
+            if row.symbol.exchange.is_domestic_kr == domestic
+            and row.symbol.ticker == order.symbol.ticker
+            and row.side == order.side
+            and row.order_qty in (order.quantity, Decimal("0"))
+            and not row.is_amendment
+            and _normalize_odno(row.broker_order_id) not in claimed
+        ]
+        if rival or len(possible) != 1:
+            return possible, None
+        only = possible[0]
+        # The adapter sends whole won for KR limit orders.
+        sent_price = (
+            order.limit_price.quantize(Decimal("1"))
+            if order.limit_price is not None and domestic
+            else order.limit_price
+        )
+        proven = (
+            only.order_qty == order.quantity
+            and (sent_price is None or only.limit_price == sent_price)
+            and only.ordered_at_utc is not None
+            and order.created_at_utc - _SUBMIT_CLOCK_SLACK
+            <= only.ordered_at_utc
+            <= order.updated_at_utc + _SUBMIT_CLOCK_SLACK
+        )
+        return possible, only if proven else None
+
+    async def resolve_unknown_submit(
+        self,
+        idempotency_key: str,
+        *,
+        reason: str,
+        broker_order_id: str | None = None,
+        ruled_out: Sequence[str] = (),
+        now_utc: datetime | None = None,
+    ) -> OrderRecord:
+        """Settle an UNKNOWN_SUBMIT order that has no broker number, on the operator's word.
+
+        The broker is asked first, and proof there overrides the operator. A lookup failure, or a
+        possible match that the operator has not ruled out by number, refuses the request.
+        Nothing is ever resubmitted.
+        """
+        now = (now_utc or datetime.now(UTC)).astimezone(UTC)
+        async with self._reconcile_lock:
+            order = await self._store.get_order(idempotency_key)
+            if order is None:
+                raise KeyError(f"Order not found: {idempotency_key!r}")
+            if order.status != OrderStatus.UNKNOWN_SUBMIT or order.broker_order_id is not None:
+                raise OrderResolutionError(
+                    "order_not_awaiting_resolution",
+                    "Only an unconfirmed order without a broker number can be resolved.",
+                )
+            if now < order.updated_at_utc + _SUBMIT_SETTLE_TIME:
+                raise OrderResolutionError(
+                    "order_outcome_too_recent",
+                    "The broker may still list this order. Try again in two minutes.",
+                )
+            possible, match = await self._find_submitted_order(order)
+            if match is None and broker_order_id is not None:
+                wanted = _normalize_odno(broker_order_id)
+                named = [r for r in possible if _normalize_odno(r.broker_order_id) == wanted]
+                if len(named) != 1:
+                    raise OrderResolutionError(
+                        "broker_order_not_a_match",
+                        f"Broker order {broker_order_id!r} does not match this order.",
+                        [r.broker_order_id for r in possible],
+                    )
+                match = named[0]
+            if match is None:
+                excluded = {_normalize_odno(number) for number in ruled_out}
+                open_rows = [
+                    r.broker_order_id
+                    for r in possible
+                    if _normalize_odno(r.broker_order_id) not in excluded
+                ]
+                if open_rows:
+                    raise OrderResolutionError(
+                        "order_may_exist_at_broker",
+                        "The broker lists an order that may be this one.",
+                        open_rows,
+                    )
+
+            verdict = f"placed as {match.broker_order_id}" if match is not None else "not_placed"
+            if match is None and possible:
+                verdict += f", ruled out {', '.join(r.broker_order_id for r in possible)}"
+            # Audit first: a crash after this leaves the order unresolved, never resolved unaudited.
+            await self._store.record_intervention(
+                build_intervention_event(
+                    kind="unknown_order_resolved",
+                    occurred_at_utc=now,
+                    workflow_id=order.strategy_id,
+                    symbol=order.symbol,
+                    order_idempotency_key=idempotency_key,
+                    reason=f"{verdict}: {reason}",
+                )
+            )
+            if match is not None:
+                await self._apply_broker_order(order, match, now)
+            else:
+                await self._store.update_order_status(
+                    idempotency_key,
+                    status=OrderStatus.REJECTED,
+                    rejection_reason=f"operator_confirmed_not_placed ({reason})",
+                    only_if_non_terminal=True,
+                )
+                await self._store.update_receipt_for_order(
+                    idempotency_key,
+                    outcome=DecisionOutcome.HALTED_ERROR,
+                    reason_params_update={"resolution": "operator_confirmed_not_placed"},
+                    observed_at_utc=now,
+                )
+            await self._notifier.send(
+                AlertEvent(
+                    kind="order_unknown_resolved",
+                    severity=AlertSeverity.WARNING,
+                    title=f"Unconfirmed order resolved: {order.symbol.canonical}",
+                    message=f"{verdict}: {reason}",
+                    details={"idempotency_key": idempotency_key[:12]},
+                    occurred_at_utc=now,
+                )
+            )
+            resolved = await self._store.get_order(idempotency_key)
+            assert resolved is not None
+            return resolved
 
     async def approve_pending_order(
         self,

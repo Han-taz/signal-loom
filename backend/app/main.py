@@ -41,6 +41,7 @@ from app.domain.errors import (
     BrokerUnavailableError,
     KillSwitchActiveError,
     LiveTradingDisabledError,
+    OrderResolutionError,
     RiskRejectedError,
     WorkflowDependencyConflictError,
     WorkflowRevisionConflictError,
@@ -437,6 +438,13 @@ def create_app(
         return JSONResponse(
             status_code=409,
             content={"code": exc.code, "message": str(exc), "detail": exc.schedule_ids},
+        )
+
+    @app.exception_handler(OrderResolutionError)
+    async def _on_order_resolution(_request: Request, exc: OrderResolutionError) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            content={"code": exc.code, "message": str(exc), "detail": exc.candidates},
         )
 
     @app.exception_handler(LiveTradingDisabledError)

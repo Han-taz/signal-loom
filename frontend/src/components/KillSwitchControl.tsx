@@ -27,6 +27,7 @@ interface KillSwitchControlProps {
 
 /**
  * Global emergency Kill Switch control.
+ * A halt is always available. A resume needs a verified "halted" status.
  * F.2: Never optimistically flips `active`; requires Radix AlertDialog confirmation
  * and waits for backend confirmation before updating displayed state.
  */
@@ -40,6 +41,7 @@ export function KillSwitchControl({ state, unverified, onToggle }: KillSwitchCon
   const [error, setError] = useState<string | null>(null);
 
   const isActive = state?.active ?? true;
+  const canResume = state?.active === true && !unverified;
   const [targetActive, setTargetActive] = useState(true);
   const summary = !state ? t.statusUnknown : isActive ? t.statusActive : t.statusDisarmed;
   const short = unverified ? messages.workspace.unknown : isActive ? messages.workspace.halted : messages.workspace.normal;
@@ -69,13 +71,12 @@ export function KillSwitchControl({ state, unverified, onToggle }: KillSwitchCon
         <span>{short}</span>
         <span className="sr-only">{summary}</span>
       </div>
-      <Action size="sm" variant={isActive ? "secondary" : "destructive"}
-        label={isActive && state ? t.resumeAction : t.activateAction}
-        isDisabled={!state || pending || (isActive && unverified)} data-testid="kill-switch-trigger"
+      <Action size="sm" variant={canResume ? "secondary" : "destructive"}
+        label={canResume ? t.resumeAction : t.activateAction}
+        isDisabled={pending} data-testid="kill-switch-trigger"
         onClick={() => {
-          if (isActive && unverified) return;
           setError(null);
-          setTargetActive(!isActive);
+          setTargetActive(!canResume);
           setOpen(true);
         }} />
 
@@ -136,7 +137,7 @@ export function KillSwitchControl({ state, unverified, onToggle }: KillSwitchCon
             <Button
               type="button"
               variant={targetActive ? "danger" : "success"}
-              disabled={pending || !state || state.active === targetActive}
+              disabled={pending || (!targetActive && !canResume)}
               data-testid="kill-switch-confirm"
               onClick={() => void handleConfirm()}
             >
