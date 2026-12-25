@@ -133,6 +133,10 @@ const REASONS = new Map<string, Describe>([
     ko: "이미 거절된 주문이에요.",
     en: "This order was already rejected.",
   })],
+  ["order_partly_filled_then_cancelled", (filled) => ({
+    ko: `${filled}주가 체결된 뒤 나머지가 취소된 주문이에요. 새 주문은 보내지 않았어요.`,
+    en: `This order filled ${filled} shares before the rest was cancelled. No new order was sent.`,
+  })],
   ["order_previously_cancelled", () => ({
     ko: "이미 취소된 주문이에요. 새 주문은 보내지 않았어요.",
     en: "This order was already cancelled. No new order was sent.",

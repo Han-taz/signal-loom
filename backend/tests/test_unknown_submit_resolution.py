@@ -35,6 +35,7 @@ from tests.test_execution_engine import FakeBroker
 SENT = datetime(2026, 12, 14, 1, 0, tzinfo=UTC)
 LATER = SENT + timedelta(minutes=10)
 SAMSUNG = Symbol(exchange=Exchange.KRX, ticker="005930")
+HYNIX = Symbol(exchange=Exchange.KRX, ticker="000660")
 INTENT = OrderIntent(
     strategy_id="strat-1",
     run_id="run-unknown",
@@ -97,6 +98,7 @@ def _unknown(**changes: Any) -> OrderRecord:
         rejection_reason="transport_uncertain: read timeout",
         created_at_utc=SENT,
         updated_at_utc=SENT + timedelta(seconds=10),
+        submit_started_at_utc=SENT,
     )
     return record.model_copy(update=changes)
 
@@ -167,6 +169,73 @@ async def test_sync_leaves_the_order_unknown_without_proof(
 ) -> None:
     await _engine(store, _ListingBroker(*rows)).reconcile_open_orders(now_utc=LATER)
     assert await _status(store) == OrderStatus.UNKNOWN_SUBMIT
+
+
+async def test_sync_measures_the_window_from_the_submission_not_the_workflow_start(
+    store: StateStore,
+) -> None:
+    # The run began five minutes before our submission. The operator placed the same order meanwhile.
+    late = SENT + timedelta(minutes=5)
+    await store.insert_order(
+        _unknown(
+            idempotency_key="slow-run-order-0000001",
+            symbol=HYNIX,
+            submit_started_at_utc=late,
+            updated_at_utc=late + timedelta(seconds=10),
+        )
+    )
+    by_hand = _row(symbol=HYNIX, ordered_at_utc=SENT + timedelta(minutes=2))
+    await _engine(store, _ListingBroker(by_hand)).reconcile_open_orders(now_utc=LATER)
+
+    order = await store.get_order("slow-run-order-0000001")
+    assert order is not None
+    assert order.status == OrderStatus.UNKNOWN_SUBMIT
+
+
+async def test_submission_time_is_recorded_from_the_clock_not_the_workflow_start(
+    store: StateStore,
+) -> None:
+    before = datetime.now(UTC)
+    placed = await _engine(store, _ListingBroker()).process_intent(
+        INTENT.model_copy(update={"run_id": "slow", "symbol": HYNIX}), now_utc=SENT
+    )
+    assert placed.created_at_utc == SENT
+    assert placed.submit_started_at_utc is not None
+    assert before <= placed.submit_started_at_utc <= datetime.now(UTC)
+
+
+async def test_yesterdays_order_with_the_same_number_does_not_hide_todays(
+    store: StateStore,
+) -> None:
+    yesterday = SENT - timedelta(hours=23)
+    await store.insert_order(
+        _unknown(
+            idempotency_key="yesterday-order-000001",
+            status=OrderStatus.FILLED,
+            broker_order_id="13718",
+            created_at_utc=yesterday,
+            updated_at_utc=yesterday,
+        )
+    )
+    resolved = await _engine(store, _ListingBroker(_row())).resolve_unknown_submit(
+        KEY, reason="not in the app", now_utc=LATER
+    )
+    assert resolved.status == OrderStatus.FILLED
+
+
+async def test_an_unconfirmed_order_is_listed_however_many_newer_orders_exist(
+    store: StateStore,
+) -> None:
+    for number in range(3):
+        await store.insert_order(
+            _unknown(
+                idempotency_key=f"newer-order-00000000{number}",
+                status=OrderStatus.REJECTED,
+                created_at_utc=LATER + timedelta(minutes=number),
+            )
+        )
+    listed = [order.idempotency_key for order in await store.list_orders(limit=2)]
+    assert listed == ["newer-order-000000002", "newer-order-000000001", KEY]
 
 
 async def test_sync_waits_until_the_broker_has_had_time_to_list_the_order(

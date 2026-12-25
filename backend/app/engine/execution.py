@@ -67,8 +67,20 @@ _SUBMIT_SETTLE_TIME = timedelta(minutes=2)
 # Allowed difference between our clock and the broker's order time. Keep it to seconds: an
 # identical order placed by hand outside this window must not be taken for ours.
 _SUBMIT_CLOCK_SLACK = timedelta(seconds=10)
+# KIS restarts its order numbers every day, so a number identifies an order only near its own time.
+_ORDER_NUMBER_REUSE = timedelta(hours=12)
 
 logger = logging.getLogger(__name__)
+
+
+def _is_claimed(row: BrokerOrderFill, claimed: Sequence[tuple[str, datetime]]) -> bool:
+    """Tell whether another local order already owns the broker order in `row`."""
+    number = _normalize_odno(row.broker_order_id)
+    return any(
+        number == owned
+        and (row.ordered_at_utc is None or abs(row.ordered_at_utc - at) < _ORDER_NUMBER_REUSE)
+        for owned, at in claimed
+    )
 
 
 def _normalize_odno(broker_order_id: str) -> str:
@@ -331,6 +343,7 @@ class ExecutionEngine:
                 rationale=intent.rationale,
                 created_at_utc=ts,
                 updated_at_utc=ts,
+                submit_started_at_utc=datetime.now(UTC),
             )
             inserted = await self._store.insert_order(pending)
             if not inserted:
@@ -737,7 +750,7 @@ class ExecutionEngine:
                 listings[listing_key] = rows
 
         # Read local orders after the broker list, so an order placed meanwhile is already here.
-        claimed: set[str] = set()
+        claimed: list[tuple[str, datetime]] = []
         rival = False
         for other in await self._store.list_orders_created_between(start, end):
             if (
@@ -747,7 +760,7 @@ class ExecutionEngine:
             ):
                 continue
             if other.broker_order_id is not None:
-                claimed.add(_normalize_odno(other.broker_order_id))
+                claimed.append((_normalize_odno(other.broker_order_id), other.created_at_utc))
             elif other.status not in _TERMINAL_ORDER_STATUSES:
                 rival = rival or other.quantity == order.quantity
 
@@ -759,7 +772,7 @@ class ExecutionEngine:
             and row.side == order.side
             and row.order_qty in (order.quantity, Decimal("0"))
             and not row.is_amendment
-            and _normalize_odno(row.broker_order_id) not in claimed
+            and not _is_claimed(row, claimed)
         ]
         if rival or len(possible) != 1:
             return possible, None
@@ -774,7 +787,8 @@ class ExecutionEngine:
             only.order_qty == order.quantity
             and (sent_price is None or only.limit_price == sent_price)
             and only.ordered_at_utc is not None
-            and order.created_at_utc - _SUBMIT_CLOCK_SLACK
+            and order.submit_started_at_utc is not None
+            and order.submit_started_at_utc - _SUBMIT_CLOCK_SLACK
             <= only.ordered_at_utc
             <= order.updated_at_utc + _SUBMIT_CLOCK_SLACK
         )

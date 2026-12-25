@@ -17,9 +17,13 @@ export function isDefiniteRejection(error: unknown): boolean {
  * Reason codes when `record` is not a live or filled order, else null. Replaying a finished order
  * returns the stored record with a success status code, so the status code alone proves nothing.
  */
-export function endedOrderReason(record: Pick<OrderRecord, "status" | "rejection_reason">): string | null {
+export function endedOrderReason(record: Pick<OrderRecord, "status" | "filled_qty" | "rejection_reason">): string | null {
   if (record.status === "rejected") return record.rejection_reason ?? "order_previously_rejected";
-  if (record.status === "cancelled") return "order_previously_cancelled";
+  if (record.status === "cancelled") {
+    return /[1-9]/.test(record.filled_qty)
+      ? `order_partly_filled_then_cancelled:${record.filled_qty}`
+      : "order_previously_cancelled";
+  }
   return null;
 }
 

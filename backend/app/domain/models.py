@@ -388,6 +388,8 @@ class OrderRecord(BaseModel):
     rationale: str = ""
     created_at_utc: datetime
     updated_at_utc: datetime
+    # Wall clock just before the broker call. `created_at_utc` can be the start of a long workflow run.
+    submit_started_at_utc: datetime | None = None
 
 
 class KillSwitchState(BaseModel):
