@@ -31,6 +31,7 @@ High-severity checks for `backend/app/brokers/` and `backend/app/engine/`.
 - **Review check:**
   - `ExecutionEngine` persists `OrderRecord(status=PENDING_SUBMIT, idempotency_key=...)` **before** invoking `BrokerAdapter.submit_order`.
   - On transport timeout, order status transitions to `UNKNOWN_SUBMIT` and triggers broker open-order reconciliation before allowing any retry.
+  - Code never treats a failed, partial, or empty broker answer as proof that an order was not placed. Only an operator statement with a reason closes such an order ([order state machine](../subsystems/risk-and-execution.md#order-state-machine)).
   - Replaying an existing `idempotency_key` returns the existing record without hitting the broker.
 
 ## Reconcile KR/US exchange codes, tick sizes, and lot rules

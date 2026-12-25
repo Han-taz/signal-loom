@@ -40,7 +40,15 @@ import {
   TableRow,
 } from "@/components/ui";
 import { useI18n } from "@/design-system/i18n";
-import { isUnresolvedOrderStatus } from "@/lib/order-status";
+import {
+  isDefiniteRejection,
+  endedOrderReason,
+  isUnresolvedOrderStatus,
+  reuseUnresolvedIntent,
+  settleIntent,
+  unconfirmedOrderMessage,
+} from "@/lib/order-status";
+import { humanizeRiskReasons, orderCurrency, riskRejectionMessage } from "@/lib/risk-reason";
 import { ApiRequestError, SignalLoomApiClient } from "@/lib/api";
 import { decimalSign, parseScaled, productMoney } from "@/lib/format";
 import { DecimalStringSchema, OrderIntentRequestSchema } from "@/lib/schemas";
@@ -141,7 +149,6 @@ export function GuruTrackerClient({ apiClient }: GuruTrackerClientProps) {
   const [copyPrice, setCopyPrice] = useState("");
   const [loadingQuote, setLoadingQuote] = useState(false);
   const [submittingOrder, setSubmittingOrder] = useState(false);
-  const copyDraftRef = useRef<{ sig: string; runId: string } | null>(null);
   const [copyOrderResult, setCopyOrderResult] = useState<string | null>(null);
   const [copyOrderError, setCopyOrderError] = useState<string | null>(null);
 
@@ -253,14 +260,10 @@ export function GuruTrackerClient({ apiClient }: GuruTrackerClientProps) {
     setCopyOrderResult(null);
 
     // One key per logical order, so retrying after a timeout cannot buy twice.
-    const draftSig = `${snapshot.guru.id}:${copyTarget.symbol.exchange}:${copyTarget.symbol.ticker}:${copyQty.trim()}:${copyPrice.trim()}`;
-    if (copyDraftRef.current?.sig !== draftSig) {
-      copyDraftRef.current = { sig: draftSig, runId: `guru-${snapshot.guru.id}-${Date.now()}` };
-    }
-    const runId = copyDraftRef.current.runId;
+    const orderSignature = `${snapshot.guru.id}:${copyTarget.symbol.exchange}:${copyTarget.symbol.ticker}:${copyQty.trim()}:${copyPrice.trim()}`;
     const parsed = OrderIntentRequestSchema.safeParse({
       strategy_id: `guru-copy-${snapshot.guru.id}`,
-      run_id: runId,
+      run_id: `guru-${snapshot.guru.id}-${Date.now()}`,
       symbol: copyTarget.symbol,
       side: "buy",
       quantity: copyQty.trim(),
@@ -279,16 +282,18 @@ export function GuruTrackerClient({ apiClient }: GuruTrackerClientProps) {
       return;
     }
 
+    const reasonContext = { locale, currency: orderCurrency(copyTarget.symbol) };
     setSubmittingOrder(true);
     try {
-      const order = await client.submitOrderIntent(parsed.data);
-      if (!isUnresolvedOrderStatus(order.status)) copyDraftRef.current = null;
+      const order = await client.submitOrderIntent(reuseUnresolvedIntent(orderSignature, parsed.data));
       if (isUnresolvedOrderStatus(order.status)) {
-        setCopyOrderError(
-          ko
-            ? "증권사 접수 여부를 아직 확인하지 못했어요. 체결 동기화로 먼저 확인하세요."
-            : "The broker has not confirmed this order yet. Sync fills first.",
-        );
+        setCopyOrderError(unconfirmedOrderMessage(ko));
+        return;
+      }
+      settleIntent(orderSignature);
+      const ended = endedOrderReason(order);
+      if (ended) {
+        setCopyOrderError(humanizeRiskReasons(ended, reasonContext).join(" "));
         return;
       }
       setCopyOrderResult(
@@ -297,7 +302,11 @@ export function GuruTrackerClient({ apiClient }: GuruTrackerClientProps) {
           : `Order submitted! (${order.symbol.exchange}:${order.symbol.ticker} · ${order.quantity} sh · ${order.status})`,
       );
     } catch (err) {
-      if (err instanceof ApiRequestError) {
+      if (isDefiniteRejection(err)) settleIntent(orderSignature);
+      const rejection = riskRejectionMessage(err, reasonContext);
+      if (rejection) {
+        setCopyOrderError(rejection);
+      } else if (err instanceof ApiRequestError) {
         const detail = Array.isArray(err.detail) ? err.detail.join("; ") : err.detail;
         setCopyOrderError(detail ? `${err.code}: ${detail}` : `${err.code}: ${err.message}`);
       } else {

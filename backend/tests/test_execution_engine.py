@@ -246,6 +246,7 @@ class _ReconcilingBroker(FakeBroker):
         start_date_utc: datetime,
         end_date_utc: datetime,
         overseas: bool = False,
+        require_complete: bool = False,
     ) -> tuple[BrokerOrderFill, ...]:
         _ = (start_date_utc, end_date_utc, overseas)
         self.fill_calls += 1

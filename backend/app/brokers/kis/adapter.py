@@ -110,6 +110,28 @@ def _parse_nonneg_decimal(raw: str) -> Decimal:
     return value if value > 0 else Decimal("0")
 
 
+def _parse_order_time_utc(kst_date: str, kst_time: str) -> datetime | None:
+    day, clock = _parse_yyyymmdd(kst_date), kst_time.strip()
+    if day is None or len(clock) != 6 or not clock.isdigit():
+        return None
+    try:
+        local = dt_time(int(clock[:2]), int(clock[2:4]), int(clock[4:]))
+    except ValueError:
+        return None
+    return datetime.combine(day, local, tzinfo=_KR_TZ).astimezone(UTC)
+
+
+def _is_amendment(odno: str, original_odno: str) -> bool:
+    """True for a cancel or revision row, which carries the number of the order it changes."""
+    original = original_odno.strip().lstrip("0")
+    return original not in ("", odno.lstrip("0"))
+
+
+def _require_usable_fill_row(*fields: str, side_code: str) -> None:
+    if not all(field.strip() for field in fields) or side_code.strip() not in ("01", "02"):
+        raise BrokerUnavailableError("KIS order list has a row that cannot be identified.")
+
+
 def _parse_nonneg_int(raw: str) -> int:
     cleaned = raw.strip()
     if not cleaned:
@@ -640,8 +662,10 @@ class KISAdapter:
         start_date_utc: datetime,
         end_date_utc: datetime,
         overseas: bool = False,
+        require_complete: bool = False,
     ) -> tuple[BrokerOrderFill, ...]:
         """Fetch normalized KR or US order execution/fill statuses for reconciliation."""
+        truncated = "KIS order list is longer than the pages that could be read."
         now = datetime.now(UTC)
         tz = _US_TZ if overseas else _KR_TZ
         start_str = start_date_utc.astimezone(tz).strftime("%Y%m%d")
@@ -652,7 +676,7 @@ class KISAdapter:
         max_pages = 10
         if not overseas:
             kr_fk, kr_nk = "", ""
-            seen_kr_odno: set[str] = set()
+            seen_kr: set[tuple[str, ...]] = set()
             for page in range(max_pages):
                 self._last_tr_cont = ""
                 raw = await self._request(
@@ -679,13 +703,21 @@ class KISAdapter:
                     idempotent=True,
                     tr_cont="N" if page > 0 else "",
                 )
+                if require_complete and "output1" not in raw:
+                    raise BrokerUnavailableError("KIS order list response has no order rows field.")
                 parsed_kr = KisDomesticFillsResponse.model_validate(raw)
                 for item in parsed_kr.output1:
+                    if require_complete:
+                        _require_usable_fill_row(
+                            item.odno, item.pdno, side_code=item.sll_buy_dvsn_cd
+                        )
                     odno = item.odno.strip()
                     ticker = item.pdno.strip()
-                    if not odno or not ticker or odno in seen_kr_odno:
+                    # Order numbers are per branch, so a complete list keeps one number per instrument.
+                    kr_key = (odno, ticker, item.sll_buy_dvsn_cd) if require_complete else (odno,)
+                    if not odno or not ticker or kr_key in seen_kr:
                         continue
-                    seen_kr_odno.add(odno)
+                    seen_kr.add(kr_key)
                     order_qty = _parse_nonneg_decimal(item.ord_qty)
                     filled_qty = _parse_nonneg_decimal(item.tot_ccld_qty)
                     remaining_qty = _parse_nonneg_decimal(item.rmn_qty)
@@ -721,19 +753,29 @@ class KISAdapter:
                             avg_fill_price=avg_price if filled_qty > 0 else None,
                             status=st,
                             rejection_reason=rjct or None,
+                            limit_price=_parse_positive_decimal(item.ord_unpr),
+                            ordered_at_utc=_parse_order_time_utc(item.ord_dt, item.ord_tmd),
+                            is_amendment=_is_amendment(odno, item.orgn_odno),
                             as_of_utc=now,
                         )
                     )
                 cont = self._last_tr_cont
                 next_fk = str(raw.get("ctx_area_fk100", "")).strip()
                 next_nk = str(raw.get("ctx_area_nk100", "")).strip()
-                if cont not in ("M", "F") or (not next_fk and not next_nk) or (next_fk == kr_fk and next_nk == kr_nk):
+                if cont not in ("M", "F"):
+                    break
+                if (not next_fk and not next_nk) or (next_fk == kr_fk and next_nk == kr_nk):
+                    if require_complete:
+                        raise BrokerUnavailableError(truncated)
                     break
                 kr_fk, kr_nk = next_fk, next_nk
+            else:
+                if require_complete:
+                    raise BrokerUnavailableError(truncated)
             return tuple(fills)
 
         us_fk, us_nk = "", ""
-        seen_us_odno: set[str] = set()
+        seen_us: set[tuple[str, ...]] = set()
         for page in range(max_pages):
             self._last_tr_cont = ""
             raw_us = await self._request(
@@ -759,13 +801,23 @@ class KISAdapter:
                 idempotent=True,
                 tr_cont="N" if page > 0 else "",
             )
+            if require_complete and "output" not in raw_us:
+                raise BrokerUnavailableError("KIS order list response has no order rows field.")
             parsed_us = KisOverseasFillsResponse.model_validate(raw_us)
             for us_item in parsed_us.output:
+                if require_complete:
+                    _require_usable_fill_row(
+                        us_item.odno,
+                        us_item.pdno,
+                        us_item.ovrs_excg_cd,
+                        side_code=us_item.sll_buy_dvsn_cd,
+                    )
                 odno = us_item.odno.strip()
                 ticker = us_item.pdno.strip().upper()
-                if not odno or not ticker or odno in seen_us_odno:
+                us_key = (odno, ticker, us_item.sll_buy_dvsn_cd) if require_complete else (odno,)
+                if not odno or not ticker or us_key in seen_us:
                     continue
-                seen_us_odno.add(odno)
+                seen_us.add(us_key)
                 try:
                     ex = from_kis_overseas_exchange(us_item.ovrs_excg_cd)
                 except ValueError:
@@ -801,15 +853,27 @@ class KISAdapter:
                         avg_fill_price=avg_price if filled_qty > 0 else None,
                         status=st,
                         rejection_reason=rjct or None,
+                        limit_price=_parse_positive_decimal(us_item.ft_ord_unpr3),
+                        ordered_at_utc=_parse_order_time_utc(
+                            us_item.dmst_ord_dt, us_item.thco_ord_tmd
+                        ),
+                        is_amendment=_is_amendment(odno, us_item.orgn_odno),
                         as_of_utc=now,
                     )
                 )
             cont = self._last_tr_cont
             next_fk = str(raw_us.get("ctx_area_fk200", "")).strip()
             next_nk = str(raw_us.get("ctx_area_nk200", "")).strip()
-            if cont not in ("M", "F") or (not next_fk and not next_nk) or (next_fk == us_fk and next_nk == us_nk):
+            if cont not in ("M", "F"):
+                break
+            if (not next_fk and not next_nk) or (next_fk == us_fk and next_nk == us_nk):
+                if require_complete:
+                    raise BrokerUnavailableError(truncated)
                 break
             us_fk, us_nk = next_fk, next_nk
+        else:
+            if require_complete:
+                raise BrokerUnavailableError(truncated)
         return tuple(fills)
 
     async def _request(

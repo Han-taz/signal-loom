@@ -350,6 +350,8 @@ class StateStore:
             await conn.execute("ALTER TABLE orders ADD COLUMN avg_fill_price TEXT")
         if "reference_price" not in order_cols:
             await conn.execute("ALTER TABLE orders ADD COLUMN reference_price TEXT")
+        if "submit_started_at_utc" not in order_cols:
+            await conn.execute("ALTER TABLE orders ADD COLUMN submit_started_at_utc TEXT")
         async with conn.execute("PRAGMA table_info(workflows)") as cur:
             workflow_cols = {str(r["name"]) for r in await cur.fetchall()}
         if "revision" not in workflow_cols:
@@ -546,9 +548,28 @@ class StateStore:
         return _row_to_order(row) if row is not None else None
 
     async def list_orders(self, limit: int = 50) -> list[OrderRecord]:
+        """Return the newest `limit` orders, plus every older order the operator must still settle."""
         conn = self._require_conn()
         async with conn.execute(
-            "SELECT * FROM orders ORDER BY created_at_utc DESC LIMIT ?", (limit,)
+            """
+            SELECT * FROM orders
+            WHERE status = ? OR idempotency_key IN (
+                SELECT idempotency_key FROM orders ORDER BY created_at_utc DESC LIMIT ?
+            )
+            ORDER BY created_at_utc DESC
+            """,
+            (OrderStatus.UNKNOWN_SUBMIT.value, limit),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [_row_to_order(r) for r in rows]
+
+    async def list_orders_created_between(
+        self, start_utc: datetime, end_utc: datetime
+    ) -> list[OrderRecord]:
+        conn = self._require_conn()
+        async with conn.execute(
+            "SELECT * FROM orders WHERE created_at_utc BETWEEN ? AND ?",
+            (start_utc.astimezone(UTC).isoformat(), end_utc.astimezone(UTC).isoformat()),
         ) as cur:
             rows = await cur.fetchall()
         return [_row_to_order(r) for r in rows]
@@ -593,8 +614,9 @@ class StateStore:
             INSERT OR IGNORE INTO orders (
                 idempotency_key, strategy_id, run_id, symbol, side, quantity,
                 order_kind, limit_price, reference_price, status, broker_order_id, filled_qty,
-                avg_fill_price, rejection_reason, rationale, created_at_utc, updated_at_utc
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                avg_fill_price, rejection_reason, rationale, created_at_utc, updated_at_utc,
+                submit_started_at_utc
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 record.idempotency_key,
@@ -614,6 +636,7 @@ class StateStore:
                 record.rationale,
                 record.created_at_utc.isoformat(),
                 record.updated_at_utc.isoformat(),
+                record.submit_started_at_utc.isoformat() if record.submit_started_at_utc else None,
             ),
         )
         await conn.commit()
@@ -2256,6 +2279,11 @@ def _row_to_order(row: aiosqlite.Row) -> OrderRecord:
         rationale=str(row["rationale"]),
         created_at_utc=datetime.fromisoformat(str(row["created_at_utc"])),
         updated_at_utc=datetime.fromisoformat(str(row["updated_at_utc"])),
+        submit_started_at_utc=(
+            datetime.fromisoformat(str(row["submit_started_at_utc"]))
+            if row["submit_started_at_utc"] is not None
+            else None
+        ),
     )
 
 
@@ -2309,6 +2337,7 @@ def _row_to_intervention(row: aiosqlite.Row) -> InterventionEvent:
             "approval_expired",
             "manual_order",
             "manual_cancel",
+            "unknown_order_resolved",
         ],
         str(row["kind"]),
     )

@@ -123,6 +123,7 @@ class _ProbeBroker:
         start_date_utc: datetime,
         end_date_utc: datetime,
         overseas: bool = False,
+        require_complete: bool = False,
     ) -> list[BrokerOrderFill]:
         return list(self._fills)
 

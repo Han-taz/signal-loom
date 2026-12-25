@@ -59,6 +59,15 @@ class BrokerRejectedError(BrokerError):
     code = "broker_rejected"
 
 
+class OrderResolutionError(SignalLoomError):
+    """Raised when an UNKNOWN_SUBMIT order cannot be resolved as the operator asked."""
+
+    def __init__(self, code: str, message: str, candidates: list[str] | None = None) -> None:
+        self.code = code
+        self.candidates = candidates
+        super().__init__(message)
+
+
 class BrokerUnavailableError(BrokerError):
     """Raised on transport timeouts, connection errors, or 5xx responses."""
 

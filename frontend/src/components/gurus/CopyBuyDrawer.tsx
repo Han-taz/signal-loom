@@ -11,9 +11,17 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { Alert, Badge } from "@/components/ui";
 import { useI18n } from "@/design-system/i18n";
-import { isUnresolvedOrderStatus } from "@/lib/order-status";
+import {
+  isDefiniteRejection,
+  endedOrderReason,
+  isUnresolvedOrderStatus,
+  reuseUnresolvedIntent,
+  settleIntent,
+  unconfirmedOrderMessage,
+} from "@/lib/order-status";
 import { ApiRequestError, SignalLoomApiClient } from "@/lib/api";
 import { decimalSign, productMoney } from "@/lib/format";
+import { humanizeRiskReasons, riskRejectionMessage } from "@/lib/risk-reason";
 import {
   DecimalStringSchema,
   OrderIntentRequestSchema,
@@ -75,8 +83,6 @@ export function CopyBuyDrawer({
   const currency: Currency = target ? resolveCurrency(target) : "USD";
   const isOpen = target !== null;
   const priceEditedRef = useRef(false);
-  const draftRunIdRef = useRef<string>("");
-  const lastDraftSigRef = useRef<string>("");
 
   useEffect(() => {
     quoteAbort.current?.abort();
@@ -87,8 +93,6 @@ export function CopyBuyDrawer({
     const controller = new AbortController();
     quoteAbort.current = controller;
     priceEditedRef.current = false;
-    draftRunIdRef.current = `sm-copy-${target.symbol.ticker.toLowerCase()}-${Date.now()}`.slice(0, 64);
-    lastDraftSigRef.current = "";
     setQty("1");
     setLimitPrice("");
     setOrderResult(null);
@@ -131,12 +135,7 @@ export function CopyBuyDrawer({
     setOrderResult(null);
 
     const strategyId = target.strategyId.slice(0, 64);
-    const draftSig = `${target.symbol.exchange}:${target.symbol.ticker}:${qty.trim()}:${limitPrice.trim()}`;
-    if (!draftRunIdRef.current || (lastDraftSigRef.current && lastDraftSigRef.current !== draftSig)) {
-      draftRunIdRef.current = `sm-copy-${target.symbol.ticker.toLowerCase()}-${Date.now()}`.slice(0, 64);
-    }
-    lastDraftSigRef.current = draftSig;
-    const runId = draftRunIdRef.current;
+    const orderSignature = `${strategyId}:${target.symbol.exchange}:${target.symbol.ticker}:${qty.trim()}:${limitPrice.trim()}`;
     const rationale =
       target.defaultRationale ??
       (ko
@@ -145,7 +144,7 @@ export function CopyBuyDrawer({
 
     const parsed = OrderIntentRequestSchema.safeParse({
       strategy_id: strategyId,
-      run_id: runId,
+      run_id: `sm-copy-${target.symbol.ticker.toLowerCase()}-${Date.now()}`.slice(0, 64),
       symbol: target.symbol,
       side: "buy",
       quantity: qty.trim(),
@@ -164,19 +163,27 @@ export function CopyBuyDrawer({
 
     setSubmitting(true);
     try {
-      const record = await client.submitOrderIntent(parsed.data);
-      if (!isUnresolvedOrderStatus(record.status)) {
-        draftRunIdRef.current = `sm-copy-${target.symbol.ticker.toLowerCase()}-${Date.now()}`.slice(0, 64);
-        lastDraftSigRef.current = "";
+      const record = await client.submitOrderIntent(reuseUnresolvedIntent(orderSignature, parsed.data));
+      if (isUnresolvedOrderStatus(record.status)) {
+        setOrderError(unconfirmedOrderMessage(ko));
+        return;
+      }
+      settleIntent(orderSignature);
+      const ended = endedOrderReason(record);
+      if (ended) {
+        setOrderError(humanizeRiskReasons(ended, { locale, currency }).join(" "));
+        return;
       }
       setOrderResult(record);
       onSubmitted?.(record);
     } catch (err) {
-      const uncertain =
-        !(err instanceof ApiRequestError) ||
-        err.status === 0 ||
-        err.status === 408 ||
-        err.status >= 500;
+      const uncertain = !isDefiniteRejection(err);
+      if (!uncertain) settleIntent(orderSignature);
+      const rejection = riskRejectionMessage(err, { locale, currency });
+      if (rejection) {
+        setOrderError(rejection);
+        return;
+      }
       const hint = ko
         ? " (중복 주문 방지를 위해 동일 주문 키를 유지합니다. 체결 동기화로 먼저 확인하세요.)"
         : " (Keeping the same order key to prevent duplicates. Sync fills before retrying.)";

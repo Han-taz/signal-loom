@@ -19,6 +19,7 @@ from app.domain.models import Symbol, TradingMode
 from app.domain.receipts import EvidenceSnapshot
 from app.market.symbols import SYMBOL_CATALOG
 from app.notifications.base import AlertEvent, AlertSeverity, CompositeNotifier, Notifier
+from app.notifications.outbox import DurableOutboxNotifier
 from app.radar.models import (
     BellwetherQuote,
     RadarBriefingDeliveryResult,
@@ -747,12 +748,17 @@ class MarketRadarService:
             briefing=briefing,
             now_utc=now,
         )
-        await self._notifier.send(event)
         channel_count = (
             len(self._notifier.channels)
-            if isinstance(self._notifier, CompositeNotifier)
+            if isinstance(self._notifier, CompositeNotifier | DurableOutboxNotifier)
             else 1
         )
+        if channel_count == 0:
+            return RadarBriefingDeliveryResult(
+                sent=False,
+                message="설정된 알림 채널이 없어 브리핑을 보내지 않았습니다.",
+            )
+        await self._notifier.send(event)
         return RadarBriefingDeliveryResult(
             sent=True,
             channel_count=channel_count,

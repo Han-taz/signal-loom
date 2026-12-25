@@ -407,6 +407,8 @@ class CounterfactualEngine:
         ]
         intervention_counts: dict[str, int] = {}
         for ev in interventions:
+            if ev.kind == "unknown_order_resolved":
+                continue  # Bookkeeping about an order's outcome, not a departure from the strategy
             intervention_counts[ev.kind] = intervention_counts.get(ev.kind, 0) + 1
         intervention_counts = dict(sorted(intervention_counts.items()))
 
@@ -818,7 +820,11 @@ class CounterfactualEngine:
 
         # 1. Explicit InterventionEvents
         for ev in sorted(interventions, key=lambda e: (e.occurred_at_utc, e.event_id)):
-            if ev.kind == "schedule_resumed" or ev.kind == "kill_switch_off":
+            if (
+                ev.kind == "schedule_resumed"
+                or ev.kind == "kill_switch_off"
+                or ev.kind == "unknown_order_resolved"
+            ):
                 continue
 
             linked_receipt = (

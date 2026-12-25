@@ -994,4 +994,109 @@ describe("DashboardClient behavioral & safety guarantees (F.2, F.3, D.1)", () =>
     expect(runIds[1]).toBe(runIds[0]);
     expect(screen.queryByText(/주문 요청이 접수되었습니다/)).toBeNull();
   });
+
+  it("halts trading while the status endpoint is failing", async () => {
+    const user = userEvent.setup();
+    const halts: unknown[] = [];
+    renderDashboard(new SignalLoomApiClient("http://test", async (input, init) => {
+      if (String(input).endsWith("/risk/kill-switch")) {
+        const body = JSON.parse(String(init?.body)) as { active: boolean; reason: string };
+        halts.push(body);
+        return jsonResponse({ ...body, updated_at_utc: "2026-12-14T01:05:00Z" });
+      }
+      return jsonResponse({ code: "unavailable", message: "down", detail: null }, 503);
+    }));
+    await screen.findAllByRole("alert");
+    await user.click(screen.getByTestId("kill-switch-trigger"));
+    await user.click(screen.getByTestId("kill-switch-confirm"));
+    await waitFor(() => expect(halts).toEqual([{ active: true, reason: "operator-halt" }]));
+    await waitFor(() => expect(screen.queryByTestId("kill-switch-confirm")).toBeNull());
+  });
+
+  describe("an order the broker never confirmed", () => {
+    const order = {
+      idempotency_key: "k1-unknown-outcome-0001", strategy_id: "s", run_id: "r",
+      symbol: { exchange: "NASDAQ", ticker: "AAPL" }, side: "buy", quantity: "1", order_kind: "limit",
+      limit_price: "200.00", status: "unknown_submit", broker_order_id: null,
+      rejection_reason: "transport_uncertain: timeout", rationale: "",
+      created_at_utc: "2026-12-14T01:00:00Z", updated_at_utc: "2026-12-14T01:00:00Z",
+    };
+
+    function renderWithOrder(respond: (body: unknown) => Response, record: object = order) {
+      const bodies: unknown[] = [];
+      renderDashboard(new SignalLoomApiClient("http://test", async (input, init) => {
+        const url = String(input);
+        if (url.endsWith("/system/status")) return jsonResponse({ trading_mode: "paper", broker: "kis",
+          kill_switch: { active: false, reason: "", updated_at_utc: "2026-12-14T01:00:00Z" } });
+        if (url.endsWith("/account/summary")) return jsonResponse(defaultAccountPayload());
+        if (url.includes("/orders?")) return jsonResponse([record]);
+        if (url.endsWith("/orders/k1-unknown-outcome-0001/resolve")) {
+          bodies.push(JSON.parse(String(init?.body)));
+          return respond(bodies.at(-1));
+        }
+        return jsonResponse([]);
+      }));
+      return bodies;
+    }
+
+    it("is closed as not placed only after the operator gives a reason", async () => {
+      const user = userEvent.setup();
+      const bodies = renderWithOrder(() => jsonResponse({ ...order, status: "rejected" }));
+      await user.click(await screen.findByTestId("resolve-order-btn"));
+      expect(screen.getByTestId("resolve-order-confirm")).toBeDisabled();
+      await user.type(screen.getByLabelText("확인한 내용"), "앱에 주문 없음");
+      await user.click(screen.getByTestId("resolve-order-confirm"));
+      await waitFor(() => expect(screen.queryByTestId("resolve-order-confirm")).toBeNull());
+      expect(bodies).toEqual([
+        { reason: "앱에 주문 없음", broker_order_id: null, ruled_out_broker_order_ids: [] },
+      ]);
+    });
+
+    it.each([
+      ["0030012345", { broker_order_id: "0030012345", ruled_out_broker_order_ids: [] }],
+      ["모두 이 주문이 아니에요", { broker_order_id: null, ruled_out_broker_order_ids: ["0030012345"] }],
+    ])("asks about a listed broker order and sends the answer %s", async (choice, expected) => {
+      const user = userEvent.setup();
+      let calls = 0;
+      const bodies = renderWithOrder(() => ++calls === 1
+        ? jsonResponse({ code: "order_may_exist_at_broker", message: "maybe", detail: ["0030012345"] }, 409)
+        : jsonResponse({ ...order, status: "submitted", broker_order_id: "0030012345" }));
+      await user.click(await screen.findByTestId("resolve-order-btn"));
+      await user.type(screen.getByLabelText("확인한 내용"), "checked");
+      await user.click(screen.getByTestId("resolve-order-confirm"));
+      const option = await screen.findByRole("radio", { name: choice });
+      expect(screen.getByTestId("resolve-order-confirm")).toBeDisabled();
+      await user.click(option);
+      await user.click(screen.getByTestId("resolve-order-confirm"));
+      await waitFor(() => expect(bodies).toHaveLength(2));
+      expect(bodies[1]).toEqual({ reason: "checked", ...expected });
+    });
+
+    it("says so when the broker proves that an order closed as not placed was placed", async () => {
+      const user = userEvent.setup();
+      renderWithOrder(() => jsonResponse({ ...order, status: "filled", broker_order_id: "0030012345" }));
+      await user.click(await screen.findByTestId("resolve-order-btn"));
+      await user.type(screen.getByLabelText("확인한 내용"), "앱에 주문 없음");
+      await user.click(screen.getByTestId("resolve-order-confirm"));
+      expect(await screen.findByText(/증권사 기록에서 이 주문을 찾았어요 \(주문번호 0030012345\)/)).toBeVisible();
+      await user.click(screen.getByRole("button", { name: "확인" }));
+      expect(screen.queryByText(/증권사 기록에서/)).toBeNull();
+    });
+
+    it("keeps the dialog open with the error when the broker cannot be checked", async () => {
+      const user = userEvent.setup();
+      renderWithOrder(() => jsonResponse({ code: "broker_unavailable", message: "KIS down", detail: null }, 503));
+      await user.click(await screen.findByTestId("resolve-order-btn"));
+      await user.type(screen.getByLabelText("확인한 내용"), "checked");
+      await user.click(screen.getByTestId("resolve-order-confirm"));
+      expect(await screen.findByText(/KIS down/)).toBeVisible();
+      expect(screen.getByTestId("resolve-order-confirm")).toBeEnabled();
+    });
+
+    it("is not offered once the order has a broker number", async () => {
+      renderWithOrder(() => jsonResponse({}), { ...order, broker_order_id: "0030012345" });
+      await screen.findByText("0030012345");
+      expect(screen.queryByTestId("resolve-order-btn")).toBeNull();
+    });
+  });
 });

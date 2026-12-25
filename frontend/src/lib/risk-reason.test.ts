@@ -31,6 +31,8 @@ describe("humanizeRiskReasons", () => {
     "sleep_mode_block_all",
     "sleep_mode_capped_to_zero",
     "order_previously_rejected",
+    "order_previously_cancelled",
+    "order_partly_filled_then_cancelled:3",
   ])("translates the backend code %s in both languages", (raw) => {
     const [ko] = humanizeRiskReasons(raw, KO_USD);
     const [en] = humanizeRiskReasons(raw, EN_USD);

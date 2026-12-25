@@ -303,14 +303,10 @@ class SleepMorningDigestService:
             return None
 
         fallback_qty = receipt.quantity if receipt.quantity is not None else Decimal("0")
-        original_qty = _safe_decimal(receipt.reason_params.get("original_quantity"), fallback_qty)
+        original_qty = _safe_decimal(receipt.reason_params.get("original_qty"), fallback_qty)
 
         if receipt.outcome == DecisionOutcome.SLEEP_MODE_CAPPED:
-            executed_raw = (
-                receipt.reason_params.get("capped_quantity")
-                or receipt.reason_params.get("effective_quantity")
-            )
-            executed_qty = _safe_decimal(executed_raw, fallback_qty)
+            executed_qty = _safe_decimal(receipt.reason_params.get("executed_qty"), fallback_qty)
             if original_qty < executed_qty:
                 original_qty = executed_qty
         else:
