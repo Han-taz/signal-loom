@@ -19,6 +19,7 @@ import {
   ShieldAlert,
   ShoppingCart,
   Sparkles,
+  Square,
   SquarePen,
   Trash2,
   Wand2,
@@ -68,6 +69,7 @@ interface ChatEntry {
   baseWorkflowKey?: string;
   orderDraft?: OrderDraftPayload | null;
   proposalExpired?: boolean;
+  stopped?: boolean;
 }
 
 function ToolCallTraceBar({
@@ -250,6 +252,30 @@ export function CopilotPanel({
   const [loadingModels, setLoadingModels] = useState(true);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
+  // The one answer being waited for. Null means no turn may still write to this chat.
+  const turnRef = useRef<AbortController | null>(null);
+  const [turnRunning, setTurnRunning] = useState(false);
+  const [waitedSeconds, setWaitedSeconds] = useState(0);
+
+  useEffect(() => {
+    if (!turnRunning) return;
+    const startedAt = Date.now();
+    const timer = setInterval(
+      () => setWaitedSeconds(Math.floor((Date.now() - startedAt) / 1000)),
+      1000,
+    );
+    return () => clearInterval(timer);
+  }, [turnRunning]);
+
+  /** Drop the running answer without a trace, for when the chat it belongs to is left. */
+  function abandonTurn() {
+    const running = turnRef.current;
+    if (!running) return;
+    turnRef.current = null;
+    running.abort();
+    setTurnRunning(false);
+    setBusy(false);
+  }
 
   const openThreadById = useCallback(
     async (threadId: string, options?: { persistPref?: boolean }) => {
@@ -257,6 +283,7 @@ export function CopilotPanel({
       setLoadingThread(true);
       try {
         const detail = await client.getCopilotThread(threadId);
+        if (turnRef.current) return; // never load an old chat over a running answer
         const { entries, surfaces: restoredSurfaces } = hydrateThreadDetail(detail);
         setActiveThreadId(detail.thread_id);
         setMessages(entries);
@@ -306,7 +333,7 @@ export function CopilotPanel({
     void refreshThreadsAndHydrate();
     const onSync = (e: Event) => {
       const detail = (e as CustomEvent<CopilotThreadSyncDetail>).detail;
-      if (!detail || detail.sourceId === instanceIdRef.current) return;
+      if (!detail || detail.sourceId === instanceIdRef.current || turnRef.current) return;
       if (detail.activeThreadId === null) {
         setActiveThreadId(null);
         setMessages([]);
@@ -462,6 +489,10 @@ export function CopilotPanel({
       surfaceIds: [],
     };
     setMessages((prev) => [...prev, userMsg]);
+    const turn = new AbortController();
+    turnRef.current = turn;
+    setWaitedSeconds(0);
+    setTurnRunning(true);
     setBusy(true);
     try {
       const recentHistory = messages.slice(-6).map((m) => ({
@@ -478,7 +509,8 @@ export function CopilotPanel({
         active_workflow: context.activeWorkflow ?? null,
         selected_node_id: context.selectedNodeId ?? null,
         active_symbol: context.activeSymbol ?? null,
-      });
+      }, turn.signal);
+      if (turnRef.current !== turn) return;
       const nextThreadId = res.thread_id ?? activeThreadId;
       if (nextThreadId) {
         setActiveThreadId(nextThreadId);
@@ -509,9 +541,36 @@ export function CopilotPanel({
         activeThreadId: nextThreadId ?? null,
       });
     } catch (err) {
-      setError(err instanceof ApiRequestError ? err.message : String(err));
+      if (turnRef.current !== turn) return;
+      if (turn.signal.aborted) {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `stopped-${Date.now()}`,
+            role: "assistant",
+            text: ko
+              ? "답변을 중지했어요. 바뀐 내용은 없어요. 다시 보내려면 아래를 눌러 주세요."
+              : "Stopped. Nothing was changed. Use the button below to send it again.",
+            surfaceIds: [],
+            suggestions: [text],
+            stopped: true,
+          },
+        ]);
+      } else if (err instanceof ApiRequestError && err.code === "backend_timeout") {
+        setError(
+          ko
+            ? "AI 모델이 제시간에 답하지 않았어요. 다시 보내거나 다른 모델을 골라 주세요."
+            : "The AI model did not answer in time. Send it again or choose another model.",
+        );
+      } else {
+        setError(err instanceof ApiRequestError ? err.message : String(err));
+      }
     } finally {
-      setBusy(false);
+      if (turnRef.current === turn) {
+        turnRef.current = null;
+        setTurnRunning(false);
+        setBusy(false);
+      }
     }
   }
 
@@ -584,6 +643,7 @@ export function CopilotPanel({
   }
 
   function handleStartNewChat() {
+    abandonTurn();
     setActiveThreadId(null);
     writeCopilotPref("activeThreadId", "__new__");
     setMessages([]);
@@ -597,6 +657,7 @@ export function CopilotPanel({
   }
 
   async function handleSelectThread(threadId: string) {
+    abandonTurn();
     setShowHistory(false);
     await openThreadById(threadId, { persistPref: true });
     emitCopilotThreadSync({
@@ -866,9 +927,11 @@ export function CopilotPanel({
                           <span className="text-xs font-semibold text-foreground">
                             SignalLoom AI
                           </span>
-                          <span className="truncate rounded-full border border-border bg-canvas px-2 py-0.5 font-mono text-[10.5px] text-muted-foreground">
-                            {shortModel ?? (ko ? "규칙 엔진" : "Rule engine")}
-                          </span>
+                          {!msg.stopped && (
+                            <span className="truncate rounded-full border border-border bg-canvas px-2 py-0.5 font-mono text-[10.5px] text-muted-foreground">
+                              {shortModel ?? (ko ? "규칙 엔진" : "Rule engine")}
+                            </span>
+                          )}
                         </div>
                         <button
                           type="button"
@@ -975,6 +1038,11 @@ export function CopilotPanel({
                   </span>
                   <span className="text-xs font-medium text-muted-foreground">
                     {ko ? "답변 및 카드 구성 중…" : "Composing answer & cards…"}
+                    {turnRunning && waitedSeconds >= 3 && (
+                      <span className="sl-tabular">
+                        {ko ? ` ${waitedSeconds}초` : ` ${waitedSeconds}s`}
+                      </span>
+                    )}
                   </span>
                 </div>
                 <div className="space-y-2 rounded-2xl rounded-tl-sm border border-border bg-canvas/70 px-4 py-3.5">
@@ -1068,16 +1136,29 @@ export function CopilotPanel({
               </button>
             </div>
 
-            <button
-              type="button"
-              aria-label={ko ? "보내기" : "Send"}
-              data-testid="copilot-send-btn"
-              disabled={busy || !input.trim()}
-              onClick={() => void sendMessage()}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-accent-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-35"
-            >
-              <ArrowUp size={16} />
-            </button>
+            {turnRunning ? (
+              <button
+                type="button"
+                aria-label={ko ? "답변 중지" : "Stop answering"}
+                title={ko ? "답변 중지" : "Stop answering"}
+                data-testid="copilot-stop-btn"
+                onClick={() => turnRef.current?.abort()}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-accent-foreground transition-opacity hover:opacity-90"
+              >
+                <Square size={12} fill="currentColor" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                aria-label={ko ? "보내기" : "Send"}
+                data-testid="copilot-send-btn"
+                disabled={busy || !input.trim()}
+                onClick={() => void sendMessage()}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-accent-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-35"
+              >
+                <ArrowUp size={16} />
+              </button>
+            )}
           </div>
         </div>
       </div>
