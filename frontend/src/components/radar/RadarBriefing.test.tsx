@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -323,6 +323,58 @@ describe("Market Radar UI components", () => {
       screen.queryByTestId("radar-drawer-item-000660-us_kr_spillover"),
     ).not.toBeInTheDocument();
   });
+
+  it("resends the same practice order after a timeout and starts a new one after a known outcome", async () => {
+    const user = userEvent.setup();
+    const sent: OrderIntentRequest[] = [];
+    const replies: [number, unknown][] = [
+      [504, { code: "backend_timeout", message: "timed out", detail: null }],
+      [422, { code: "risk_rejected", message: "no", detail: ["market_closed:KRX"] }],
+      [422, { code: "risk_rejected", message: "no", detail: ["market_closed:KRX"] }],
+    ];
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      const [status, body] = replies[sent.length] ?? [500, {}];
+      sent.push(JSON.parse(String(init?.body)) as OrderIntentRequest);
+      return jsonResponse(body, status);
+    };
+    const drawer = (price: string) => (
+      <I18nProvider><ThemeProvider>
+        <RadarDrawer isOpen onOpenChange={vi.fn()} safetyBlocked={false} fetchImpl={fetchImpl}
+          briefing={{ ...SAMPLE_BRIEFING, signals: SAMPLE_BRIEFING.signals.map((s) => ({ ...s, latest_close: price })) }} />
+      </ThemeProvider></I18nProvider>
+    );
+    const { rerender } = render(drawer("72000"));
+    await user.click(screen.getByTestId("radar-practice-toggle-005930"));
+    for (const count of [1, 2, 3]) {
+      // A rescan may move the reference price while the first outcome is still unknown.
+      if (count === 2) rerender(drawer("73000"));
+      await user.click(screen.getByTestId("radar-practice-order-submit"));
+      await waitFor(() => expect(sent).toHaveLength(count));
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect(sent[1]).toEqual(sent[0]);
+    expect(sent[2]?.run_id).not.toBe(sent[1]?.run_id);
+  });
+
+  it.each([["rejected", "KRX 정규장 시간이 아니에요"], ["cancelled", "이미 취소된 주문"], ["unknown_submit", "증권사 접수 여부"]])(
+    "does not show a %s practice order as received", async (status, message) => {
+      const user = userEvent.setup();
+      renderWithProviders(
+        <RadarDrawer isOpen onOpenChange={vi.fn()} safetyBlocked={false} briefing={SAMPLE_BRIEFING}
+          fetchImpl={async () => jsonResponse({
+            idempotency_key: "idem-radar-practice-0002", strategy_id: "s", run_id: "r",
+            symbol: { exchange: "KRX", ticker: "005930" }, side: "buy", quantity: "1", order_kind: "market",
+            limit_price: null, status, broker_order_id: null,
+            rejection_reason: status === "rejected" ? "market_closed:KRX" : null, rationale: "",
+            created_at_utc: "2026-12-18T00:05:00Z", updated_at_utc: "2026-12-18T00:05:00Z",
+          }, 201)} />,
+      );
+      await user.click(screen.getByTestId("radar-practice-toggle-005930"));
+      await user.click(screen.getByTestId("radar-practice-order-submit"));
+      expect(await screen.findByRole("alert")).toHaveTextContent(message);
+      expect(screen.queryByTestId("radar-practice-order-result")).toBeNull();
+    },
+  );
 
   it("enforces Kill Switch fail-closed guard on 1-share practice order and submits non-optimistically when safe", async () => {
     const user = userEvent.setup();

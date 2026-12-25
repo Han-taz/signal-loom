@@ -41,12 +41,16 @@ function filing(source: "sec_form4" | "opendart_insider", data_origin: string) {
   };
 }
 
-function backend(origin: "live_api" | "curated_snapshot") {
+function backend(origin: "live_api" | "curated_snapshot", replies: [number, unknown][] = []) {
   const orders: string[] = [];
   const respond = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = String(input);
     let body: unknown = [];
-    if (url.endsWith("/orders/intents")) orders.push(String(init?.body));
+    let status = 200;
+    if (url.endsWith("/orders/intents")) {
+      [status, body] = replies[orders.length] ?? [status, body];
+      orders.push(String(init?.body));
+    }
     if (url.endsWith("/system/status")) {
       body = { trading_mode: "paper", broker: "kis", kill_switch: { active: false, reason: "", updated_at_utc: NOW } };
     } else if (url.endsWith("/gurus")) body = [GURU];
@@ -71,7 +75,7 @@ function backend(origin: "live_api" | "curated_snapshot") {
         items: [filing(kr ? "opendart_insider" : "sec_form4", origin)], total: 1, fetched_at_utc: NOW, notice: "",
       };
     }
-    return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+    return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
   };
   vi.stubGlobal("fetch", respond);
   render(
@@ -204,5 +208,92 @@ describe("13F copy buy retry", () => {
     await user.click(submit);
     await waitFor(() => expect(runIds).toHaveLength(2));
     expect(runIds[1]).toBe(runIds[0]);
+  });
+});
+
+type Reply = [status: number, body: unknown];
+
+describe("copy buy order outcomes", () => {
+  const record = (status: string, reason: string | null) => ({
+    idempotency_key: "copy-order-key-000001", strategy_id: "s", run_id: "r",
+    symbol: { exchange: "NASDAQ", ticker: "NVDA" }, side: "buy", quantity: "1", order_kind: "limit",
+    limit_price: "100", status, broker_order_id: null, rejection_reason: reason, rationale: "",
+    created_at_utc: NOW, updated_at_utc: NOW,
+  });
+  const TIMEOUT: Reply = [504, { code: "backend_timeout", message: "timed out", detail: null }];
+  const REJECTED: Reply = [422, { code: "risk_rejected", message: "no", detail: ["market_closed:NASDAQ"] }];
+  const STORED_REJECTION: Reply = [201, record("rejected", "market_closed:NASDAQ")];
+  const UNCONFIRMED: Reply = [201, record("unknown_submit", null)];
+
+  const SCREENS = [
+    { name: "drawer", submit: () => screen.findByTestId("copy-buy-drawer-submit"),
+      open: async (user: ReturnType<typeof userEvent.setup>) => {
+        await user.click(await screen.findByRole("radio", { name: "미국 내부자 (Form 4)" }));
+        const row = await screen.findByTestId("insider-row-NVDA");
+        await user.click(within(row).getByRole("button", { name: /따라 사기/ }));
+      } },
+    { name: "13F panel", submit: () => screen.findByRole("button", { name: "지정가로 따라 사기" }),
+      open: async (user: ReturnType<typeof userEvent.setup>) => {
+        await user.click(await screen.findByTestId("copy-buy-NVDA"));
+      } },
+  ];
+
+  async function submitTwice(where: typeof SCREENS[number], first: Reply, second: Reply) {
+    const user = userEvent.setup();
+    const orders = backend("live_api", [first, second]);
+    await where.open(user);
+    const submit = await where.submit();
+    await waitFor(() => expect(submit).toBeEnabled());
+    await user.click(submit);
+    await waitFor(() => expect(orders).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await waitFor(() => expect(submit).toBeEnabled());
+    await user.click(submit);
+    await waitFor(() => expect(orders).toHaveLength(2));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return orders.map((body) => (JSON.parse(body) as { run_id: string }).run_id);
+  }
+
+  describe.each(SCREENS)("$name", (where) => {
+    it("shows a replayed rejection as a rejection", async () => {
+      const [first, second] = await submitTwice(where, TIMEOUT, STORED_REJECTION);
+      expect(second).toBe(first);
+      expect(screen.queryByText(/주문 접수 완료/)).toBeNull();
+      expect(screen.getByRole("alert")).toHaveTextContent("NASDAQ 정규장 시간이 아니에요");
+    });
+
+    it("shows a replayed cancelled order as cancelled", async () => {
+      await submitTwice(where, TIMEOUT, [201, record("cancelled", null)]);
+      expect(screen.queryByText(/주문 접수 완료/)).toBeNull();
+      expect(screen.getByRole("alert")).toHaveTextContent("이미 취소된 주문");
+    });
+
+    it("asks for a fresh risk check after a rejection", async () => {
+      const [first, second] = await submitTwice(where, REJECTED, REJECTED);
+      expect(second).not.toBe(first);
+    });
+
+    it("keeps the key and shows no success while the broker outcome is unknown", async () => {
+      const [first, second] = await submitTwice(where, UNCONFIRMED, UNCONFIRMED);
+      expect(second).toBe(first);
+      expect(screen.queryByText(/주문 접수 완료/)).toBeNull();
+      expect(screen.getByRole("alert")).toHaveTextContent("증권사 접수 여부");
+    });
+  });
+
+  it("keeps the key when the drawer is closed and reopened after a timeout", async () => {
+    const user = userEvent.setup();
+    const orders = backend("live_api", [TIMEOUT, TIMEOUT]);
+    for (const count of [1, 2]) {
+      await SCREENS[0]!.open(user);
+      const submit = await screen.findByTestId("copy-buy-drawer-submit");
+      await waitFor(() => expect(submit).toBeEnabled());
+      await user.click(submit);
+      await waitFor(() => expect(orders).toHaveLength(count));
+      await user.click(screen.getAllByRole("button", { name: "닫기" })[0]!);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    const [first, second] = orders.map((body) => (JSON.parse(body) as { run_id: string }).run_id);
+    expect(second).toBe(first);
   });
 });

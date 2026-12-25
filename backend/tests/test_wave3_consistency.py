@@ -124,6 +124,7 @@ class _Wave3Broker(BrokerAdapter, OrderFillProvider):
         start_date_utc: datetime,
         end_date_utc: datetime,
         overseas: bool = False,
+        require_complete: bool = False,
     ) -> tuple[BrokerOrderFill, ...]:
         return tuple(self._fills)
 

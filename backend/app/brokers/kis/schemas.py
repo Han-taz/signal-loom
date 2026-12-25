@@ -132,9 +132,13 @@ class KisDomesticFillItem(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     odno: str = ""
+    orgn_odno: str = ""
+    ord_dt: str = ""
+    ord_tmd: str = ""
     pdno: str = ""
     sll_buy_dvsn_cd: str = ""
     ord_qty: str = "0"
+    ord_unpr: str = "0"
     tot_ccld_qty: str = "0"
     rmn_qty: str = "0"
     avg_prvs: str = "0"
@@ -153,10 +157,14 @@ class KisOverseasFillItem(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     odno: str = ""
+    orgn_odno: str = ""
+    dmst_ord_dt: str = ""
+    thco_ord_tmd: str = ""
     pdno: str = ""
     ovrs_excg_cd: str = ""
     sll_buy_dvsn_cd: str = ""
     ft_ord_qty: str = "0"
+    ft_ord_unpr3: str = "0"
     ft_ccld_qty: str = "0"
     nccs_qty: str = "0"
     ft_ccld_unpr3: str = "0"

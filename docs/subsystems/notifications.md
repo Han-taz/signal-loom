@@ -26,3 +26,4 @@ When no credentials are configured, `build_notifier(settings)` returns an empty 
 - `kill_switch_changed` (`critical` when activated, `warning` when disarmed)
 - `kill_switch_blocked` (`critical`)
 - `order_unknown_submit` (`critical`)
+- `order_unknown_resolved` (`warning`)

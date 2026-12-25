@@ -309,6 +309,17 @@ export class SignalLoomApiClient {
     );
   }
 
+  resolveOrder(
+    idempotencyKey: string,
+    body: { reason: string; broker_order_id: string | null; ruled_out_broker_order_ids: string[] },
+  ): Promise<OrderRecord> {
+    return this.request(
+      `/api/v1/orders/${encodeURIComponent(idempotencyKey)}/resolve`,
+      OrderRecordSchema,
+      { method: "POST", body: JSON.stringify(body) },
+    );
+  }
+
   reconcileOrders(signal?: AbortSignal): Promise<ReconciliationSummary> {
     return this.request(
       "/api/v1/orders/reconcile",

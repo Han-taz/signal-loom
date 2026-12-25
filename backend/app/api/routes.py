@@ -110,6 +110,20 @@ class KillSwitchToggleRequest(BaseModel):
     reason: str = Field(default="", max_length=256)
 
 
+class OrderResolveRequest(BaseModel):
+    """Operator statement about an order whose submission outcome is unknown.
+
+    Name ``broker_order_id`` to link the broker order that is this one. Otherwise the request
+    states that the order was never placed, and must rule out by number each possible match.
+    """
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    reason: str = Field(min_length=1, max_length=256)
+    broker_order_id: str | None = Field(default=None, min_length=1, max_length=64)
+    ruled_out_broker_order_ids: list[str] = Field(default_factory=list, max_length=100)
+
+
 class ApprovalDecisionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -325,6 +339,20 @@ async def cancel_order(
     container: AppContainer = Depends(get_container),  # noqa: B008
 ) -> OrderRecord:
     return await container.execution.request_cancel(idempotency_key)
+
+
+@router.post("/orders/{idempotency_key}/resolve", response_model=OrderRecord)
+async def resolve_unknown_order(
+    idempotency_key: str,
+    body: OrderResolveRequest,
+    container: AppContainer = Depends(get_container),  # noqa: B008
+) -> OrderRecord:
+    return await container.execution.resolve_unknown_submit(
+        idempotency_key,
+        reason=body.reason,
+        broker_order_id=body.broker_order_id,
+        ruled_out=body.ruled_out_broker_order_ids,
+    )
 
 
 @router.post("/orders/reconcile", response_model=ReconciliationSummary)

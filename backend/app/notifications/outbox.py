@@ -31,6 +31,12 @@ class DurableOutboxNotifier:
     def name(self) -> str:
         return f"outbox({self._inner.name})"
 
+    @property
+    def channels(self) -> tuple[str, ...]:
+        if isinstance(self._inner, CompositeNotifier):
+            return self._inner.channels
+        return (self._inner.name,)
+
     async def _deliver_once(self, event: AlertEvent) -> None:
         if isinstance(self._inner, CompositeNotifier):
             await self._inner.send_strict(event)

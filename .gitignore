@@ -37,6 +37,8 @@ data/
 *.parquet
 logs/
 *.log
+# Deployment backups can hold copies of .env
+backups/
 
 # OS & Editors
 .DS_Store

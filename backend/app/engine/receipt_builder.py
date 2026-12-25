@@ -1034,6 +1034,7 @@ def build_intervention_event(
         "approval_expired",
         "manual_order",
         "manual_cancel",
+        "unknown_order_resolved",
     ],
     occurred_at_utc: datetime,
     schedule_id: str | None = None,

@@ -52,7 +52,8 @@ export function SchedulerPanel({
   onRunNow,
   onDeleteSchedule,
 }: SchedulerPanelProps) {
-  const { messages } = useI18n();
+  const { messages, locale } = useI18n();
+  const ko = locale === "ko";
   const sc = messages.studio.scheduler;
 
   const [scheduleId, setScheduleId] = useState("paper-loop-1");
@@ -64,10 +65,31 @@ export function SchedulerPanel({
   const [marketHoursOnly, setMarketHoursOnly] = useState(true);
   const [creating, setCreating] = useState(false);
   const [runningId, setRunningId] = useState<string | null>(null);
+  const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [lastRunMsg, setLastRunMsg] = useState<string | null>(null);
 
   const effectiveWorkflowId = workflowId || savedWorkflows[0]?.id || "";
+
+  function showFailure(err: unknown) {
+    setError(
+      err instanceof ApiRequestError
+        ? `${err.code}: ${err.message}`
+        : err instanceof Error
+          ? err.message
+          : messages.errors.apiReachFailed,
+    );
+  }
+
+  async function handleChange(change: () => Promise<void>) {
+    setConfirmingDeleteId(null);
+    setError(null);
+    try {
+      await change();
+    } catch (err) {
+      showFailure(err);
+    }
+  }
 
   async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -91,13 +113,7 @@ export function SchedulerPanel({
         execution_policy: policy,
       });
     } catch (err) {
-      setError(
-        err instanceof ApiRequestError
-          ? `${err.code}: ${err.message}`
-          : err instanceof Error
-            ? err.message
-            : messages.errors.apiReachFailed,
-      );
+      showFailure(err);
     } finally {
       setCreating(false);
     }
@@ -113,13 +129,7 @@ export function SchedulerPanel({
         `${sc.runSummaryPrefix} [${summary.status}] — intents:${summary.intents_emitted}, submitted:${summary.orders_submitted}, rejected:${summary.orders_rejected}`,
       );
     } catch (err) {
-      setError(
-        err instanceof ApiRequestError
-          ? `${err.code}: ${err.message}`
-          : err instanceof Error
-            ? err.message
-            : messages.errors.apiReachFailed,
-      );
+      showFailure(err);
     } finally {
       setRunningId(null);
     }
@@ -278,7 +288,7 @@ export function SchedulerPanel({
                         size="sm"
                         disabled={!item.enabled && blocked && item.execution_policy !== "DRY_RUN"}
                         onClick={() =>
-                          void onToggleSchedule(item.schedule_id, !item.enabled)
+                          void handleChange(() => onToggleSchedule(item.schedule_id, !item.enabled))
                         }
                       >
                         {item.enabled ? sc.pauseBtn : sc.enableBtn}
@@ -298,15 +308,30 @@ export function SchedulerPanel({
                             : sc.runNowBtn}
                         </span>
                       </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        aria-label={`${sc.deleteBtn} ${item.schedule_id}`}
-                        onClick={() => void onDeleteSchedule(item.schedule_id)}
-                      >
-                        <Trash2 className="h-3.5 w-3.5 text-danger-text" />
-                      </Button>
+                      {confirmingDeleteId === item.schedule_id ? (
+                        <>
+                          <Button type="button" variant="danger" size="sm"
+                            onClick={() => void handleChange(() => onDeleteSchedule(item.schedule_id))}>
+                            {ko ? "삭제 확인" : "Confirm delete"}
+                          </Button>
+                          <Button type="button" variant="ghost" size="sm" onClick={() => setConfirmingDeleteId(null)}>
+                            {ko ? "취소" : "Cancel"}
+                          </Button>
+                        </>
+                      ) : (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          aria-label={`${sc.deleteBtn} ${item.schedule_id}`}
+                          onClick={() => {
+                            setError(null);
+                            setConfirmingDeleteId(item.schedule_id);
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-danger-text" />
+                        </Button>
+                      )}
                     </div>
                   </TableCell>
                 </TableRow>

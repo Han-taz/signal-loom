@@ -131,6 +131,8 @@ export function useTradingStatus(
       window.clearTimeout(timeoutId);
       mutating.current = false;
     }
+    // A halt sent while the status was unreadable has no status to update, so read it now.
+    if (!status) void poll(false);
   }
 
   const blocked = unverified || status?.kill_switch.active !== false;

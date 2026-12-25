@@ -20,6 +20,7 @@ import { PendingApprovalsPanel } from "@/components/PendingApprovalsPanel";
 import { RadarBriefingStrip } from "@/components/radar/RadarBriefingStrip";
 import { RadarDrawer } from "@/components/radar/RadarDrawer";
 import { useRadarScan } from "@/components/radar/useRadarScan";
+import { ResolveOrderDialog } from "@/components/ResolveOrderDialog";
 import { DecisionReceiptDrawer } from "@/components/receipts/DecisionReceiptDrawer";
 import { ParallelUniverseDialog } from "@/components/receipts/ParallelUniverseDialog";
 import { SleepDigestCard } from "@/components/sleep/SleepDigestCard";
@@ -38,7 +39,7 @@ import {
   TableRow,
 } from "@/components/ui";
 import { useI18n } from "@/design-system/i18n";
-import { isUnresolvedOrderStatus } from "@/lib/order-status";
+import { endedOrderReason, isUnresolvedOrderStatus } from "@/lib/order-status";
 import { ApiRequestError, SignalLoomApiClient } from "@/lib/api";
 import { computePositionMetrics, decimalSign, formatMoney } from "@/lib/format";
 import { getRadarBriefing } from "@/lib/radar-api";
@@ -80,6 +81,7 @@ export function DashboardClient({
   const cancellingKeysRef = useRef<Set<string>>(new Set());
   const [reconciling, setReconciling] = useState(false);
   const [syncSummary, setSyncSummary] = useState<ReconciliationSummary | null>(null);
+  const [resolvingOrder, setResolvingOrder] = useState<OrderRecord | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [radarBriefing, setRadarBriefing] = useState<RadarBriefingResponse | null>(null);
   const [radarDrawerOpen, setRadarDrawerOpen] = useState(false);
@@ -142,11 +144,8 @@ export function DashboardClient({
     let record: OrderRecord;
     try {
       record = await client.submitOrderIntent(intent);
-      if (record.status === "rejected") {
-        // Replaying a rejected order returns the stored record with a success status code.
-        const reason = record.rejection_reason ?? "order_previously_rejected";
-        throw new ApiRequestError(422, "risk_rejected", reason, [reason]);
-      }
+      const reason = endedOrderReason(record);
+      if (reason) throw new ApiRequestError(422, "risk_rejected", reason, [reason]);
       if (isUnresolvedOrderStatus(record.status)) {
         // A 5xx-class error makes the order form keep its key instead of reporting success.
         throw new ApiRequestError(
@@ -502,6 +501,17 @@ export function DashboardClient({
                             >
                               {locale === "ko" ? "영수증" : "Receipt"}
                             </Button>
+                            {ord.status === "unknown_submit" && !ord.broker_order_id && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                data-testid="resolve-order-btn"
+                                onClick={() => setResolvingOrder(ord)}
+                              >
+                                {locale === "ko" ? "접수 여부 정리" : "Resolve"}
+                              </Button>
+                            )}
                             {canCancel && (
                               <Button
                                 type="button"
@@ -537,6 +547,10 @@ export function DashboardClient({
           </section>
         </Card>
       </Grid>
+      {resolvingOrder && (
+        <ResolveOrderDialog order={resolvingOrder} client={client}
+          onClose={() => setResolvingOrder(null)} onResolved={refreshAll} />
+      )}
       <RadarDrawer
         isOpen={radarDrawerOpen}
         onOpenChange={setRadarDrawerOpen}

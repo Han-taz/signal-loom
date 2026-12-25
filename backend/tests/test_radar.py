@@ -16,7 +16,8 @@ from app.api.radar_routes import router as radar_router
 from app.db.store import StateStore
 from app.domain.errors import BrokerRateLimitError
 from app.domain.models import Exchange, Symbol, TradingMode
-from app.notifications.base import AlertEvent
+from app.notifications.base import AlertEvent, CompositeNotifier
+from app.notifications.outbox import DurableOutboxNotifier
 from app.radar import (
     MarketRadarService,
     RadarBriefingResponse,
@@ -677,4 +678,25 @@ async def test_radar_stop_cancels_active_scan_and_lazy_container_init(tmp_path: 
     finally:
         if hasattr(app.state, "radar"):
             await app.state.radar.stop()
+        await store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("durable", [False, True])
+async def test_send_test_briefing_reports_failure_when_no_channel_is_configured(
+    tmp_path: Path, durable: bool
+) -> None:
+    store = StateStore(tmp_path / "radar_no_channel.db")
+    await store.open()
+    try:
+        empty = CompositeNotifier()
+        radar = MarketRadarService(
+            store=store,
+            market_data=_FakeMarketData(bars_by_symbol={}),
+            notifier=DurableOutboxNotifier(empty, store) if durable else empty,
+        )
+        result = await radar.send_test_briefing()
+        assert result.sent is False
+        assert result.channel_count == 0
+    finally:
         await store.close()
