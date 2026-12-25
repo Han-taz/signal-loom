@@ -10,6 +10,7 @@ Safety invariants (B.1, G.6, P.1):
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -762,18 +763,29 @@ class CopilotService:
                 turn_id, effective_req, ko, llm_used, model_used
             )
 
-        # Persist thread + user & assistant messages durably in SQLite
+        # Shielded so a stopped turn is saved as a whole or not at all.
+        await asyncio.shield(self._persist_turn(turn_id, thread_id, effective_req, response))
+        return response.model_copy(update={"thread_id": thread_id})
+
+    async def _persist_turn(
+        self,
+        turn_id: str,
+        thread_id: str,
+        req: CopilotTurnRequest,
+        response: CopilotTurnResponse,
+    ) -> None:
+        """Persist the thread with its user and assistant messages in SQLite."""
         await self._store.upsert_copilot_thread(
             thread_id,
-            title=effective_req.message,
-            page=effective_req.page,
-            model=effective_req.model or response.model_used,
+            title=req.message,
+            page=req.page,
+            model=req.model or response.model_used,
         )
         await self._store.append_copilot_message(
             thread_id=thread_id,
             message_id=f"u-{turn_id}",
             role="user",
-            text=effective_req.message,
+            text=req.message,
         )
         await self._store.append_copilot_message(
             thread_id=thread_id,
@@ -799,7 +811,6 @@ class CopilotService:
             ),
             proposal_id=response.proposal_id,
         )
-        return response.model_copy(update={"thread_id": thread_id})
 
     async def _handle_create_strategy(
         self,

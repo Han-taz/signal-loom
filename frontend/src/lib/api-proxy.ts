@@ -20,6 +20,14 @@ function resolveTimeoutMs(segments: readonly string[], explicit?: number): numbe
   return DEFAULT_PROXY_TIMEOUT_MS;
 }
 
+/**
+ * Only chat turns are cancelled upstream when the browser goes away. Orders and other writes must
+ * finish so their outcome is recorded.
+ */
+function isCancellable(segments: readonly string[]): boolean {
+  return segments[0] === "copilot" && (segments[1] === "turn" || segments[1] === "stream");
+}
+
 function jsonError(status: number, code: string, message: string): Response {
   return new Response(
     JSON.stringify({ code, message, detail: null }),
@@ -117,6 +125,10 @@ export async function forwardApiRequest(
   const timeoutMs = resolveTimeoutMs(segments, options?.timeoutMs);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const clientSignal = isCancellable(segments) ? request.signal : null;
+  const onClientAbort = () => controller.abort();
+  if (clientSignal?.aborted) controller.abort();
+  clientSignal?.addEventListener("abort", onClientAbort, { once: true });
 
   let upstream: Response;
   try {
@@ -128,6 +140,9 @@ export async function forwardApiRequest(
       signal: controller.signal,
     });
   } catch (err) {
+    if (clientSignal?.aborted) {
+      return jsonError(499, "client_closed_request", "The client stopped this request.");
+    }
     const isTimeout =
       controller.signal.aborted ||
       (err instanceof Error && err.name === "AbortError");
@@ -145,6 +160,7 @@ export async function forwardApiRequest(
     );
   } finally {
     clearTimeout(timer);
+    clientSignal?.removeEventListener("abort", onClientAbort);
   }
 
   if (upstream.status === 204) {

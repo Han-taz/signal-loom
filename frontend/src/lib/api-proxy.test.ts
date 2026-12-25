@@ -1,3 +1,5 @@
+// @vitest-environment node
+// The proxy runs on the server, where Request and AbortSignal come from Node.
 import { describe, expect, it } from "vitest";
 
 import { forwardApiRequest } from "@/lib/api-proxy";
@@ -153,6 +155,35 @@ describe("Same-origin API proxy (/api/v1/[...path])", () => {
     });
     expect(res.status).toBe(504);
     expect((await res.json()).code).toBe("backend_timeout");
+  });
+
+  it("cancels a chat turn upstream when the browser stops it, but lets an order finish", async () => {
+    async function stopDuring(segments: string[]) {
+      const browser = new AbortController();
+      let upstreamAborted = false;
+      const upstream: typeof fetch = (_input, init) =>
+        new Promise<Response>((resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            upstreamAborted = true;
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+          setTimeout(() => browser.abort(), 5);
+          setTimeout(() => resolve(new Response("{}", { status: 200 })), 40);
+        });
+      const res = await forwardApiRequest(
+        new Request("https://macmini.example/api/v1/x", {
+          method: "POST",
+          body: "{}",
+          signal: browser.signal,
+        }),
+        segments,
+        { backendBaseUrl: "http://backend:8000", fetchImpl: upstream },
+      );
+      return { status: res.status, upstreamAborted };
+    }
+
+    expect(await stopDuring(["copilot", "turn"])).toEqual({ status: 499, upstreamAborted: true });
+    expect(await stopDuring(["orders", "intents"])).toEqual({ status: 200, upstreamAborted: false });
   });
 
   it("preserves x-workflow-revision header from upstream responses", async () => {

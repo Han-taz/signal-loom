@@ -37,3 +37,10 @@ Review checks for `backend/app/workflow/`, `backend/app/api/`, and WebSocket ser
 
 - **Defect prevented:** Exposing stack traces or internal broker payloads to the UI, or returning HTTP 200 on rejected risk checks.
 - **Review check:** Domain exceptions map to explicit HTTP status codes (`400`/`422` validation, `409` idempotency/state conflict, `423` Kill Switch active, `502`/`503` upstream broker unavailable) with structured `{code, message, detail}` bodies.
+
+## Cancel model calls when the client leaves, never order writes
+
+- **Defect prevented:** A user cannot stop a stalled chat answer, or stops it on screen while the server keeps calling the model.
+- **Review check:**
+  - Chat turn routes run through `_run_turn_while_connected`, which cancels the turn on client disconnect.
+  - The frontend proxy forwards a browser abort only for `copilot/turn` and `copilot/stream`. Orders and other writes finish so their outcome is recorded.
