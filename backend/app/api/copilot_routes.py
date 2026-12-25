@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 from collections.abc import AsyncIterator
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 
 from app.copilot.service import (
     CopilotActionRequest,
@@ -29,17 +31,46 @@ def _get_service(request: Request) -> CopilotService:
     return svc
 
 
+async def _wait_for_disconnect(request: Request) -> None:
+    while (await request.receive())["type"] != "http.disconnect":
+        pass
+
+
+async def _run_turn_while_connected(
+    request: Request, body: CopilotTurnRequest
+) -> CopilotTurnResponse | None:
+    """Run one turn, or cancel its model calls and return None once the client disconnects."""
+    turn = asyncio.create_task(_get_service(request).handle_turn(body))
+    gone = asyncio.create_task(_wait_for_disconnect(request))
+    try:
+        await asyncio.wait({turn, gone}, return_when=asyncio.FIRST_COMPLETED)
+        return await turn if turn.done() else None
+    finally:
+        for task in (turn, gone):
+            if not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+
+
+def _client_closed_request() -> Response:
+    return Response(status_code=499)
+
+
 @copilot_router.post("/turn", response_model=CopilotTurnResponse)
-async def copilot_turn(body: CopilotTurnRequest, request: Request) -> CopilotTurnResponse:
-    svc = _get_service(request)
-    return await svc.handle_turn(body)
+async def copilot_turn(
+    body: CopilotTurnRequest, request: Request
+) -> CopilotTurnResponse | Response:
+    result = await _run_turn_while_connected(request, body)
+    return result if result is not None else _client_closed_request()
 
 
 @copilot_router.post("/stream")
-async def copilot_stream(body: CopilotTurnRequest, request: Request) -> StreamingResponse:
+async def copilot_stream(body: CopilotTurnRequest, request: Request) -> Response:
     """Stream validated A2UI v1.0 JSONL messages (`application/x-ndjson`)."""
-    svc = _get_service(request)
-    result = await svc.handle_turn(body)
+    result = await _run_turn_while_connected(request, body)
+    if result is None:
+        return _client_closed_request()
 
     async def generate() -> AsyncIterator[str]:
         yield (
