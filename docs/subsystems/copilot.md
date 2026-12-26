@@ -114,6 +114,17 @@ Only the app's reader changes a strategy. Each request becomes a card in `extras
 - `/drop` rules rows out together with rows that need them.
 - The older card with `proposal_id` still applies everything at once. Applying never saves.
 
+### Everyday words
+
+[`glossary.py`](../../backend/app/copilot/glossary.py) is one table of trading words as people type them ("데크", "로스컷", "치아라"), each with the word of the app that it means. It serves four readers: `everyday.py`, the prompt of `rephrase.py`, `GET /api/v1/copilot/glossary`, and the 용어사전 view of the pane.
+
+- When the clause reader leaves a part unread, [`everyday.py`](../../backend/app/copilot/everyday.py) says the whole message again in the app's sentences, using the rules that the strategy has. "A 말고 B", "A는 두고 B만 빼", "A만 남기고", "8에서 5로" and "반으로" are read this way. The clause reader then follows these sentences like any other message.
+- It is used whole or not at all. One word that is not in the table stops it, and the answer names the word.
+- A rule that the message wants to keep has to be there afterwards, or nothing is offered.
+- A reason before the wish ("너무 출렁거려서요, ...") is left out only when its ending marks it as a reason, or when it holds no number, no negation and no word of a rule. The answer lists what was left out.
+- Where the clause reader asks a question, the question stays. "비중 5% 줄여줘" can mean by or to.
+- To add a word, put it into `TERMS` with a pattern that also matches the words in `says`. `tests/test_glossary.py` reads every word and sends every example, and compares readings with an oracle that runs both rules on random prices.
+
 ### What a model may do
 
 1. The rules read the message ([sentence rules](workflow-engine.md#strategy-sentences)). If every part has a change or a reason, no model is asked.

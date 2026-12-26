@@ -123,6 +123,13 @@ export const AgentStepSchema = z.object({
 });
 export type AgentStep = z.infer<typeof AgentStepSchema>;
 
+const GlossaryWordSchema = z.object({ name: z.string(), means: z.string(), says: z.array(z.string()), example: z.string() });
+export const GlossarySchema = z.object({
+  frames: z.array(z.object({ form: z.string(), example: z.string(), means: z.string() })),
+  groups: z.array(z.object({ title: z.string(), words: z.array(GlossaryWordSchema) })),
+});
+export type Glossary = z.infer<typeof GlossarySchema>;
+
 /** The records of `/copilot/stream` that the pane reads. Others repeat what `done` holds. */
 export const AgentStreamRecordSchema = z.discriminatedUnion("type", [
   AgentStepSchema.extend({ type: z.literal("step") }),

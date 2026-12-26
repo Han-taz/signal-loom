@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowUp, History, Newspaper, Square, SquarePen, Trash2, X } from "lucide-react";
+import { ArrowUp, BookOpen, History, Newspaper, Square, SquarePen, Trash2, X } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { z } from "zod";
@@ -8,6 +8,7 @@ import { z } from "zod";
 import { AgentAnswer } from "@/components/agent/AgentAnswer";
 import { AlertsPanel } from "@/components/agent/AlertsPanel";
 import { StepList } from "@/components/agent/AnswerParts";
+import { GlossaryPanel } from "@/components/agent/GlossaryPanel";
 import { SearchSetup } from "@/components/agent/SearchSetup";
 import { useAgentChat, type AnswerMessage, type ChatFailure } from "@/components/agent/use-agent-chat";
 import type { Alerts } from "@/components/agent/use-alerts";
@@ -28,7 +29,7 @@ import { readPref, writePref } from "@/lib/viewer-prefs";
 import type { LlmModelsResponse } from "@/lib/workflow-schemas";
 import { describeFailure } from "@/lib/plain-error";
 
-type View = "chat" | "alerts" | "history" | "search";
+type View = "chat" | "alerts" | "history" | "search" | "glossary";
 const PAGES = ["/chart", "/strategies", "/discover", "/settings"] as const;
 const MESSAGE_LIMIT = 2000;
 
@@ -177,7 +178,7 @@ export function AgentPane({ alerts }: { alerts: Alerts }) {
       {label}{count ? <span className="sl-tabular ml-1 font-normal">{count}</span> : null}
     </button>
   );
-  const toggle = (id: "history" | "search") => setView((current) => (current === id ? "chat" : id));
+  const toggle = (id: "history" | "search" | "glossary") => setView((current) => (current === id ? "chat" : id));
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="agent-pane" onKeyDown={(event) => { if (event.key === "Escape" && turn) chat.stop(); }}>
@@ -198,6 +199,12 @@ export function AgentPane({ alerts }: { alerts: Alerts }) {
         <div className="min-h-0 flex-1 overflow-y-auto">
           <PanelTitle title={t("뉴스 검색", "News search")} onClose={() => setView("chat")} />
           <SearchSetup resource={search.resource} onChanged={search.refresh} />
+        </div>
+      )}
+      {view === "glossary" && (
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <PanelTitle title={t("용어사전", "Glossary")} onClose={() => setView("chat")} />
+          <GlossaryPanel onUse={suggest} />
         </div>
       )}
       {view === "chat" && (
@@ -241,7 +248,7 @@ export function AgentPane({ alerts }: { alerts: Alerts }) {
       )}
 
       {turn && <RunningBar startedAt={turn.startedAt} steps={stepCount} onStop={chat.stop} />}
-      {(view === "chat" || view === "search") && (
+      {(view === "chat" || view === "search" || view === "glossary") && (
         <div className="shrink-0 space-y-1.5 border-t border-border p-2">
           {selection && (
             <span className="flex h-6 w-fit max-w-full items-center gap-1 rounded-sm bg-surface-muted pl-2 text-xs" data-testid="agent-selection">
@@ -255,12 +262,17 @@ export function AgentPane({ alerts }: { alerts: Alerts }) {
               className="max-h-40 min-h-10 min-w-0 flex-1 resize-none [field-sizing:content] bg-transparent px-1 text-[13px] placeholder:text-muted-foreground focus:outline-none" />
             <Button className="w-8 shrink-0 px-0" disabled={turn !== null || !input.trim()} aria-label={t("보내기", "Send")} onClick={send}><ArrowUp size={16} aria-hidden /></Button>
           </div>
-          <button type="button" aria-expanded={view === "search"} onClick={() => toggle("search")} className="flex h-6 items-center gap-1 rounded-sm px-1 text-xs text-muted-foreground hover:text-foreground">
-            <Newspaper size={13} aria-hidden />
-            {searchStatus === null ? t("뉴스 검색 상태 모름", "News search: unknown") : searchStatus.connected
-              ? t(`뉴스 검색 켜짐 · ${searchStatus.providers.find(({ id }) => id === searchStatus.active_provider)?.label ?? ""}`, `News search on · ${searchStatus.active_provider ?? ""}`)
-              : t("뉴스 검색 꺼짐. 연결하기", "News search off. Connect")}
-          </button>
+          <div className="flex flex-wrap items-center gap-x-2">
+            <button type="button" aria-expanded={view === "search"} onClick={() => toggle("search")} className="flex h-6 items-center gap-1 rounded-sm px-1 text-xs text-muted-foreground hover:text-foreground">
+              <Newspaper size={13} aria-hidden />
+              {searchStatus === null ? t("뉴스 검색 상태 모름", "News search: unknown") : searchStatus.connected
+                ? t(`뉴스 검색 켜짐 · ${searchStatus.providers.find(({ id }) => id === searchStatus.active_provider)?.label ?? ""}`, `News search on · ${searchStatus.active_provider ?? ""}`)
+                : t("뉴스 검색 꺼짐. 연결하기", "News search off. Connect")}
+            </button>
+            <button type="button" aria-expanded={view === "glossary"} onClick={() => toggle("glossary")} className="flex h-6 items-center gap-1 rounded-sm px-1 text-xs text-muted-foreground hover:text-foreground">
+              <BookOpen size={13} aria-hidden />{t("용어사전", "Glossary")}
+            </button>
+          </div>
         </div>
       )}
     </div>

@@ -817,6 +817,8 @@ def _whole_wishes(clause: str, verb: Verb | None, graph: WorkflowGraph) -> _Wish
             return [(clause, partial(_in_steps, count))]
         if _ALL_AT_ONCE.fullmatch(clause.strip()) or _ANY_ONE.fullmatch(clause.strip()):
             return [(clause, partial(_with_logic, _ANY_ONE.fullmatch(clause.strip()) is not None))]
+        if (wait := _WAIT.fullmatch(clause.strip())) is not None:
+            return [(clause, partial(_with_wait, int(wait["n"])))]
         if (shares := _BY_SHARES.fullmatch(clause.strip())) is not None:
             return [(clause, partial(_with_shares, int(shares["n"])))]
         stock = stock_named_alone(spoken, traded) if traded is not None and verb in {"set", None} else None
@@ -918,6 +920,21 @@ def _with_logic(any_of: bool, graph: WorkflowGraph) -> tuple[WorkflowPatchOp, ..
     if now is None or len(now.buys) < 2:
         raise Refused("사는 조건이 하나뿐이라 묶는 방법을 바꿀 것이 없어요.", "There is only one buying condition.")
     return tuple(change_signals(graph, replace(now, any_of=any_of)))
+
+
+_WAIT = re.compile(r"쿨다운(?:을|은)?\s*(?P<n>\d{1,2})\s*(?:거래)?일(?:로)?(?:\s*(?:바꿔|변경|설정|해))?(?:\s*(?:줘|해줘))?")
+
+
+def _with_wait(days: int, graph: WorkflowGraph) -> tuple[WorkflowPatchOp, ...]:
+    """Days before the strategy buys again. They live with the stops."""
+    guards = [n for n in graph.nodes if n.type == "position_guard"]
+    if len(guards) != 1:
+        raise Refused("다시 사기 전 쉬는 날은 손절이나 익절이 있는 전략에만 정할 수 있어요.", "Only a strategy with a stop has this setting.", ("손절 7% 추가해줘",))
+    if days > 60:
+        raise Refused("다시 사기 전 쉬는 날은 60거래일까지예요.", "At most 60 days.")
+    if guards[0].config.get("reentry_cooldown_bars", 3) == days:
+        raise Refused(*ALREADY)
+    return (UpdateNodeConfigOp(node_id=guards[0].id, changes={"reentry_cooldown_bars": days}),)
 
 
 def _with_shares(count: int, graph: WorkflowGraph) -> tuple[WorkflowPatchOp, ...]:
