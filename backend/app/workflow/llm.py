@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.domain.models import Symbol
 from app.market.symbols import SymbolSearchItem, parse_ai_symbol_candidates
+from app.workflow.completion import CompletionSender
 from app.workflow.models import SignalDirection
 
 
@@ -126,6 +127,7 @@ class OpenAICompatibleLLMClient:
         self._default_model = default_model.strip() or "gpt-4o-mini"
         self._owns_client = http_client is None
         self._client = http_client or httpx.AsyncClient(timeout=max(1.0, timeout_seconds))
+        self._sender = CompletionSender(self._client)
         self._models_cache: list[str] | None = None
         self._models_cache_at: float = 0.0
         self._models_cache_ttl_seconds: float = 60.0
@@ -222,12 +224,11 @@ class OpenAICompatibleLLMClient:
         if self._api_key:
             headers["authorization"] = f"Bearer {self._api_key}"
 
-        resp = await self._client.post(
+        resp = await self._sender.post(
             f"{self._base_url}/v1/chat/completions",
             headers=headers,
-            json={
+            body={
                 "model": active_model,
-                "temperature": 0,
                 "response_format": {"type": "json_object"},
                 "messages": [
                     {"role": "system", "content": system_msg},
@@ -272,12 +273,11 @@ class OpenAICompatibleLLMClient:
             headers["authorization"] = f"Bearer {self._api_key}"
 
         try:
-            resp = await self._client.post(
+            resp = await self._sender.post(
                 f"{self._base_url}/v1/chat/completions",
                 headers=headers,
-                json={
+                body={
                     "model": self._default_model,
-                    "temperature": 0,
                     "response_format": {"type": "json_object"},
                     "messages": [
                         {"role": "system", "content": system_msg},

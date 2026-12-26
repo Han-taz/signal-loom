@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -12,7 +13,7 @@ from fastapi import FastAPI
 
 from app.api.shadow_routes import router as shadow_router
 from app.db.store import StateStore
-from app.domain.errors import KillSwitchActiveError
+from app.domain.errors import KillSwitchActiveError, OutsideTradingUnconfirmedError
 from app.domain.models import (
     AccountSnapshot,
     ApprovedOrder,
@@ -760,6 +761,14 @@ async def test_fastapi_shadow_router_contract() -> None:
         app.state.shadow_service = service
         app.include_router(shadow_router)
 
+        async def confirm_start(workflow_id: str, _policy: ExecutionPolicy, *, confirmed: bool) -> None:
+            """The scheduler's question, for a stock that somebody else trades too."""
+            assert workflow_id == "wf-http-extra"
+            if not confirmed:
+                raise OutsideTradingUnconfirmedError("앱 밖에서도 거래됩니다", [])
+
+        app.state.container = SimpleNamespace(scheduler=SimpleNamespace(confirm_start=confirm_start))
+
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             # 1. Create starter KR arena
@@ -847,14 +856,19 @@ async def test_fastapi_shadow_router_contract() -> None:
             await store.set_kill_switch(active=True, reason="http-drill")
             r_ks = await client.post(
                 f"/api/v1/shadow/entries/{extra_entry_id}/promote",
-                json={"confirm": True, "target_policy": "AUTO"},
+                json={"confirm": True, "confirm_outside_trading": True, "target_policy": "AUTO"},
             )
             assert r_ks.status_code == 423
+
+            # A stock that is traded outside the app needs the same confirmation as any other start.
+            with pytest.raises(OutsideTradingUnconfirmedError):
+                await client.post(f"/api/v1/shadow/entries/{extra_entry_id}/promote", json={"confirm": True})
+            assert await store.list_schedules() == []
 
             # Default promotion succeeds with APPROVAL_REQUIRED
             r_ok = await client.post(
                 f"/api/v1/shadow/entries/{extra_entry_id}/promote",
-                json={"confirm": True},
+                json={"confirm": True, "confirm_outside_trading": True},
             )
             assert r_ok.status_code == 200
             body = r_ok.json()

@@ -2,7 +2,7 @@ const SAFE_SEGMENT_RE = /^[A-Za-z0-9._:@-]+$/;
 export const MAX_PROXY_BODY_BYTES = 2 * 1024 * 1024;
 const DEFAULT_PROXY_TIMEOUT_MS = 30_000;
 const EXTENDED_PROXY_TIMEOUT_MS = 90_000;
-const EXTENDED_TIMEOUT_PREFIXES = new Set(["copilot", "ai", "gurus", "radar", "smart-money", "shadow"]);
+const EXTENDED_TIMEOUT_PREFIXES = new Set(["copilot", "agent", "ai", "gurus", "radar", "smart-money", "shadow"]);
 
 export interface ProxyOptions {
   backendBaseUrl?: string;

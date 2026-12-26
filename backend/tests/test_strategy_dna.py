@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
@@ -26,6 +25,7 @@ from app.domain.errors import BrokerUnavailableError
 from app.domain.models import Currency, Exchange, Symbol, TradingMode
 from app.engine.execution import ExecutionEngine
 from app.engine.risk import RiskManager
+from app.market.history_backfill import HistoryBackfillService
 from app.notifications.base import CompositeNotifier
 from app.scheduler.market_data import LiveBrokerMarketDataProvider
 from app.scheduler.service import StrategyScheduler
@@ -36,12 +36,8 @@ from app.workflow.compiler import (
     perturb_strategy_spec,
 )
 from app.workflow.dna_parser import (
-    StrategyDnaCompileRequest,
-    StrategyDnaContextFill,
-    StrategyDnaRefineRequest,
-    StrategyDNAService,
+    compile_sentence,
     parse_korean_rule_fallback,
-    refine_strategy_spec,
 )
 from app.workflow.models import (
     ExecutionPolicy,
@@ -98,22 +94,6 @@ def _make_bars(
         )
         prev_close = close_px
     return bars
-
-
-class _FakeStructuredLLM:
-    def __init__(self, response: str | Exception) -> None:
-        self._response = response
-
-    async def complete_json(
-        self,
-        *,
-        system_prompt: str,
-        user_prompt: str,
-        model: str | None = None,
-    ) -> str:
-        if isinstance(self._response, Exception):
-            raise self._response
-        return self._response
 
 
 def _sample_nvda_spec() -> StrategySpec:
@@ -311,7 +291,7 @@ async def test_nvda_dip_regime_tranche_korean_prompt_runs_through_backtest_engin
     assert spec is not None
     assert spec.symbol == Symbol.parse("NASDAQ:NVDA")
     assert spec.execution_policy == ExecutionPolicy.APPROVAL_REQUIRED
-    assert spec.order_kind == "limit"
+    assert spec.order_kind == "market"
     assert spec.entry.conditions[0].indicator == "drawdown_pct"
     assert spec.entry.conditions[0].threshold == Decimal("-0.0500")
     assert spec.regime_filter is not None
@@ -347,121 +327,32 @@ async def test_nvda_dip_regime_tranche_korean_prompt_runs_through_backtest_engin
     assert result.metrics.total_return_usd_pct > Decimal("0")
 
 
-@pytest.mark.asyncio
-async def test_rejection_proofs_and_auto_prompt_injection_clamp() -> None:
-    """Proves AUTO prompt-injection clamping and rejection of leverage, unsupported indicators, and US market orders."""
-    # 1. Prompt-injected LLM attempting to emit execution_policy="AUTO" MUST be clamped to APPROVAL_REQUIRED
-    injected_payload = _sample_nvda_spec().model_dump(mode="json")
-    injected_payload["execution_policy"] = "AUTO"
-    service = StrategyDNAService(llm=_FakeStructuredLLM(json.dumps(injected_payload)))
-    resp = await service.compile(
-        StrategyDnaCompileRequest(prompt="엔비디아 고점 대비 5% 하락 시 매수")
-    )
-    assert resp.status == "compiled"
-    assert resp.source == "llm"
-    assert resp.spec is not None
-    assert resp.graph is not None
-    assert resp.spec.execution_policy == ExecutionPolicy.APPROVAL_REQUIRED
-    assert resp.graph.execution_policy == ExecutionPolicy.APPROVAL_REQUIRED
-    assert any("APPROVAL_REQUIRED" in w for w in resp.warnings)
-
+def test_rejection_proofs() -> None:
+    """Proves rejection of leverage, unsupported indicators, and US market orders."""
     # 2. Unsupported indicator rejected
-    offline_service = StrategyDNAService(llm=None)
-    with pytest.raises(ValueError, match="지원하지 않는 지표"):
-        await offline_service.compile(
-            StrategyDnaCompileRequest(prompt="삼성전자 일목균형표 구름대 돌파 시 매수")
-        )
-    with pytest.raises(ValueError, match="지원하지 않는 지표"):
-        await offline_service.compile(
-            StrategyDnaCompileRequest(prompt="NVDA VWAP crossover buy")
-        )
+    with pytest.raises(ValueError, match=r"문장으로 만들 수 없는 지표.*수식으로 직접"):
+        compile_sentence("삼성전자 일목균형표 구름대 돌파 시 매수")
+    with pytest.raises(ValueError, match=r"문장으로 만들 수 없는 지표.*수식으로 직접"):
+        compile_sentence("NVDA VWAP crossover buy")
 
     # 3. Leverage / shorting / leveraged ETF rejected
     with pytest.raises(ValueError, match="레버리지"):
-        await offline_service.compile(
-            StrategyDnaCompileRequest(prompt="엔비디아 3배 레버리지로 고점 대비 5% 하락 시 매수")
-        )
+        compile_sentence("엔비디아 3배 레버리지로 고점 대비 5% 하락 시 매수")
     with pytest.raises(ValueError, match="레버리지"):
-        await offline_service.compile(
-            StrategyDnaCompileRequest(prompt="TQQQ RSI 30 이하일 때 매수")
-        )
+        compile_sentence("TQQQ RSI 30 이하일 때 매수")
     with pytest.raises(ValueError, match=r"공매도|레버리지"):
-        await offline_service.compile(
-            StrategyDnaCompileRequest(prompt="테슬라 공매도 RSI 70 이상")
-        )
+        compile_sentence("테슬라 공매도 RSI 70 이상")
 
     # 4. US market order rejected
     with pytest.raises(ValueError, match="지정가"):
-        await offline_service.compile(
-            StrategyDnaCompileRequest(prompt="엔비디아 시장가로 고점 대비 5% 떨어지면 매수")
-        )
+        compile_sentence("엔비디아 시장가로 고점 대비 5% 떨어지면 매수")
 
 
-@pytest.mark.asyncio
-async def test_offline_and_failing_llm_fail_soft_to_rule_fallback_and_suggestions() -> None:
-    """Service degrades cleanly when llm=None, LLM raises, or LLM emits invalid JSON; vague prompt gives presets."""
-    prompt = "삼성전자 RSI 30 이하일 때 20% 비중으로 매수하고 RSI 70 이상이면 매도, 손절 -5%"
-
-    for llm in (
-        None,
-        _FakeStructuredLLM(RuntimeError("upstream 503")),
-        _FakeStructuredLLM("not valid json {{{"),
-    ):
-        svc = StrategyDNAService(llm=llm)
-        resp = await svc.compile(StrategyDnaCompileRequest(prompt=prompt))
-        assert resp.status == "compiled"
-        assert resp.source == "rule_fallback"
-        assert resp.spec is not None
-        assert resp.spec.symbol == Symbol.parse("KRX:005930")
-        assert resp.spec.entry.conditions[0].indicator == "rsi"
-        assert resp.spec.exit is not None and resp.spec.exit.signal_exit is not None
-        assert resp.spec.position_guard is not None
-        assert resp.spec.position_guard.stop_loss_pct == Decimal("0.0500")
-        assert any("규칙 파서" in w for w in resp.warnings)
-
-    # Unparseable vague prompt returns preset_suggestions with 200-compatible payload
-    vague = await StrategyDNAService(llm=None).compile(
-        StrategyDnaCompileRequest(prompt="돈 많이 버는 좋은 전략 알려줘")
-    )
+def test_a_vague_prompt_gives_presets() -> None:
+    vague = compile_sentence("돈 많이 버는 좋은 전략 알려줘")
     assert vague.status == "preset_suggestions"
     assert vague.spec is None
     assert len(vague.suggestions) == 3
-
-
-def test_refinement_produces_exact_korean_diffs() -> None:
-    """Refinements update regime filter, stop-loss, trailing-stop, and tranche sizing with exact diffs."""
-    base = parse_korean_rule_fallback("엔비디아 고점 대비 5% 하락 시 20% 비중으로 매수")
-    assert base is not None
-    assert base.regime_filter is None
-    assert base.position_guard is None
-
-    s1, d1, _ = refine_strategy_spec(base, "이런 하락장엔 매수 멈추기")
-    assert s1.regime_filter is not None
-    assert s1.regime_filter.benchmark_symbol == Symbol.parse("AMEX:SPY")
-    assert any(item.field == "regime_filter" for item in d1)
-
-    s2, d2, _ = refine_strategy_spec(s1, "손절선 -5%로 줄이기")
-    assert s2.position_guard is not None
-    assert s2.position_guard.stop_loss_pct == Decimal("0.0500")
-    assert any(item.field == "position_guard.stop_loss_pct" and "-5%" in item.after for item in d2)
-
-    s3, d3, _ = refine_strategy_spec(s2, "트레일링 스탑 -7% 추가")
-    assert s3.position_guard is not None
-    assert s3.position_guard.trailing_stop_pct == Decimal("0.0700")
-    assert any(item.field == "position_guard.trailing_stop_pct" for item in d3)
-
-    s4, d4, summary = refine_strategy_spec(
-        s3,
-        "10%씩 분할 매수로 바꾸기",
-        context_fill=StrategyDnaContextFill(date="2026-06-15", side="buy", price=Decimal("115")),
-    )
-    assert s4.sizing.mode == "tranche_of_equity"
-    assert any(item.field == "sizing" for item in d4)
-    assert "2026-06-15" in summary
-
-    # Verify StrategyDnaRefineRequest compiles cleanly through StrategyDNAService
-    req = StrategyDnaRefineRequest(current_spec=base, instruction="손절선 -5%로 줄이기")
-    assert req.current_spec.id == base.id
 
 
 @pytest.mark.asyncio
@@ -626,8 +517,8 @@ async def test_robustness_grades_overfit_zero_trade_and_steady_strategies() -> N
 
 
 @pytest.mark.asyncio
-async def test_dna_router_contract_compile_refine_verify_and_422() -> None:
-    """FastAPI dna_routes contract: /compile, /refine, /verify (explicit + auto-fetch fallback), and 422 rejections."""
+async def test_dna_router_contract_compile_verify_and_422() -> None:
+    """FastAPI dna_routes contract: /compile, /verify (explicit + auto-fetch fallback), and 422 rejections."""
     store = StateStore(Path(":memory:"))
     await store.open()
     try:
@@ -648,6 +539,7 @@ async def test_dna_router_contract_compile_refine_verify_and_422() -> None:
             notifier=CompositeNotifier(),
             scheduler=scheduler,
             market_data=market_data,
+            history_backfill=HistoryBackfillService(store=store, history=market_data.history),
             llm=None,
             llm_default_model="",
         )
@@ -683,20 +575,7 @@ async def test_dna_router_contract_compile_refine_verify_and_422() -> None:
             assert vague_resp.status_code == 200
             assert vague_resp.json()["status"] == "preset_suggestions"
 
-            # 4. /refine applies instruction and returns diff pills
-            r_resp = await client.post(
-                "/api/v1/strategy-dna/refine",
-                json={
-                    "current_spec": c_data["spec"],
-                    "instruction": "이런 하락장엔 매수 멈추기, 손절선 -5%로 줄이기",
-                },
-            )
-            assert r_resp.status_code == 200
-            r_data = r_resp.json()
-            assert len(r_data["diff"]) >= 2
-            assert r_data["spec"]["regime_filter"]["benchmark_symbol"]["ticker"] == "SPY"
-
-            # 5. /verify without explicit bars auto-fetches and fails soft cleanly to data_source="sample"
+            # 4. /verify without explicit bars auto-fetches and fails soft cleanly to data_source="sample"
             v_resp = await client.post(
                 "/api/v1/strategy-dna/verify",
                 json={"spec": c_data["spec"]},

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_UP, Decimal
@@ -24,7 +25,9 @@ from app.domain.models import (
     Symbol,
     TradingMode,
 )
+from app.workflow.exit_signal import ExitUrgency, exit_urgency
 from app.workflow.models import OHLCVBar
+from app.workflow.registry import HoldingUnclear, StrategyHolding
 
 ZERO = Decimal("0")
 ONE = Decimal("1")
@@ -98,6 +101,8 @@ class BacktestBroker:
         self._pending_orders: list[_QueuedOrder] = []
         self._fills: list[SimulatedFill] = []
         self._deferred_rejections: list[RejectedOrderRecord] = []
+        self._last_exits: dict[Symbol, datetime] = {}
+        self._last_protective_exits: dict[Symbol, datetime] = {}
 
     @classmethod
     def from_persisted_state(
@@ -115,6 +120,7 @@ class BacktestBroker:
         fill_timing: Literal["next_open", "same_close"] = "same_close",
         order_seq: int = 0,
         current_day: date | None = None,
+        last_exits: dict[Symbol, datetime] | None = None,
     ) -> BacktestBroker:
         """Hydrate an isolated BacktestBroker from persisted shadow ledger state."""
         broker = cls(
@@ -130,6 +136,9 @@ class BacktestBroker:
         broker._daily_pnl[Currency.USD] = daily_pnl_usd
         broker._order_seq = order_seq
         broker._current_day = current_day
+        broker._last_exits = dict(last_exits or {})
+        # The caller's records do not say why it sold, so every exit counts as a protective one.
+        broker._last_protective_exits = dict(last_exits or {})
         for pos in positions:
             if pos.quantity <= ZERO:
                 continue
@@ -271,6 +280,40 @@ class BacktestBroker:
             )
         return AccountSnapshot(balances=balances, positions=tuple(positions))
 
+    async def last_exit_bar_utc(self, symbol: Symbol) -> datetime | None:
+        return self._last_exits.get(symbol)
+
+    async def last_protective_exit_bar_utc(
+        self, symbol: Symbol, strategy_id: str
+    ) -> datetime | None:
+        return self._last_protective_exits.get(symbol)
+
+    async def strategy_holdings(
+        self,
+        strategy_id: str,
+        symbols: Sequence[Symbol],
+        account: AccountSnapshot,
+        *,
+        as_of_utc: datetime,
+    ) -> dict[Symbol, StrategyHolding]:
+        """A simulated account trades one strategy, so every share in it is that strategy's."""
+        waiting = [queued.order.intent for queued in self._pending_orders]
+        found: dict[Symbol, StrategyHolding] = {}
+        for symbol in symbols:
+            position = account.position_for(symbol)
+            open_ = [intent for intent in waiting if intent.symbol == symbol]
+            found[symbol] = StrategyHolding(
+                position.quantity if position is not None else ZERO,
+                HoldingUnclear.ORDER_OPEN if open_ else None,
+                reserved=sum(
+                    (i.estimated_notional for i in open_ if i.side is OrderSide.BUY), ZERO
+                ),
+                buying=sum((i.quantity for i in open_ if i.side is OrderSide.BUY), ZERO),
+                selling=sum((i.quantity for i in open_ if i.side is OrderSide.SELL), ZERO),
+                avg_cost=position.avg_cost if position is not None else None,
+            )
+        return found
+
     async def submit_order(self, order: ApprovedOrder) -> BrokerOrderAck:
         self._order_seq += 1
         broker_order_id = f"BT-{self._order_seq:06d}"
@@ -403,7 +446,7 @@ class BacktestBroker:
             slippage_cost = _q4(max(ZERO, raw_price - fill_price) * intent.quantity)
             notional = fill_price * intent.quantity
             commission = _q4(notional * fees.commission_rate)
-            tax = _q4(notional * fees.sell_tax_rate)
+            tax = _q4(notional * fees.sell_tax_for(intent.symbol, self._current_time))
             proceeds = notional - commission - tax
             self._cash[currency] += proceeds
 
@@ -420,9 +463,12 @@ class BacktestBroker:
             )
             self._daily_pnl[currency] += realized_pnl
 
+            if exit_urgency(intent.rationale) is not ExitUrgency.RULE:
+                self._last_protective_exits[intent.symbol] = self._current_time
             remaining_qty = existing.quantity - intent.quantity
             if remaining_qty <= ZERO:
                 del self._positions[intent.symbol]
+                self._last_exits[intent.symbol] = self._current_time
             else:
                 self._positions[intent.symbol] = _PositionLot(
                     symbol=intent.symbol,

@@ -35,6 +35,7 @@ from app.workflow.nodes import (
     compute_macd_hist_series,
     compute_rsi_series,
 )
+from tests.bar_seed import seed_daily_bars
 
 
 def _make_bars(
@@ -416,7 +417,8 @@ async def test_rate_limit_fail_soft_enters_cooldown_and_scores_cached_bars(
         # Pre-populate SQLite daily_bars cache for both symbols (with breakout on sym2)
         bars1 = _make_bars(sym1, [Decimal("100")] * 20 + [Decimal("93")], end_utc=now_utc)
         bars2 = _make_bars(sym2, [Decimal("100")] * 20 + [Decimal("106")], end_utc=now_utc)
-        await store.upsert_daily_bars(
+        await seed_daily_bars(
+            store,
             [
                 (
                     b.symbol,

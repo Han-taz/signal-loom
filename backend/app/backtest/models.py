@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.backtest.taxes import US_SELL_FEE, statutory_sell_tax_rate
 from app.domain.models import Currency, OrderSide, RiskConfig, Symbol
+from app.engine.market_hours import exchange_trading_date
 
 
 def _require_utc(value: datetime) -> datetime:
@@ -23,15 +25,15 @@ class FeeModel(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     commission_rate: Decimal = Field(ge=Decimal("0"), le=Decimal("0.1"))
-    sell_tax_rate: Decimal = Field(ge=Decimal("0"), le=Decimal("0.1"))
+    # None applies the statutory rate of each fill's asset type and trade date.
+    sell_tax_rate: Decimal | None = Field(default=None, ge=Decimal("0"), le=Decimal("0.1"))
     slippage_rate: Decimal = Field(ge=Decimal("0"), le=Decimal("0.1"))
 
     @classmethod
     def kr_default(cls) -> FeeModel:
-        """Default KRX fee model: 0.015% commission, 0.18% sell tax, 5 bps slippage."""
+        """Default KRX fee model: 0.015% commission, statutory sell tax, 5 bps slippage."""
         return cls(
             commission_rate=Decimal("0.00015"),
-            sell_tax_rate=Decimal("0.0018"),
             slippage_rate=Decimal("0.0005"),
         )
 
@@ -40,9 +42,14 @@ class FeeModel(BaseModel):
         """Default US fee model: 0.25% KIS standard online commission, SEC/TAF fee, 5 bps slippage."""
         return cls(
             commission_rate=Decimal("0.0025"),
-            sell_tax_rate=Decimal("0.0000278"),
+            sell_tax_rate=US_SELL_FEE,
             slippage_rate=Decimal("0.0005"),
         )
+
+    def sell_tax_for(self, symbol: Symbol, sold_at_utc: datetime) -> Decimal:
+        if self.sell_tax_rate is not None:
+            return self.sell_tax_rate
+        return statutory_sell_tax_rate(symbol, exchange_trading_date(symbol.exchange, sold_at_utc))
 
 
 def default_backtest_risk_config() -> RiskConfig:
@@ -160,6 +167,17 @@ class BacktestMetrics(BaseModel):
     final_equity_usd: Decimal
 
 
+class BarSpan(BaseModel):
+    """The bars a backtest really had for one symbol, which can start later than requested."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    symbol: Symbol
+    first_date: date
+    last_date: date
+    bar_count: int = Field(ge=1)
+
+
 class BacktestResult(BaseModel):
     """Complete deterministic output of a BacktestEngine replay."""
 
@@ -173,3 +191,4 @@ class BacktestResult(BaseModel):
     fills: tuple[SimulatedFill, ...]
     rejected_orders: tuple[RejectedOrderRecord, ...]
     metrics: BacktestMetrics
+    bar_spans: tuple[BarSpan, ...] = ()

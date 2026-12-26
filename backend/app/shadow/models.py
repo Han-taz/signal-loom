@@ -311,6 +311,8 @@ class PromoteShadowEntryRequest(BaseModel):
     interval_seconds: int = Field(default=300, ge=10, le=86400)
     market_hours_only: bool = True
     enable_schedule: bool = True
+    # The owner read that a stock of this strategy is also traded outside the app.
+    confirm_outside_trading: bool = False
 
 
 class PromoteShadowEntryResponse(BaseModel):

@@ -140,7 +140,7 @@ async def test_sync_adopts_the_one_broker_order_that_matches_in_every_field(
     assert order.status == OrderStatus.FILLED
     assert order.broker_order_id == "0000013718"
     assert order.filled_qty == Decimal("5")
-    assert await store.has_unresolved_unknown_submit(SAMSUNG) is False
+    assert await store.has_unresolved_unknown_submit(SAMSUNG, mode=TradingMode.PAPER) is False
 
 
 @pytest.mark.parametrize(

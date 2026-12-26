@@ -111,6 +111,18 @@ class RadarScanSummary(BaseModel):
         return _require_utc(v) if v is not None else None
 
 
+class RadarScanProgress(BaseModel):
+    """How far a running scan is."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    scope: RadarScanScope
+    done: int = Field(ge=0)
+    total: int = Field(ge=0)
+    # None until enough symbols were read to tell.
+    eta_seconds: int | None = Field(default=None, ge=0)
+
+
 class RadarBriefingResponse(BaseModel):
     """Latest Market Radar morning briefing served from SQLite."""
 
@@ -119,6 +131,7 @@ class RadarBriefingResponse(BaseModel):
     generated_at_utc: datetime
     scan: RadarScanSummary | None = None
     is_scanning: bool = False
+    progress: RadarScanProgress | None = None
     bellwethers: tuple[BellwetherQuote, ...] = ()
     signals: tuple[RadarSignal, ...] = ()
     total_signals: int = Field(default=0, ge=0)

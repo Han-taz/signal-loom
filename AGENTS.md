@@ -47,6 +47,7 @@ frontend/          Next.js App Router dashboard and React Flow strategy studio
 ```sh
 python3 scripts/verify_docs.py             # Doc harness gate: links, G.1 format, Agent Notes, budgets
 python3 scripts/verify_invariants.py       # Static AST gate: B.1, B.2, G.6, no bare suppressions
+python3 scripts/verify_ui_text.py          # Raw-code gate: every backend code has a Korean sentence
 python3 scripts/verify_git_conventions.py  # Branch name & Conventional Commit message gate
 python3 scripts/test_harness_gates.py      # Able-to-fail self-tests proving gates reject violations
 uv --directory backend run ruff check .    # Backend lint (including DTZ timezone rules)

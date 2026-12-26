@@ -1,15 +1,16 @@
-import { compactDecimal } from "@/lib/format";
-import { STOCKS, type PlainRules } from "@/lib/plain-strategy";
+import { STOCKS } from "@/lib/plain-strategy";
 import { SymbolSchema, type SymbolId } from "@/lib/schemas";
+import { symbolCode } from "@/lib/symbols";
 import type { PresetCategory } from "@/lib/strategy-library";
 import { STRATEGY_PRESETS } from "@/lib/workflow-graph";
 import { WorkflowGraphSchema, type ExecutionPolicy, type WorkflowGraph } from "@/lib/workflow-schemas";
 
 export const PACES = [
-  { key: "slow", pair: [5, 12], single: [7] },
-  { key: "standard", pair: [2, 5], single: [3] },
-  { key: "fast", pair: [1, 3], single: [1] },
+  { key: "slow", pair: [20, 60], single: [7] },
+  { key: "standard", pair: [5, 20], single: [3] },
+  { key: "fast", pair: [3, 10], single: [1] },
 ] as const;
+export type PaceKey = (typeof PACES)[number]["key"];
 
 type TechniqueReading = readonly [indicator: string, period: number];
 
@@ -43,7 +44,7 @@ export const STRATEGY_TECHNIQUES = [
     hintKo: "단기 이동평균이 장기 이동평균보다 높으면 매수, 같거나 낮아지면 전부 매도",
     hintEn: "Buy while the short average is above the long average, sell all when it is not",
     supportsPace: true,
-    rule: { left: ["sma", 2], operator: "gt", right: ["sma", 5], lookback: 20 },
+    rule: { left: ["sma", 5], operator: "gt", right: ["sma", 20], lookback: 40 },
   },
   {
     key: "ema_cross",
@@ -179,34 +180,6 @@ export const STRATEGY_TECHNIQUES = [
 
 export type StrategyTechniqueKey = (typeof STRATEGY_TECHNIQUES)[number]["key"];
 
-/** The technique whose rule is exactly the one configured. An edited rule is a custom one. */
-export function detectTechnique(rules: PlainRules): StrategyTechniqueKey | null {
-  const { condition, windows } = rules;
-  if (!condition?.holdsWhileTrue || !windows) return null;
-  const technique = STRATEGY_TECHNIQUES.find((spec) => {
-    const { left, operator, right }: TechniqueRule = spec.rule;
-    const readings = [left, right].filter((side): side is TechniqueReading => side !== null && typeof side !== "string");
-    return condition.closeOnLeft === (left === null)
-      && condition.operator === operator
-      && (typeof right === "string"
-        ? condition.threshold !== null && compactDecimal(condition.threshold) === compactDecimal(right)
-        : condition.threshold === null)
-      && windows.indicators.length === readings.length
-      && readings.every(([indicator, period], index) => windows.indicators[index]?.indicator === indicator
-        && (spec.supportsPace || windows.indicators[index]?.period === period));
-  });
-  return technique?.key ?? null;
-}
-
-export function currentPace(rules: PlainRules) {
-  const technique = detectTechnique(rules);
-  if (technique !== "sma_cross" && technique !== "momentum") return null;
-  const { windows } = rules;
-  if (!windows) return null;
-  return PACES.find((pace) => (windows.right ? pace.pair : pace.single)
-    .every((period, index) => period === windows.indicators[index]?.period))?.key ?? null;
-}
-
 export function buildTechniqueGraph(
   technique: StrategyTechniqueKey,
   symbol: SymbolId,
@@ -214,38 +187,28 @@ export function buildTechniqueGraph(
   fraction = "0.10",
   aiModel: string | null = null,
   displayName?: string,
+  pace: PaceKey = "standard",
 ): WorkflowGraph {
-  const orderKind = symbol.exchange === "KRX" ? "market" : "limit";
   const slug = symbol.ticker.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "stock";
   const meta = STRATEGY_TECHNIQUES.find((t) => t.key === technique) ?? STRATEGY_TECHNIQUES[0]!;
   const baseName = displayName ? `${displayName} · ${meta.labelKo}` : `${symbol.ticker} · ${meta.labelKo}`;
   const baseId = `${symbol.exchange.toLowerCase()}-${slug}-${technique.replace(/_/g, "-")}`.slice(0, 64);
 
-  if (technique === "sma_cross") {
-    const graph = structuredClone(STRATEGY_PRESETS[0]!.graph);
+  if (technique === "sma_cross" || technique === "momentum") {
+    const graph = structuredClone(STRATEGY_PRESETS[technique === "sma_cross" ? 0 : 1]!.graph);
     graph.id = baseId;
     graph.name = baseName;
-    graph.description = `${symbol.exchange}:${symbol.ticker}`;
+    graph.description = symbolCode(symbol, "ko");
     graph.execution_policy = policy;
+    const periods = PACES.find(({ key }) => key === pace)![technique === "sma_cross" ? "pair" : "single"];
+    graph.nodes.filter(({ type }) => type === "indicator").forEach((node, index) => { node.config.period = periods[index]; });
     for (const node of graph.nodes) {
-      if (node.type === "ohlcv_data") node.config.symbol = { ...symbol };
+      if (node.type === "ohlcv_data") {
+        node.config.symbol = { ...symbol };
+        node.config.lookback = Math.max(20, 2 * Math.max(...periods));
+      }
       if (node.type === "position_sizer") node.config.equity_fraction = fraction;
-      if (node.type === "order_intent") node.config.order_kind = orderKind;
-      if (node.type === "condition_filter") delete node.config.rationale;
-    }
-    return aiModel !== null ? withAiGuard(graph, aiModel) : graph;
-  }
-
-  if (technique === "momentum") {
-    const graph = structuredClone(STRATEGY_PRESETS[1]!.graph);
-    graph.id = baseId;
-    graph.name = baseName;
-    graph.description = `${symbol.exchange}:${symbol.ticker}`;
-    graph.execution_policy = policy;
-    for (const node of graph.nodes) {
-      if (node.type === "ohlcv_data") node.config.symbol = { ...symbol };
-      if (node.type === "position_sizer") node.config.equity_fraction = fraction;
-      if (node.type === "order_intent") node.config.order_kind = orderKind;
+      if (node.type === "order_intent") node.config.order_kind = "market";
       if (node.type === "condition_filter") delete node.config.rationale;
     }
     return aiModel !== null ? withAiGuard(graph, aiModel) : graph;
@@ -258,7 +221,7 @@ export function buildTechniqueGraph(
     schema_version: 1,
     id: baseId,
     name: baseName,
-    description: `${symbol.exchange}:${symbol.ticker} · ${meta.hintKo}`,
+    description: `${symbolCode(symbol, "ko")} · ${meta.hintKo}`,
     execution_policy: policy,
     nodes: [
       { id: "data", type: "ohlcv_data", config: { symbol: { ...symbol }, lookback }, ui_position: { x: 40, y: 120 } },
@@ -280,8 +243,8 @@ export function buildTechniqueGraph(
         },
         ui_position: { x: 560, y: 120 },
       },
-      { id: "sizer", type: "position_sizer", config: { signal_node_id: "signal", sizing_mode: "percent_of_equity", equity_fraction: fraction, exit_on_bearish: true }, ui_position: { x: 820, y: 120 } },
-      { id: "intent", type: "order_intent", config: { source_node_id: "sizer", order_kind: orderKind }, ui_position: { x: 1080, y: 120 } },
+      { id: "sizer", type: "position_sizer", config: { signal_node_id: "signal", sizing_mode: "percent_of_equity", equity_fraction: fraction, exit_on_bearish: true, own_shares_only: true }, ui_position: { x: 820, y: 120 } },
+      { id: "intent", type: "order_intent", config: { source_node_id: "sizer", order_kind: "market" }, ui_position: { x: 1080, y: 120 } },
     ],
     edges: [
       ...readings.flatMap((reading) => [
@@ -366,35 +329,6 @@ export function withAiGuard(graph: WorkflowGraph, model: string | null): Workflo
   return next;
 }
 
-export function recipeForSymbol(
-  symbol: SymbolId,
-  policy: ExecutionPolicy = "DRY_RUN",
-  fraction = "0.10",
-  aiModel: string | null = null,
-  displayName?: string,
-): WorkflowGraph {
-  const known = STOCKS.find(
-    (item) => item.exchange === symbol.exchange && item.ticker === symbol.ticker,
-  );
-  if (known) {
-    return recipeFor(known.ticker, policy, fraction, aiModel);
-  }
-  const source = STRATEGY_PRESETS[0]!.graph;
-  const graph = structuredClone(source);
-  const slug = symbol.ticker.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "stock";
-  graph.id = `${symbol.exchange.toLowerCase()}-${slug}-sma`;
-  graph.name = displayName ? `${displayName} 추세 추종` : `${symbol.ticker} 추세 추종`;
-  graph.description = `${symbol.exchange}:${symbol.ticker}`;
-  graph.execution_policy = policy;
-  for (const node of graph.nodes) {
-    if (node.type === "ohlcv_data") node.config.symbol = { exchange: symbol.exchange, ticker: symbol.ticker };
-    if (node.type === "position_sizer") node.config.equity_fraction = fraction;
-    if (node.type === "order_intent") node.config.order_kind = symbol.exchange === "KRX" ? "market" : "limit";
-    if (node.type === "condition_filter") delete node.config.rationale;
-  }
-  return aiModel !== null ? withAiGuard(graph, aiModel) : graph;
-}
-
 export interface StudioQuery {
   stock?: string | string[];
   ticker?: string | string[];
@@ -402,57 +336,51 @@ export interface StudioQuery {
   technique?: string | string[];
 }
 
+/** The answers to the four questions of a new strategy. */
+export interface RecipeAnswers {
+  readonly symbol: SymbolId;
+  readonly name: string | undefined;
+  readonly technique: StrategyTechniqueKey;
+  readonly pace: PaceKey;
+  /** Share of the account, as a fraction. */
+  readonly fraction: string;
+  readonly policy: ExecutionPolicy;
+  /** Null without an AI check. An empty text is the server's default model. */
+  readonly aiModel: string | null;
+}
+
+const FIRST_ANSWERS: RecipeAnswers = {
+  symbol: { exchange: STOCKS[0].exchange, ticker: STOCKS[0].ticker }, name: STOCKS[0].ko,
+  technique: "sma_cross", pace: "standard", fraction: "0.10", policy: "APPROVAL_REQUIRED", aiModel: null,
+};
+
+export function graphFromAnswers({ technique, symbol, policy, fraction, aiModel, name, pace }: RecipeAnswers): WorkflowGraph {
+  return buildTechniqueGraph(technique, symbol, policy, fraction, aiModel, name, pace);
+}
+
 /**
- * Resolves the `/studio` link contract. A bare ticker must be a built-in stock; any other
- * stock needs its exchange. Values it cannot honor set `rejected` so the page can say so
- * instead of presenting the starter recipe as the requested strategy.
+ * Reads a link to a new strategy, such as one from 발굴 or an old `/studio` link. A bare ticker must
+ * be a built-in stock; any other stock needs its exchange. Values it cannot honor set `rejected`,
+ * so the page can say so instead of presenting the starting answers as the requested strategy.
  */
-export function recipeFromQuery(query: StudioQuery): { graph: WorkflowGraph; rejected: boolean } {
+export function answersFromQuery(query: StudioQuery): { answers: RecipeAnswers; given: boolean; rejected: boolean } {
   const ticker = firstParam(query.stock) ?? firstParam(query.ticker);
   const exchange = firstParam(query.exchange);
-  const requestedTechnique = firstParam(query.technique);
-  const technique = STRATEGY_TECHNIQUES.find(({ key }) => key === requestedTechnique)?.key;
+  const requested = firstParam(query.technique);
+  const technique = STRATEGY_TECHNIQUES.find(({ key }) => key === requested)?.key;
+  const given = [ticker, exchange, requested].some((value) => value !== undefined);
 
   const known = STOCKS.find((item) => item.ticker === (ticker ?? STOCKS[0].ticker)
     && (exchange === undefined || item.exchange === exchange));
-  const custom = ticker && /^[A-Z0-9.-]+$/.test(ticker) ? SymbolSchema.safeParse({ exchange, ticker }) : null;
-  const symbol: SymbolId | undefined = known
-    ? { exchange: known.exchange, ticker: known.ticker }
-    : custom?.data;
-  if (!symbol) return { graph: recipeFor(), rejected: true };
-
+  const custom = ticker && /^[A-Z0-9.-]+$/.test(ticker) ? SymbolSchema.safeParse({ exchange, ticker }).data : undefined;
+  const symbol = known ? { exchange: known.exchange, ticker: known.ticker } : custom;
+  if (!symbol) return { answers: FIRST_ANSWERS, given, rejected: true };
   return {
-    graph: technique
-      ? buildTechniqueGraph(technique, symbol, "DRY_RUN", "0.10", null, known?.ko)
-      : recipeForSymbol(symbol),
-    rejected: requestedTechnique !== undefined && !technique,
+    answers: { ...FIRST_ANSWERS, symbol, name: known?.ko, technique: technique ?? FIRST_ANSWERS.technique },
+    given, rejected: requested !== undefined && !technique,
   };
 }
 
 function firstParam(value: string | string[] | undefined): string | undefined {
   return (Array.isArray(value) ? value[0] : value) || undefined;
-}
-
-export function recipeFor(
-  ticker?: string,
-  policy: ExecutionPolicy = "DRY_RUN",
-  fraction = "0.10",
-  aiModel: string | null = null,
-): WorkflowGraph {
-  const stock = STOCKS.find((item) => item.ticker === ticker) ?? STOCKS[0];
-  const source = STRATEGY_PRESETS[stock.ticker === "AAPL" ? 1 : 0]!.graph;
-  const graph = structuredClone(source);
-  graph.execution_policy = policy;
-  if (stock.ticker === "MSFT") {
-    graph.id = "us-msft-sma-cross";
-    graph.name = "마이크로소프트 추세 추종";
-    graph.description = "NASDAQ:MSFT";
-  }
-  for (const node of graph.nodes) {
-    if (node.type === "ohlcv_data") node.config.symbol = { exchange: stock.exchange, ticker: stock.ticker };
-    if (node.type === "position_sizer") node.config.equity_fraction = fraction;
-    if (node.type === "order_intent" && stock.exchange !== "KRX") node.config.order_kind = "limit";
-    if (node.type === "condition_filter") delete node.config.rationale;
-  }
-  return aiModel !== null ? withAiGuard(graph, aiModel) : graph;
 }

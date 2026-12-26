@@ -24,6 +24,18 @@ IndicatorKind = Literal[
     "drawdown_pct",
     "disparity_pct",
     "atr_pct",
+    # The rest are compiled into a formula_condition node (`formula_rules.py`).
+    # Volume, and traded value, over their average of the days before.
+    "volume_ratio",
+    "traded_value_ratio",
+    "traded_value",
+    "price",
+    # The price, and the opening price, against the close of the day before.
+    "day_change_pct",
+    "gap_pct",
+    # Days in a row with a lower, or a higher, close. The period is the number of days.
+    "down_days",
+    "up_days",
 ]
 
 CompareOp = Literal["gt", "gte", "lt", "lte", "crosses_above", "crosses_below"]
@@ -36,7 +48,21 @@ _THRESHOLD_BOUNDS: dict[str, tuple[Decimal, Decimal]] = {
     "momentum_pct": (Decimal("-0.50"), Decimal("0.50")),
     "atr_pct": (Decimal("0.001"), Decimal("0.25")),
     "macd_hist": (Decimal("-100000"), Decimal("100000")),
+    "volume_ratio": (Decimal("0.1"), Decimal("20")),
+    "traded_value_ratio": (Decimal("0.1"), Decimal("20")),
+    "traded_value": (Decimal("1"), Decimal("1E+15")),
+    "price": (Decimal("0.01"), Decimal("1E+9")),
+    "day_change_pct": (Decimal("-0.50"), Decimal("0.50")),
+    "gap_pct": (Decimal("-0.50"), Decimal("0.50")),
+    "down_days": (Decimal("2"), Decimal("10")),
+    "up_days": (Decimal("2"), Decimal("10")),
 }
+
+
+# Computed by a formula and not by an indicator block.
+FORMULA_KINDS: frozenset[str] = frozenset(
+    ["volume_ratio", "traded_value_ratio", "traded_value", "price", "day_change_pct", "gap_pct", "down_days", "up_days"]
+)
 
 
 class IndicatorConditionSpec(BaseModel):
@@ -54,6 +80,14 @@ class IndicatorConditionSpec(BaseModel):
 
     @model_validator(mode="after")
     def _validate_condition_shape(self) -> IndicatorConditionSpec:
+        if FORMULA_KINDS & {self.indicator, self.secondary_indicator} and (
+            self.kind != "indicator_threshold" or self.operator.startswith("crosses")
+        ):
+            raise ValueError(f"{self.indicator} can only be compared with a number.")
+        if self.indicator in {"down_days", "up_days"} and (
+            self.threshold != self.period or self.operator not in {"gte", "lt"}
+        ):
+            raise ValueError("A run of days has its length as period and as threshold, with gte or lt.")
         if self.kind == "indicator_threshold":
             if self.threshold is None:
                 raise ValueError("indicator_threshold requires threshold.")
@@ -195,16 +229,13 @@ class StrategySpec(BaseModel):
     description: str = Field(default="", max_length=500)
     symbol: Symbol
     execution_policy: ExecutionPolicy = ExecutionPolicy.APPROVAL_REQUIRED
-    order_kind: Literal["market", "limit"] = "limit"
+    # For purchases only. Sales are always market orders.
+    order_kind: Literal["market", "limit"] = "market"
+    # Count and sell only shares that this strategy bought.
+    own_shares_only: bool = True
     entry: EntryRuleSpec
     regime_filter: RegimeFilterSpec | None = None
     exit: ExitRuleSpec | None = None
     position_guard: PositionGuardSpec | None = None
     sizing: SizingSpec
     ai_guard: AIGuardSpec | None = None
-
-    @model_validator(mode="after")
-    def _validate_strategy_invariants(self) -> StrategySpec:
-        if self.symbol.exchange.is_us and self.order_kind == "market":
-            raise ValueError("US symbols require order_kind='limit' for KIS compatibility.")
-        return self

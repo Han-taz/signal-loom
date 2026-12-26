@@ -36,8 +36,9 @@ class KisDomesticQuoteResponse(KisEnvelope):
 class KisOverseasQuoteOutput(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    last: Decimal
-    tvol: int = 0
+    # Blank for a symbol that KIS does not list on this exchange.
+    last: str = ""
+    tvol: str = ""
 
 
 class KisOverseasQuoteResponse(KisEnvelope):
@@ -48,6 +49,7 @@ class KisDomesticPositionItem(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     pdno: str
+    prdt_name: str = ""
     hldg_qty: Decimal
     pchs_avg_pric: Decimal
     prpr: Decimal
@@ -56,8 +58,17 @@ class KisDomesticPositionItem(BaseModel):
 class KisDomesticSummaryItem(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    dnca_tot_amt: Decimal
     tot_evlu_amt: Decimal
+    # Deposit once the trades of yesterday and today have settled (D+2).
+    prvs_rcdl_excc_amt: str = ""
+    # Deposit now. A purchase leaves it untouched for two days.
+    dnca_tot_amt: str = ""
+    bfdy_buy_amt: str = ""
+    thdt_buy_amt: str = ""
+    bfdy_sll_amt: str = ""
+    thdt_sll_amt: str = ""
+    bfdy_tlex_amt: str = ""
+    thdt_tlex_amt: str = ""
 
 
 class KisDomesticBalanceResponse(KisEnvelope):
@@ -69,29 +80,34 @@ class KisOverseasPositionItem(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     ovrs_pdno: str
+    ovrs_item_name: str = ""
     ovrs_excg_cd: str
     ovrs_cblc_qty: Decimal
     pchs_avg_pric: Decimal
     now_pric2: Decimal
 
 
-class KisOverseasSummaryItem(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    frcr_pchs_amt1: Decimal = Decimal("0")
-    tot_evlu_pfls_amt: Decimal = Decimal("0")
-    frcr_dncl_amt_2: Decimal = Decimal("0")
-
-
 class KisOverseasBalanceResponse(KisEnvelope):
     output1: list[KisOverseasPositionItem] = Field(default_factory=list)
-    output2: KisOverseasSummaryItem | None = None
+
+
+class KisOverseasOrderCapacity(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    tr_crcy_cd: str
+    # Own dollars plus reusable sale proceeds. Won that KIS could exchange is not in it.
+    ovrs_ord_psbl_amt: Decimal
+
+
+class KisOverseasOrderCapacityResponse(KisEnvelope):
+    output: KisOverseasOrderCapacity | None = None
 
 
 class KisOrderOutput(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     ODNO: str = Field(min_length=1)
+    KRX_FWDG_ORD_ORGNO: str = ""
 
 
 class KisOrderResponse(KisEnvelope):
@@ -166,7 +182,8 @@ class KisOverseasFillItem(BaseModel):
     ft_ord_qty: str = "0"
     ft_ord_unpr3: str = "0"
     ft_ccld_qty: str = "0"
-    nccs_qty: str = "0"
+    nccs_qty: str = ""
+    rvse_cncl_dvsn: str = ""
     ft_ccld_unpr3: str = "0"
     prcs_stat_name: str = ""
     rjct_rson: str = ""

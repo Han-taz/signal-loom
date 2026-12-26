@@ -16,9 +16,18 @@ from fastapi.responses import JSONResponse
 
 from app.ai.hub import MultiProviderLLMHub
 from app.ai.models import AIProviderError
+from app.api.account_history_routes import router as account_history_router
+from app.api.agent_routes import router as agent_router
 from app.api.ai_routes import ai_router
+from app.api.chart_routes import router as chart_router
 from app.api.copilot_routes import copilot_router
 from app.api.dna_routes import router as dna_router
+from app.api.market_calendar_routes import router as market_calendar_router
+from app.api.notification_routes import router as notification_router
+from app.api.owner_routes import router as owner_router
+from app.api.owner_routes import strategy_share_report
+from app.api.quant_routes import QuantServices
+from app.api.quant_routes import router as quant_router
 from app.api.radar_routes import router as radar_router
 from app.api.receipt_routes import router as receipt_router
 from app.api.risk_routes import router as risk_router
@@ -27,21 +36,31 @@ from app.api.shadow_routes import router as shadow_router
 from app.api.sleep_routes import router as sleep_router
 from app.api.smart_money_routes import close_smart_money_trackers
 from app.api.smart_money_routes import router as smart_money_router
+from app.api.watch_routes import router as watch_router
 from app.brokers.base import BrokerAdapter
 from app.brokers.kis.adapter import KISAdapter, KISCredentials
 from app.config import Settings
 from app.copilot.proposals import WorkflowPatchProposalStore
 from app.copilot.service import CopilotService
+from app.copilot.share_answers import ShareReport
 from app.copilot.tools import CopilotDataPorts
+from app.copilot.watch_tools import build_watch_tools
+from app.db.account_history import AccountHistoryStore
+from app.db.chart_lines import ChartLineStore
+from app.db.rows import readable
 from app.db.store import StateStore
 from app.domain.errors import (
     BrokerAuthError,
     BrokerRateLimitError,
     BrokerRejectedError,
     BrokerUnavailableError,
+    HistoryNotLoadedError,
     KillSwitchActiveError,
     LiveTradingDisabledError,
     OrderResolutionError,
+    OutsideTradingUnconfirmedError,
+    PauseBeforeChangeError,
+    QuantRequestError,
     RiskRejectedError,
     WorkflowDependencyConflictError,
     WorkflowRevisionConflictError,
@@ -54,17 +73,26 @@ from app.engine.risk_limits import RiskLimitsService, ensure_risk_limits_schema
 from app.engine.sleep_mode import ensure_sleep_mode_schema
 from app.engine.xray import RiskXRayService
 from app.market.gurus import GuruTracker, SecEdgarGuruTracker
+from app.market.history_backfill import HistoryBackfillService
 from app.market.smart_money_models import ensure_smart_money_schema
 from app.market.symbols import SymbolSearchItem
 from app.notifications.base import Notifier
 from app.notifications.factory import build_notifier
 from app.notifications.outbox import DurableOutboxNotifier
+from app.quant.jobs import QuantJobService
+from app.quant.queries import QuantQueries
+from app.quant.storage import ensure_quant_schema
 from app.radar.service import MarketRadarService, ensure_radar_schema
 from app.scheduler import LiveBrokerMarketDataProvider, StrategyScheduler
+from app.scheduler.account_history import AccountHistoryRecorder
 from app.scheduler.sleep_digest import SleepMorningDigestService
+from app.search.service import WebSearchService
 from app.shadow.service import ShadowArenaService, ensure_shadow_schema
+from app.watch.service import WatchService
+from app.watch.store import WatchStore
 from app.workflow.llm import LLMClient
-from app.workflow.models import OHLCVBar
+from app.workflow.models import OHLCVBar, WorkflowGraph
+from app.workflow.strategy_names import clearer_names
 
 
 def _build_default_broker(settings: Settings, store: StateStore) -> BrokerAdapter:
@@ -88,7 +116,18 @@ def _build_default_broker(settings: Settings, store: StateStore) -> BrokerAdapte
         credentials=creds,
         store=store,
         live_trading_enabled=settings.live_trading_enabled,
+        value_at_close=True,
     )
+
+
+async def _give_clearer_names(store: StateStore) -> None:
+    """Older versions named every strategy "<stock> Strategy DNA", so two could not be told apart."""
+    rows = await store.list_workflow_jsons(limit=500)
+    oldest_first = readable(reversed(rows), WorkflowGraph.model_validate_json, "workflow")
+    graphs = {graph.id: graph for graph in oldest_first}
+    for workflow_id, name in clearer_names(oldest_first).items():
+        renamed = graphs[workflow_id].model_copy(update={"name": name})
+        await store.rename_workflow(workflow_id, name=name, graph_json=renamed.model_dump_json())
 
 
 def create_app(
@@ -115,6 +154,8 @@ def create_app(
         await ensure_radar_schema(active_store)
         await ensure_shadow_schema(active_store)
         await ensure_smart_money_schema(active_store)
+        await ensure_quant_schema(active_store)
+        await _give_clearer_names(active_store)
 
         owns_notifier = notifier is None
         outbox_notifier: DurableOutboxNotifier | None = None
@@ -174,6 +215,11 @@ def create_app(
         active_guru: GuruTracker = guru_tracker or SecEdgarGuruTracker()
 
         market_data = LiveBrokerMarketDataProvider(active_broker, active_store)
+        history_backfill = HistoryBackfillService(store=active_store, history=market_data.history)
+        quant_jobs = QuantJobService(store=active_store, bars=market_data.history.bars)
+        app.state.quant = QuantServices(
+            jobs=quant_jobs, queries=QuantQueries(quant_jobs, market_data.history)
+        )
         radar_service = MarketRadarService(
             store=active_store,
             market_data=market_data,
@@ -192,6 +238,18 @@ def create_app(
             broker=active_broker,
             notifier=active_notifier,
         )
+        account_history = AccountHistoryStore(active_store, cfg.trading_mode)
+        chart_lines = ChartLineStore(active_store)
+        watch_service = WatchService(
+            store=WatchStore(active_store),
+            get_quote=active_broker.get_quote,
+            notifier=active_notifier,
+        )
+        for table in (account_history, chart_lines, watch_service.store):
+            await table.ensure_schema()
+        app.state.account_history = account_history
+        app.state.chart_lines = chart_lines
+        app.state.watch_service = watch_service
         scheduler = StrategyScheduler(
             store=active_store,
             broker=active_broker,
@@ -203,6 +261,8 @@ def create_app(
             shadow_service=shadow_service,
             sleep_digest=sleep_digest_service,
             outbox_notifier=outbox_notifier,
+            account_history=AccountHistoryRecorder(history=account_history, broker=active_broker),
+            watches=watch_service,
             heartbeat_ping_url=cfg.heartbeat_ping_url,
         )
         async def _copilot_get_daily_bars(sym: Symbol, limit: int) -> tuple[tuple[OHLCVBar, ...], str]:
@@ -237,6 +297,11 @@ def create_app(
                     return res
             return []
 
+        async def _copilot_get_strategy_shares() -> ShareReport:
+            return await strategy_share_report(app.state.container)
+
+        web_search = WebSearchService(data_dir=cfg.database_path.parent, ai=ai_hub)
+        app.state.web_search = web_search
         copilot_ports = CopilotDataPorts(
             get_quote=active_broker.get_quote,
             get_daily_bars=_copilot_get_daily_bars,
@@ -246,6 +311,10 @@ def create_app(
             list_gurus=_copilot_list_gurus,
             get_guru_holdings=_copilot_get_guru_holdings,
             resolve_symbols=_copilot_resolve_symbols,
+            get_strategy_shares=_copilot_get_strategy_shares,
+            web_search=web_search,
+            watches=watch_service,
+            actions=build_watch_tools(watch_service),
         )
         app.state.ai_hub = ai_hub
         app.state.copilot_service = CopilotService(
@@ -267,6 +336,7 @@ def create_app(
             notifier=active_notifier,
             scheduler=scheduler,
             market_data=market_data,
+            history_backfill=history_backfill,
             llm=active_llm,
             llm_default_model=cfg.llm_model,
             guru_tracker=active_guru,
@@ -274,14 +344,19 @@ def create_app(
         app.state.start_scheduler = start_scheduler
         if start_scheduler:
             await scheduler.start()
+            await history_backfill.start()
+            await quant_jobs.start()
         try:
             yield
         finally:
+            await quant_jobs.stop()
+            await history_backfill.stop()
             await scheduler.stop()
             await radar_service.stop()
             await close_smart_money_trackers(app)
             if owns_guru:
                 await active_guru.close()
+            await web_search.close()
             await ai_hub.close()
             if owns_llm and active_llm is not None:
                 await active_llm.close()
@@ -440,11 +515,42 @@ def create_app(
             content={"code": exc.code, "message": str(exc), "detail": exc.schedule_ids},
         )
 
+    @app.exception_handler(HistoryNotLoadedError)
+    async def _on_history_not_loaded(
+        _request: Request, exc: HistoryNotLoadedError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            content={"code": exc.code, "message": str(exc), "detail": exc.symbols},
+        )
+
+    @app.exception_handler(QuantRequestError)
+    async def _on_quant_request(_request: Request, exc: QuantRequestError) -> JSONResponse:
+        return JSONResponse(
+            status_code=422,
+            content={"code": exc.code, "message": str(exc), "detail": exc.detail},
+        )
+
     @app.exception_handler(OrderResolutionError)
     async def _on_order_resolution(_request: Request, exc: OrderResolutionError) -> JSONResponse:
         return JSONResponse(
             status_code=409,
             content={"code": exc.code, "message": str(exc), "detail": exc.candidates},
+        )
+
+    @app.exception_handler(OutsideTradingUnconfirmedError)
+    async def _on_outside_trading(
+        _request: Request, exc: OutsideTradingUnconfirmedError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            content={"code": exc.code, "message": str(exc), "detail": exc.stocks},
+        )
+
+    @app.exception_handler(PauseBeforeChangeError)
+    async def _on_pause_first(_request: Request, exc: PauseBeforeChangeError) -> JSONResponse:
+        return JSONResponse(
+            status_code=409, content={"code": exc.code, "message": str(exc), "detail": None}
         )
 
     @app.exception_handler(LiveTradingDisabledError)
@@ -503,6 +609,7 @@ def create_app(
     app.include_router(router)
     app.include_router(ai_router)
     app.include_router(copilot_router)
+    app.include_router(quant_router)
     app.include_router(radar_router)
     app.include_router(receipt_router)
     app.include_router(dna_router)
@@ -510,4 +617,11 @@ def create_app(
     app.include_router(shadow_router)
     app.include_router(risk_router)
     app.include_router(sleep_router)
+    app.include_router(market_calendar_router)
+    app.include_router(account_history_router)
+    app.include_router(notification_router)
+    app.include_router(chart_router)
+    app.include_router(watch_router)
+    app.include_router(agent_router)
+    app.include_router(owner_router)
     return app

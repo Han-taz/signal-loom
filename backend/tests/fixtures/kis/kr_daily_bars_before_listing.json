@@ -1,0 +1,42 @@
+{
+ "tr_id": "FHKST03010100",
+ "tr_cont": "",
+ "body": {
+  "output1": {
+   "prdy_vrss": "-11500",
+   "prdy_vrss_sign": "5",
+   "prdy_ctrt": "-3.29",
+   "stck_prdy_clpr": "349500",
+   "acml_vol": "232381",
+   "acml_tr_pbmn": "79067237500",
+   "hts_kor_isnm": "LG에너지솔루션",
+   "stck_prpr": "338000",
+   "stck_shrn_iscd": "373220",
+   "prdy_vol": "208769",
+   "stck_mxpr": "454000",
+   "stck_llam": "245000",
+   "stck_oprc": "350500",
+   "stck_hgpr": "351500",
+   "stck_lwpr": "336000",
+   "stck_prdy_oprc": "353000",
+   "stck_prdy_hgpr": "359000",
+   "stck_prdy_lwpr": "342500",
+   "askp": "338500",
+   "bidp": "338000",
+   "prdy_vrss_vol": "23612",
+   "vol_tnrt": "0.10",
+   "stck_fcam": "500",
+   "lstn_stcn": "234000000",
+   "cpfn": "1170",
+   "hts_avls": "790920",
+   "per": "-73.72",
+   "eps": "-4585.00",
+   "pbr": "3.91",
+   "itewhol_loan_rmnd_ratem name": "0.10"
+  },
+  "output2": [],
+  "rt_cd": "0",
+  "msg_cd": "MCA00000",
+  "msg1": "정상처리 되었습니다."
+ }
+}

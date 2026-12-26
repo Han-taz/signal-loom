@@ -157,7 +157,7 @@ export const STARTER_PRESETS: readonly StrategyPreset[] = [
             signal_node_id: "signal",
             sizing_mode: "percent_of_equity",
             equity_fraction: "0.05",
-            exit_on_bearish: true,
+            exit_on_bearish: true, own_shares_only: true,
           },
           ui_position: { x: 820, y: 120 },
         },
@@ -226,14 +226,14 @@ export const STARTER_PRESETS: readonly StrategyPreset[] = [
             signal_node_id: "signal",
             sizing_mode: "percent_of_equity",
             equity_fraction: "0.05",
-            exit_on_bearish: true,
+            exit_on_bearish: true, own_shares_only: true,
           },
           ui_position: { x: 820, y: 120 },
         },
         {
           id: "intent",
           type: "order_intent",
-          config: { source_node_id: "sizer", order_kind: "limit" },
+          config: { source_node_id: "sizer", order_kind: "market" },
           ui_position: { x: 1080, y: 120 },
         },
       ],
@@ -270,7 +270,7 @@ export const STARTER_PRESETS: readonly StrategyPreset[] = [
               "NASDAQ:MSFT": "0.10",
             },
             drift_threshold: "0.02",
-            order_kind: "limit",
+            order_kind: "market", own_shares_only: true,
           },
           ui_position: { x: 320, y: 120 },
         },
@@ -348,7 +348,7 @@ export const STARTER_PRESETS: readonly StrategyPreset[] = [
             signal_node_id: "ai_gate",
             sizing_mode: "percent_of_equity",
             equity_fraction: "0.05",
-            exit_on_bearish: true,
+            exit_on_bearish: true, own_shares_only: true,
           },
           ui_position: { x: 1000, y: 120 },
         },
@@ -389,7 +389,7 @@ export const STARTER_PRESETS: readonly StrategyPreset[] = [
         { id: "data", type: "ohlcv_data", config: { symbol: { exchange: "KRX", ticker: "005930" }, lookback: 40 }, ui_position: { x: 40, y: 120 } },
         { id: "rsi14", type: "indicator", config: { source_node_id: "data", indicator: "rsi", period: 14 }, ui_position: { x: 300, y: 120 } },
         { id: "signal", type: "condition_filter", config: { left_node_id: "rsi14", operator: "lte", threshold: "35", emit_direction: "bullish", else_direction: "bearish", rationale: "RSI(14) <= 35 oversold" }, ui_position: { x: 560, y: 120 } },
-        { id: "sizer", type: "position_sizer", config: { signal_node_id: "signal", sizing_mode: "percent_of_equity", equity_fraction: "0.05", exit_on_bearish: true }, ui_position: { x: 820, y: 120 } },
+        { id: "sizer", type: "position_sizer", config: { signal_node_id: "signal", sizing_mode: "percent_of_equity", equity_fraction: "0.05", exit_on_bearish: true, own_shares_only: true }, ui_position: { x: 820, y: 120 } },
         { id: "intent", type: "order_intent", config: { source_node_id: "sizer", order_kind: "market" }, ui_position: { x: 1080, y: 120 } },
       ],
       edges: [
@@ -419,7 +419,7 @@ export const STARTER_PRESETS: readonly StrategyPreset[] = [
         { id: "data", type: "ohlcv_data", config: { symbol: { exchange: "KRX", ticker: "005930" }, lookback: 40 }, ui_position: { x: 40, y: 120 } },
         { id: "bb", type: "indicator", config: { source_node_id: "data", indicator: "bollinger_pct_b", period: 20 }, ui_position: { x: 300, y: 120 } },
         { id: "signal", type: "condition_filter", config: { left_node_id: "bb", operator: "lte", threshold: "0.20", emit_direction: "bullish", else_direction: "bearish", rationale: "Bollinger %B <= 0.20" }, ui_position: { x: 560, y: 120 } },
-        { id: "sizer", type: "position_sizer", config: { signal_node_id: "signal", sizing_mode: "percent_of_equity", equity_fraction: "0.05", exit_on_bearish: true }, ui_position: { x: 820, y: 120 } },
+        { id: "sizer", type: "position_sizer", config: { signal_node_id: "signal", sizing_mode: "percent_of_equity", equity_fraction: "0.05", exit_on_bearish: true, own_shares_only: true }, ui_position: { x: 820, y: 120 } },
         { id: "intent", type: "order_intent", config: { source_node_id: "sizer", order_kind: "market" }, ui_position: { x: 1080, y: 120 } },
       ],
       edges: [
@@ -449,8 +449,8 @@ export const STARTER_PRESETS: readonly StrategyPreset[] = [
         { id: "data", type: "ohlcv_data", config: { symbol: { exchange: "NASDAQ", ticker: "NVDA" }, lookback: 60 }, ui_position: { x: 40, y: 120 } },
         { id: "macd", type: "indicator", config: { source_node_id: "data", indicator: "macd_hist", period: 12 }, ui_position: { x: 300, y: 120 } },
         { id: "signal", type: "condition_filter", config: { left_node_id: "macd", operator: "gt", threshold: "0", emit_direction: "bullish", else_direction: "bearish", rationale: "MACD(12/26/9) histogram > 0" }, ui_position: { x: 560, y: 120 } },
-        { id: "sizer", type: "position_sizer", config: { signal_node_id: "signal", sizing_mode: "percent_of_equity", equity_fraction: "0.05", exit_on_bearish: true }, ui_position: { x: 820, y: 120 } },
-        { id: "intent", type: "order_intent", config: { source_node_id: "sizer", order_kind: "limit" }, ui_position: { x: 1080, y: 120 } },
+        { id: "sizer", type: "position_sizer", config: { signal_node_id: "signal", sizing_mode: "percent_of_equity", equity_fraction: "0.05", exit_on_bearish: true, own_shares_only: true }, ui_position: { x: 820, y: 120 } },
+        { id: "intent", type: "order_intent", config: { source_node_id: "sizer", order_kind: "market" }, ui_position: { x: 1080, y: 120 } },
       ],
       edges: [
         { id: "e-m-1", source: "data", target: "macd" },
@@ -479,8 +479,8 @@ export const STARTER_PRESETS: readonly StrategyPreset[] = [
         { id: "data", type: "ohlcv_data", config: { symbol: { exchange: "NASDAQ", ticker: "NVDA" }, lookback: 40 }, ui_position: { x: 40, y: 120 } },
         { id: "dc_high", type: "indicator", config: { source_node_id: "data", indicator: "donchian_high", period: 20 }, ui_position: { x: 300, y: 180 } },
         { id: "signal", type: "condition_filter", config: { left_node_id: "data", left_field: "latest_close", operator: "gt", right_node_id: "dc_high", right_field: "value", emit_direction: "bullish", else_direction: "bearish", rationale: "Close > 20-day Donchian high" }, ui_position: { x: 560, y: 120 } },
-        { id: "sizer", type: "position_sizer", config: { signal_node_id: "signal", sizing_mode: "percent_of_equity", equity_fraction: "0.05", exit_on_bearish: true }, ui_position: { x: 820, y: 120 } },
-        { id: "intent", type: "order_intent", config: { source_node_id: "sizer", order_kind: "limit" }, ui_position: { x: 1080, y: 120 } },
+        { id: "sizer", type: "position_sizer", config: { signal_node_id: "signal", sizing_mode: "percent_of_equity", equity_fraction: "0.05", exit_on_bearish: true, own_shares_only: true }, ui_position: { x: 820, y: 120 } },
+        { id: "intent", type: "order_intent", config: { source_node_id: "sizer", order_kind: "market" }, ui_position: { x: 1080, y: 120 } },
       ],
       edges: [
         { id: "e-t-1", source: "data", target: "dc_high" },
@@ -548,7 +548,7 @@ export const STARTER_PRESETS: readonly StrategyPreset[] = [
               "NASDAQ:QQQ": "0.10",
             },
             drift_threshold: "0.02",
-            order_kind: "limit",
+            order_kind: "market", own_shares_only: true,
           },
           ui_position: { x: 320, y: 120 },
         },
@@ -583,7 +583,7 @@ export const STARTER_PRESETS: readonly StrategyPreset[] = [
           config: {
             target_weights: { "AMEX:VOO": "0.10", "NASDAQ:TLT": "0.10" },
             drift_threshold: "0.02",
-            order_kind: "limit",
+            order_kind: "market", own_shares_only: true,
           },
           ui_position: { x: 320, y: 120 },
         },
@@ -620,7 +620,7 @@ export const STARTER_PRESETS: readonly StrategyPreset[] = [
               "NYSE:O": "0.10",
             },
             drift_threshold: "0.02",
-            order_kind: "limit",
+            order_kind: "market", own_shares_only: true,
           },
           ui_position: { x: 320, y: 120 },
         },
@@ -658,7 +658,7 @@ export const STARTER_PRESETS: readonly StrategyPreset[] = [
               "KRX:360750": "0.10",
             },
             drift_threshold: "0.02",
-            order_kind: "market",
+            order_kind: "market", own_shares_only: true,
           },
           ui_position: { x: 320, y: 120 },
         },
@@ -674,23 +674,6 @@ export const STARTER_PRESETS: readonly StrategyPreset[] = [
 ];
 
 export const STRATEGY_PRESETS: readonly StrategyPreset[] = [...STARTER_PRESETS, ...STRATEGY_LIBRARY];
-
-function indexSamples() {
-  const series = new Map<string, { currency: StrategyPreset["currency"]; bars: OHLCVBar[] }>();
-  for (const preset of STRATEGY_PRESETS) {
-    for (const bar of preset.sampleBars) {
-      const key = `${bar.symbol.exchange}:${bar.symbol.ticker}`;
-      if (series.has(key)) continue;
-      series.set(key, {
-        currency: preset.currency,
-        bars: preset.sampleBars.filter(({ symbol }) => `${symbol.exchange}:${symbol.ticker}` === key),
-      });
-    }
-  }
-  return series;
-}
-
-const samples = indexSamples();
 
 export function resolveGraphSymbols(nodes: readonly StrategyFlowNode[]) {
   const byKey = new Map<string, { exchange: "KRX" | "NXT" | "NASDAQ" | "NYSE" | "AMEX"; ticker: string }>();
@@ -709,6 +692,10 @@ export function resolveGraphSymbols(nodes: readonly StrategyFlowNode[]) {
         if (!parsed.success) return null;
         byKey.set(`${parsed.data.exchange}:${parsed.data.ticker}`, parsed.data);
       }
+    } else if (nodeType === "universe_rank") {
+      const parsed = SymbolSchema.array().min(1).safeParse(config.symbols);
+      if (!parsed.success) return null;
+      for (const symbol of parsed.data) byKey.set(`${symbol.exchange}:${symbol.ticker}`, symbol);
     }
   }
   if (!byKey.size) return null;
@@ -719,52 +706,4 @@ export function resolveGraphSymbols(nodes: readonly StrategyFlowNode[]) {
     currency = nextCurrency;
   }
   return currency ? { symbols: [...byKey.values()], keys: [...byKey.keys()], currency } : null;
-}
-
-export function resolveSamples(nodes: readonly StrategyFlowNode[]) {
-  const symbols = new Set<string>();
-  for (const { data: { nodeType, config } } of nodes) {
-    if (nodeType === "ohlcv_data") {
-      const symbol = SymbolSchema.safeParse(config.symbol);
-      if (!symbol.success) return null;
-      symbols.add(`${symbol.data.exchange}:${symbol.data.ticker}`);
-    } else if (nodeType === "rebalance_allocator") {
-      const weights = config.target_weights;
-      if (!weights || typeof weights !== "object" || !Object.keys(weights).length) return null;
-      for (const key of Object.keys(weights)) symbols.add(key);
-    }
-  }
-  const bars: OHLCVBar[] = [];
-  let currency: StrategyPreset["currency"] | undefined;
-  for (const symbol of symbols) {
-    const series = samples.get(symbol);
-    if (!series || (currency && currency !== series.currency)) return null;
-    currency = series.currency;
-    bars.push(...series.bars);
-  }
-  return currency ? { symbols: [...symbols], bars, currency } : null;
-}
-
-const starterSymbols = new Set(STARTER_PRESETS.flatMap(({ sampleBars: bars }) =>
-  bars.map(({ symbol }) => `${symbol.exchange}:${symbol.ticker}`)));
-
-/** Whether every stock is one the starters ship samples for. */
-export function usesStarterSamples(nodes: readonly StrategyFlowNode[]): boolean {
-  return resolveSamples(nodes)?.symbols.every((symbol) => starterSymbols.has(symbol)) ?? false;
-}
-
-/** The API serves at most this many daily bars. */
-const MAX_DAILY_BARS = 365;
-
-/** Real daily bars to replay: enough history for the longest rule to become ready, plus days to trade. */
-export function replayDays(nodes: readonly StrategyFlowNode[]): number {
-  const lookbacks = nodes.map(({ data: { config } }) => typeof config.lookback === "number" ? config.lookback : 0);
-  return Math.min(MAX_DAILY_BARS, Math.max(120, ...lookbacks.map((bars) => bars + 60)));
-}
-
-/** The shipped preset whose blocks and settings are exactly those of `graph`. */
-export function matchingPreset(graph: WorkflowGraph): StrategyPreset | undefined {
-  const rules = ({ nodes }: WorkflowGraph) => JSON.stringify(nodes.map(({ id, type, config }) => [id, type, config]));
-  const wanted = rules(graph);
-  return STRATEGY_PRESETS.find((preset) => rules(preset.graph) === wanted);
 }

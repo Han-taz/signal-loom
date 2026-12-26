@@ -132,6 +132,8 @@ class RiskXRayReport(BaseModel):
     correlation_min_overlap_days: int = Field(default=20, ge=2)
     warnings_ko: tuple[str, ...] = ()
     warnings_en: tuple[str, ...] = ()
+    # Dollars of a paper account that no holding uses. They are left out of every number above.
+    idle_paper_usd: Decimal | None = None
 
     @field_validator("as_of_utc")
     @classmethod

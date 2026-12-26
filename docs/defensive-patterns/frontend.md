@@ -7,14 +7,14 @@ Review checks for `frontend/` Next.js dashboard and `@xyflow/react` strategy stu
 - **Defect prevented:** Slow responses from an earlier balance/order poll arriving after a newer WebSocket update and reverting the UI to stale numbers.
 - **Review check:** Cancel in-flight fetches with `AbortController` on unmount/parameter change, and ignore responses older than the latest sequence number or server timestamp.
 - **Kill Switch:** Invalidate and abort outstanding polls before a mutation. Skip polling until it settles. Block manual orders and non-dry-run schedule starts when trading is halted, pending confirmation or unverified. A failed mutation must not flip the last confirmed state.
-- **Halt stays available:** Offer a halt whenever the status is unknown, unverified or not yet loaded. Only a resume requires a verified status.
+- **Halt stays available:** Offer a halt whenever the status is unknown, unverified or not yet loaded. Offer a resume then too, or an unreadable status traps the owner in a halt. Its dialog says that the state is unknown, and the screen says running only after the server confirms it.
 
 ## Keep one order key until the outcome is known
 
 - **Defect prevented:** A second click after a timeout buys twice, or a replayed rejection appears as a success.
 - **Review check:**
-  - Every order screen sends its intent through `reuseUnresolvedIntent()` or an equivalent draft key, and calls `settleIntent()` only for a known outcome (`frontend/src/lib/order-status.ts`).
-  - A 2xx response is not a success by itself. Check the record for `rejected`, `unknown_submit`, and `pending_submit` before you show one.
+  - No screen posts an order. It calls `openTicket`, and `OrderDesk` keeps the key until the outcome is known (`frontend/src/lib/trading/order-desk.ts`).
+  - A 2xx response is not a success by itself. Check the record for `rejected`, `cancelled`, `unknown_submit`, and `pending_submit` before you show one (`frontend/src/lib/order-status.ts`).
 
 ## Make TradingMode (PAPER vs LIVE) and Kill Switch unmistakable
 

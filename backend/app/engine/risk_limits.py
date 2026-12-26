@@ -19,6 +19,7 @@ from app.engine.xray_models import (
     RiskLimitsUpdateRequest,
 )
 from app.notifications.base import AlertEvent, AlertSeverity, CompositeNotifier, Notifier
+from app.notifications.wording import MODE_WORD
 
 DEFAULT_USDKRW_RATE = Decimal("1380")
 MIN_LOOSENING_REASON_LEN = 4
@@ -360,8 +361,8 @@ class RiskLimitsService:
                 AlertEvent(
                     kind="risk_limits_loosened",
                     severity=AlertSeverity.WARNING,
-                    title=f"Risk limits loosened ({self._mode.value.upper()})",
-                    message=cleaned_reason,
+                    title=f"{MODE_WORD[self._mode]} 위험 한도를 넓힘",
+                    message=f"적은 이유: {cleaned_reason}",
                     details={
                         "mode": self._mode.value,
                         "changed_fields": ",".join(changed_fields),
@@ -424,8 +425,8 @@ class RiskLimitsService:
                 AlertEvent(
                     kind="risk_limits_loosened",
                     severity=AlertSeverity.WARNING,
-                    title=f"Risk limits reset to looser defaults ({self._mode.value.upper()})",
-                    message=cleaned_reason,
+                    title=f"{MODE_WORD[self._mode]} 위험 한도를 더 넓은 기본값으로 되돌림",
+                    message=f"적은 이유: {cleaned_reason}",
                     details={
                         "mode": self._mode.value,
                         "changed_fields": ",".join(changed_fields),

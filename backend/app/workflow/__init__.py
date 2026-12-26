@@ -3,7 +3,9 @@
 Importing this package registers all built-in deterministic nodes in NODE_REGISTRY (B.4).
 """
 
+from app.workflow import formula_condition as _formula_nodes  # noqa: F401
 from app.workflow import nodes as _builtin_nodes  # noqa: F401
+from app.workflow import universe_rank as _rank_nodes  # noqa: F401
 from app.workflow.models import (
     ExecutionPolicy,
     NodeOutput,

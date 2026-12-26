@@ -7,7 +7,6 @@ import {
 } from "@/lib/schemas";
 import {
   EquityPointSchema,
-  OHLCVBarSchema,
   SimulatedFillSchema,
 } from "@/lib/workflow-schemas";
 
@@ -106,19 +105,6 @@ export const DisclosureTradeAuditSchema = z.object({
   reason: z.string().default(""),
 });
 export type DisclosureTradeAudit = z.infer<typeof DisclosureTradeAuditSchema>;
-
-export const DisclosureTimeMachineRequestSchema = z.object({
-  events: z.array(SmartMoneyEventSchema).min(1).max(25),
-  horizon_days: z.number().int().min(5).max(730).default(90),
-  bars: z.array(OHLCVBarSchema).optional(),
-  benchmark_bars: z.array(OHLCVBarSchema).optional(),
-  initial_cash_krw: DecimalStringSchema.optional(),
-  initial_cash_usd: DecimalStringSchema.optional(),
-  run_id: z.string().min(1).max(64).optional(),
-});
-export type DisclosureTimeMachineRequest = z.infer<
-  typeof DisclosureTimeMachineRequestSchema
->;
 
 export const DisclosureTimeMachineResultSchema = z.object({
   run_id: z.string().min(1),

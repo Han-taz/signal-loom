@@ -54,8 +54,8 @@ def get_order_tr_id(mode: TradingMode, exchange: Exchange, side: OrderSide) -> s
 
     if exchange.is_domestic_kr:
         if mode == TradingMode.PAPER:
-            return "VTTC0802U" if side == OrderSide.BUY else "VTTC0801U"
-        return "TTTC0802U" if side == OrderSide.BUY else "TTTC0801U"
+            return "VTTC0012U" if side == OrderSide.BUY else "VTTC0011U"
+        return "TTTC0012U" if side == OrderSide.BUY else "TTTC0011U"
 
     # US equities
     if mode == TradingMode.PAPER:
@@ -68,7 +68,7 @@ def get_cancel_tr_id(mode: TradingMode, exchange: Exchange) -> str:
     if mode not in {TradingMode.PAPER, TradingMode.LIVE}:
         raise ValueError(f"KISAdapter supports PAPER or LIVE only, got {mode!r}")
     if exchange.is_domestic_kr:
-        return "VTTC0803U" if mode == TradingMode.PAPER else "TTTC0803U"
+        return "VTTC0013U" if mode == TradingMode.PAPER else "TTTC0013U"
     return "VTTT1004U" if mode == TradingMode.PAPER else "TTTT1004U"
 
 
@@ -88,3 +88,10 @@ def get_order_fills_tr_id(mode: TradingMode, *, overseas: bool) -> str:
     if overseas:
         return "VTTS3035R" if mode == TradingMode.PAPER else "TTTS3035R"
     return "VTTC0081R" if mode == TradingMode.PAPER else "TTTC0081R"
+
+
+def get_order_capacity_tr_id(mode: TradingMode) -> str:
+    """Return the exact KIS overseas order-capacity inquiry TR ID."""
+    if mode not in {TradingMode.PAPER, TradingMode.LIVE}:
+        raise ValueError(f"KISAdapter supports PAPER or LIVE only, got {mode!r}")
+    return "VTTS3007R" if mode == TradingMode.PAPER else "TTTS3007R"

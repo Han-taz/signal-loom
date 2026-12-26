@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
 from app.api.routes import AppContainer, get_container
-from app.domain.models import AccountSnapshot
+from app.domain.models import AccountSnapshot, Currency
 from app.engine.risk_limits import RiskLimitsService, RiskLimitValidationError
 from app.engine.risk_state import AccountRiskHydrator, compute_open_order_exposure
 from app.engine.xray import RiskXRayService
@@ -25,6 +25,7 @@ from app.engine.xray_models import (
     RiskXRayReport,
 )
 from app.notifications.base import AlertEvent, AlertSeverity
+from app.notifications.wording import MODE_WORD
 
 router = APIRouter(prefix="/api/v1/risk", tags=["risk"])
 
@@ -91,11 +92,14 @@ async def preview_order_risk(
     xray = _resolve_xray_service(request, container)
     snapshot = await _get_hydrated_snapshot(container)
     kill_switch = await container.store.get_kill_switch()
-    open_exposure = await compute_open_order_exposure(container.store)
+    open_exposure = await compute_open_order_exposure(
+        container.store, mode=container.mode, now_utc=datetime.now(UTC)
+    )
     return await xray.preview_order(
         snapshot,
         body,
         kill_switch=kill_switch,
+        mode=container.mode,
         open_exposure=open_exposure,
     )
 
@@ -109,7 +113,9 @@ async def calculate_loss_budget(
     await _resolve_limits_service(request, container)
     xray = _resolve_xray_service(request, container)
     snapshot = await _get_hydrated_snapshot(container)
-    open_exposure = await compute_open_order_exposure(container.store)
+    open_exposure = await compute_open_order_exposure(
+        container.store, mode=container.mode, now_utc=datetime.now(UTC)
+    )
     return xray.calculate_loss_budget(
         snapshot,
         body,
@@ -190,8 +196,8 @@ async def reset_high_water_mark(
         AlertEvent(
             kind="hwm_reset",
             severity=AlertSeverity.WARNING,
-            title=f"Account high-water mark reset ({body.currency.value})",
-            message=body.reason.strip(),
+            title=f"{MODE_WORD[container.mode]} 계좌 최고점을 다시 잡음 ({'원화' if body.currency == Currency.KRW else '달러'})",
+            message=f"적은 이유: {body.reason.strip()}",
             details={
                 "mode": container.mode.value,
                 "currency": body.currency.value,

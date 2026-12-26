@@ -116,6 +116,8 @@ export const RiskXRayReportSchema = z.object({
   correlation_min_overlap_days: z.number().int().positive(),
   warnings_ko: z.array(z.string()),
   warnings_en: z.array(z.string()),
+  /** Paper dollars that no holding uses, left out of every number. Absent on older servers. */
+  idle_paper_usd: DecimalStringSchema.nullish(),
 });
 export type RiskXRayReport = z.infer<typeof RiskXRayReportSchema>;
 

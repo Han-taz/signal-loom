@@ -1,0 +1,23 @@
+{
+ "tr_id": "VTTS3012R",
+ "tr_cont": "E",
+ "body": {
+  "ctx_area_fk200": "",
+  "ctx_area_nk200": "",
+  "output1": [],
+  "output2": {
+   "frcr_pchs_amt1": "0.00000",
+   "ovrs_rlzt_pfls_amt": "0.00000",
+   "ovrs_tot_pfls": "0.00000",
+   "rlzt_erng_rt": "0.00000000",
+   "tot_evlu_pfls_amt": "0.00000000",
+   "tot_pftrt": "0.00000000",
+   "frcr_buy_amt_smtl1": "0.000000",
+   "ovrs_rlzt_pfls_amt2": "0.00000",
+   "frcr_buy_amt_smtl2": "0.000000"
+  },
+  "rt_cd": "0",
+  "msg_cd": "70070000",
+  "msg1": "모의투자 조회할 내역(자료)이 없습니다."
+ }
+}

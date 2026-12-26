@@ -6,17 +6,22 @@ import asyncio
 import contextlib
 import json
 import logging
+import time
 import uuid
 from collections.abc import Sequence
-from datetime import UTC, datetime, time, timedelta
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from datetime import time as clock_time
 from decimal import Decimal
 from typing import Literal, Protocol, cast, runtime_checkable
 from zoneinfo import ZoneInfo
 
+from app.db.rows import readable
 from app.db.store import StateStore
 from app.domain.errors import BrokerRateLimitError, BrokerUnavailableError
 from app.domain.models import Symbol, TradingMode
 from app.domain.receipts import EvidenceSnapshot
+from app.engine.market_calendar import is_trading_day
 from app.market.symbols import SYMBOL_CATALOG
 from app.notifications.base import AlertEvent, AlertSeverity, CompositeNotifier, Notifier
 from app.notifications.outbox import DurableOutboxNotifier
@@ -25,6 +30,7 @@ from app.radar.models import (
     RadarBriefingDeliveryResult,
     RadarBriefingResponse,
     RadarMarketFilter,
+    RadarScanProgress,
     RadarScanScope,
     RadarScanStatus,
     RadarScanSummary,
@@ -33,6 +39,7 @@ from app.radar.models import (
     RadarSignalKind,
 )
 from app.radar.scoring import (
+    RSI_PERIOD,
     format_pct_str,
     popular_rank_for,
     score_symbol_bars,
@@ -44,16 +51,41 @@ from app.radar.spillover import (
     evaluate_us_kr_spillover,
 )
 from app.workflow.models import OHLCVBar
+from app.workflow.warmup import settling_bars
 
 logger = logging.getLogger(__name__)
 
 KR_TZ = ZoneInfo("Asia/Seoul")
 US_TZ = ZoneInfo("America/New_York")
 
-_KR_BRIEFING_START = time(8, 30)
-_KR_BRIEFING_END = time(9, 0)
-_US_BRIEFING_START = time(8, 30)
-_US_BRIEFING_END = time(9, 30)
+_SCAN_GRACE_SECONDS = 2
+
+
+@dataclass(frozen=True)
+class _BriefingPlan:
+    """Local times of one market's automatic scan and pre-open briefing."""
+
+    market: Literal["kr", "us"]
+    session_key: str
+    title_ko: str
+    briefing_market: RadarMarketFilter
+    tz: ZoneInfo
+    scan_from: clock_time
+    start: clock_time
+    latest: clock_time
+    end: clock_time
+
+
+_BRIEFING_PLANS = (
+    _BriefingPlan(
+        "kr", "kr_preopen", "국장 모닝 레이더 브리핑", "all", KR_TZ,
+        clock_time(8, 0), clock_time(8, 30), clock_time(8, 55), clock_time(9, 0),
+    ),
+    _BriefingPlan(
+        "us", "us_preopen", "미장 개장 전 레이더 브리핑", "us", US_TZ,
+        clock_time(8, 0), clock_time(8, 30), clock_time(9, 25), clock_time(9, 30),
+    ),
+)  # fmt: skip
 
 RADAR_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS radar_scans (
@@ -140,6 +172,28 @@ def _rows_to_ohlcv_bars(rows: list[dict[str, str | int]]) -> tuple[OHLCVBar, ...
     )
 
 
+# Reads from the store take no time, so the first few symbols say nothing about the rest.
+# Stored symbols pass at once and the broker answers about one a second, so the pace so far says
+# little. The time left comes from the last symbols only.
+_ETA_SYMBOLS = 5
+
+
+def _progress(
+    scope: RadarScanScope, total: int, seconds_at: Sequence[float]
+) -> RadarScanProgress:
+    """`seconds_at` holds the start of the scan and the end of each finished symbol."""
+    done = len(seconds_at) - 1
+    known = done >= _ETA_SYMBOLS
+    return RadarScanProgress(
+        scope=scope,
+        done=done,
+        total=total,
+        eta_seconds=round((seconds_at[-1] - seconds_at[-1 - _ETA_SYMBOLS]) / _ETA_SYMBOLS * (total - done))
+        if known
+        else None,
+    )
+
+
 def build_default_tier1_symbols() -> tuple[Symbol, ...]:
     """Curated Tier-1 scan universe: all US bellwethers, KR spillover targets, and top popular symbols."""
     ordered: dict[str, Symbol] = {}
@@ -185,7 +239,7 @@ class MarketRadarService:
         mode: TradingMode = TradingMode.PAPER,
         paper_fetch_delay_seconds: Decimal = Decimal("0.55"),
         rate_limit_cooldown_seconds: int = 300,
-        bar_limit: int = 60,
+        bar_limit: int = settling_bars("rsi", RSI_PERIOD),
         tier1_symbols: Sequence[Symbol] | None = None,
         catalog_symbols: Sequence[Symbol] | None = None,
     ) -> None:
@@ -204,6 +258,7 @@ class MarketRadarService:
         self._briefing_lock = asyncio.Lock()
         self._active_scan_task: asyncio.Task[RadarScanSummary] | None = None
         self._rate_limit_cooldown_until_utc: datetime | None = None
+        self._progress: RadarScanProgress | None = None
 
     @property
     def store(self) -> StateStore:
@@ -267,6 +322,7 @@ class MarketRadarService:
         *,
         scope: RadarScanScope = "tier1",
         refresh: bool = False,
+        now_utc: datetime | None = None,
     ) -> RadarScanTriggerResponse:
         """Start an async scan task or coalesce duplicate clicks while a scan is active."""
         if self.is_scanning:
@@ -277,7 +333,7 @@ class MarketRadarService:
                 message="스캔이 이미 진행 중입니다. 완료 후 최신 브리핑이 반영됩니다.",
             )
         task = asyncio.create_task(
-            self.run_scan(scope=scope, refresh=refresh),
+            self.run_scan(scope=scope, refresh=refresh, now_utc=now_utc),
             name=f"signalloom-radar-scan-{scope}",
         )
         self._active_scan_task = task
@@ -307,6 +363,14 @@ class MarketRadarService:
     ) -> RadarScanSummary:
         """Run a single-flight incremental Market Radar scan with fail-soft rate-limit fallback."""
         await self.ensure_ready()
+        try:
+            return await self._run_scan(scope=scope, refresh=refresh, now_utc=now_utc)
+        finally:
+            self._progress = None
+
+    async def _run_scan(
+        self, *, scope: RadarScanScope, refresh: bool, now_utc: datetime | None
+    ) -> RadarScanSummary:
         async with self._scan_lock:
             now = (now_utc or datetime.now(UTC)).astimezone(UTC)
             scan_id = f"radar-{now.strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:8]}"
@@ -327,7 +391,10 @@ class MarketRadarService:
             if in_cooldown:
                 rate_limited = True
 
+            seconds_at: list[float] = []
             for sym in universe:
+                seconds_at.append(time.monotonic())
+                self._progress = _progress(scope, len(universe), seconds_at)
                 bars: tuple[OHLCVBar, ...] = ()
                 if in_cooldown:
                     rows = await self._store.list_daily_bars(
@@ -553,6 +620,7 @@ class MarketRadarService:
                 generated_at_utc=now,
                 scan=None,
                 is_scanning=self.is_scanning,
+                progress=self._progress,
                 bellwethers=(),
                 signals=(),
                 total_signals=0,
@@ -601,12 +669,17 @@ class MarketRadarService:
             sig_rows = await cur.fetchall()
 
         all_matching = sort_radar_signals(
-            RadarSignal.model_validate_json(str(r["payload_json"])) for r in sig_rows
+            readable(
+                [str(r["payload_json"]) for r in sig_rows],
+                RadarSignal.model_validate_json,
+                "radar signal",
+            )
         )
         return RadarBriefingResponse(
             generated_at_utc=now,
             scan=scan_summary,
             is_scanning=self.is_scanning,
+            progress=self._progress,
             bellwethers=bellwethers,
             signals=tuple(all_matching[:bounded_limit]),
             total_signals=len(all_matching),
@@ -618,8 +691,18 @@ class MarketRadarService:
         title: str,
         briefing: RadarBriefingResponse,
         now_utc: datetime,
+        fresh_since: datetime | None = None,
     ) -> AlertEvent:
         lines: list[str] = []
+        if briefing.scan is None:
+            lines.append("아직 끝난 시장 스캔이 없습니다.")
+        else:
+            scanned = briefing.scan.started_at_utc
+            old = fresh_since is not None and scanned < fresh_since
+            lines.append(
+                f"스캔 시각: {scanned.astimezone(KR_TZ):%Y-%m-%d %H:%M} KST"
+                + (" (오늘 스캔이 끝나지 않아 이전 결과입니다)" if old else "")
+            )
         if briefing.bellwethers:
             top_bw = briefing.bellwethers[:4]
             bw_summary = ", ".join(
@@ -678,59 +761,68 @@ class MarketRadarService:
         await conn.commit()
         return cur.rowcount == 1
 
+    async def _run_session_scan(
+        self, plan: _BriefingPlan, local: datetime, now_utc: datetime
+    ) -> bool:
+        """Start the session's one automatic scan. True when no scan is still running."""
+        if await self._claim_delivery(
+            session_key=f"{plan.market}_scan",
+            trading_date=local.date().isoformat(),
+            scan_id=None,
+            signals_count=0,
+            delivered_at_utc=now_utc,
+        ):
+            self.trigger_background_scan(scope="tier1", now_utc=now_utc)
+        task = self._active_scan_task
+        if task is not None:
+            # A scan served from stored bars ends at once. A longer one must not hold the scheduler.
+            await asyncio.wait({task}, timeout=_SCAN_GRACE_SECONDS)
+        return not self.is_scanning
+
     async def tick_scheduled_work(
         self,
         *,
         now_utc: datetime | None = None,
     ) -> list[str]:
-        """Deliver DST-aware 08:30 KST and 08:30 ET pre-market briefings once per session date."""
+        """Scan once before each session, then deliver its 08:30 local briefing once.
+
+        A briefing waits for a running scan until shortly before the open. After that it goes out
+        with the last finished scan, and its text says when that scan ran.
+        """
         await self.ensure_ready()
         now = (now_utc or datetime.now(UTC)).astimezone(UTC)
         delivered_sessions: list[str] = []
 
         async with self._briefing_lock:
-            # 1. KR Pre-Open Briefing: 08:30 <= KST < 09:00 on weekdays
-            kr_local = now.astimezone(KR_TZ)
-            if kr_local.weekday() < 5 and _KR_BRIEFING_START <= kr_local.time() < _KR_BRIEFING_END:
-                kr_date = kr_local.date().isoformat()
-                briefing = await self.get_latest_briefing(market="all", limit=5, now_utc=now)
+            for plan in _BRIEFING_PLANS:
+                local = now.astimezone(plan.tz)
+                if not plan.scan_from <= local.time() < plan.end:
+                    continue
+                if not is_trading_day(plan.market, local.date()):
+                    continue
+                scan_ready = await self._run_session_scan(plan, local, now)
+                if local.time() < plan.start or not (scan_ready or local.time() >= plan.latest):
+                    continue
+                trading_date = local.date().isoformat()
+                briefing = await self.get_latest_briefing(
+                    market=plan.briefing_market, limit=5, now_utc=now
+                )
                 claimed = await self._claim_delivery(
-                    session_key="kr_preopen",
-                    trading_date=kr_date,
+                    session_key=plan.session_key,
+                    trading_date=trading_date,
                     scan_id=briefing.scan.scan_id if briefing.scan else None,
                     signals_count=briefing.total_signals,
                     delivered_at_utc=now,
                 )
                 if claimed:
                     event = self._format_briefing_alert(
-                        title=f"국장 모닝 레이더 브리핑 ({kr_date} 08:30 KST)",
+                        title=f"{plan.title_ko} ({trading_date} 08:30 {local.tzname()})",
                         briefing=briefing,
                         now_utc=now,
+                        fresh_since=datetime.combine(local.date(), plan.scan_from, tzinfo=plan.tz),
                     )
                     await self._notifier.send(event)
-                    delivered_sessions.append(f"kr_preopen:{kr_date}")
-
-            # 2. US Pre-Open Briefing: 08:30 <= ET < 09:30 on weekdays (DST-aware via ZoneInfo)
-            us_local = now.astimezone(US_TZ)
-            if us_local.weekday() < 5 and _US_BRIEFING_START <= us_local.time() < _US_BRIEFING_END:
-                us_date = us_local.date().isoformat()
-                briefing = await self.get_latest_briefing(market="us", limit=5, now_utc=now)
-                claimed = await self._claim_delivery(
-                    session_key="us_preopen",
-                    trading_date=us_date,
-                    scan_id=briefing.scan.scan_id if briefing.scan else None,
-                    signals_count=briefing.total_signals,
-                    delivered_at_utc=now,
-                )
-                if claimed:
-                    tz_abbr = us_local.tzname() or "ET"
-                    event = self._format_briefing_alert(
-                        title=f"미장 개장 전 레이더 브리핑 ({us_date} 08:30 {tz_abbr})",
-                        briefing=briefing,
-                        now_utc=now,
-                    )
-                    await self._notifier.send(event)
-                    delivered_sessions.append(f"us_preopen:{us_date}")
+                    delivered_sessions.append(f"{plan.session_key}:{trading_date}")
 
         return delivered_sessions
 

@@ -34,6 +34,7 @@ from app.domain.models import (
     Symbol,
     TradingMode,
 )
+from app.domain.receipts import ExecutionChannel, ReasonCode
 from app.engine.execution import ExecutionEngine
 from app.engine.risk import RiskManager
 from app.notifications.base import AlertEvent
@@ -465,5 +466,33 @@ async def test_pending_approval_approve_reject_expiry_and_kill_switch_guards(
         assert rejected.status == ApprovalStatus.REJECTED
         assert rejected.decision_reason == "skip today"
         assert len(broker.submitted) == 1
+    finally:
+        await store.close()
+
+
+@pytest.mark.parametrize(
+    ("channel", "reason"),
+    [
+        (None, ReasonCode.MANUAL_ORDER),
+        (ExecutionChannel.SCHEDULER, ReasonCode.CONDITION_MET),
+        (ExecutionChannel.APPROVAL_FLOW, ReasonCode.APPROVAL_APPROVED),
+    ],
+)
+async def test_the_receipt_says_who_wanted_the_order(
+    tmp_path: Path, channel: ExecutionChannel | None, reason: ReasonCode
+) -> None:
+    store = StateStore(tmp_path / "channel.db")
+    await store.open()
+    try:
+        engine = ExecutionEngine(broker=FakeBroker(), risk_manager=_risk_manager(), store=store)
+        order = await (
+            engine.process_intent(_intent(), now_utc=KRX_OPEN_UTC)
+            if channel is None
+            else engine.process_intent(_intent(), now_utc=KRX_OPEN_UTC, channel=channel)
+        )
+        (receipt,) = await store.list_receipts(limit=5)
+        assert receipt.order_idempotency_key == order.idempotency_key
+        assert receipt.primary_reason_code == reason
+        assert receipt.channel == (channel or ExecutionChannel.MANUAL_UI)
     finally:
         await store.close()

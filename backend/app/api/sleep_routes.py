@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import sqlite3
 from datetime import UTC, datetime
 from typing import Protocol
 from uuid import uuid4
@@ -21,6 +23,8 @@ from app.engine.sleep_mode import (
 )
 from app.notifications.base import Notifier
 from app.scheduler.sleep_digest import SleepMorningDigestService
+
+logger = logging.getLogger(__name__)
 
 
 class SleepRouteContainer(Protocol):
@@ -64,8 +68,15 @@ async def _build_status_response(
 async def get_sleep_mode_status(
     container: SleepRouteContainer = Depends(get_sleep_container),  # noqa: B008
 ) -> SleepModeStatusResponse:
-    sleep_store = SleepModeStore(container.store)
-    return await _build_status_response(sleep_store)
+    try:
+        return await _build_status_response(SleepModeStore(container.store))
+    except (sqlite3.Error, ValueError) as exc:
+        logger.exception("Stored sleep mode settings are unreadable")
+        # Orders fail closed on the same read, so a caller must show "unknown", never "off".
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Sleep mode state is unknown: its stored settings could not be read.",
+        ) from exc
 
 
 @router.post("", response_model=SleepModeStatusResponse)

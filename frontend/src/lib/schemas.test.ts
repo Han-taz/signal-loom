@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { computePositionMetrics, formatMoney } from "@/lib/format";
+import { computePositionMetrics, formatAmount } from "@/lib/format";
 import {
   OrderIntentRequestSchema,
   SystemStatusSchema,
@@ -60,8 +60,8 @@ describe("Zod wire schemas (D.1)", () => {
 
 describe("Exact decimal formatting without float drift (G.6)", () => {
   it("formats KRW and USD balances accurately", () => {
-    expect(formatMoney("3700000", "KRW")).toBe("3,700,000 KRW");
-    expect(formatMoney("1920.5", "USD")).toBe("$1,920.50");
+    expect(formatAmount("3700000", "KRW", "ko")).toBe("3,700,000원");
+    expect(formatAmount("1920.5", "USD", "ko")).toBe("$1,920.50");
   });
 
   it("computes exact position market value and unrealized PnL via BigInt", () => {

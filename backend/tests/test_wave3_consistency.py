@@ -152,10 +152,10 @@ async def test_p1_01_unbounded_open_orders_for_risk_and_reconcile(tmp_path: Path
                     updated_at_utc=KRX_OPEN_UTC,
                 )
             )
-        reconcilable = await store.list_reconcilable_orders(limit=None)
+        reconcilable = await store.list_reconcilable_orders(mode=TradingMode.PAPER, limit=None)
         assert len(reconcilable) == 120
 
-        exposure = await compute_open_order_exposure(store)
+        exposure = await compute_open_order_exposure(store, mode=TradingMode.PAPER)
         assert exposure.reserved_buy_cash(Currency.KRW) == Decimal("1200000")
     finally:
         await store.close()
@@ -277,7 +277,7 @@ async def test_p1_04_kis_balance_and_fills_paginate_across_tr_cont(tmp_path: Pat
                                     "prpr": "71000",
                                 }
                             ],
-                            "output2": [{"dnca_tot_amt": "5000000", "tot_evlu_amt": "6500000"}],
+                            "output2": [{"prvs_rcdl_excc_amt": "5000000", "tot_evlu_amt": "6500000"}],
                         },
                     )
                 return httpx.Response(
@@ -297,7 +297,7 @@ async def test_p1_04_kis_balance_and_fills_paginate_across_tr_cont(tmp_path: Pat
                                 "prpr": "190000",
                             }
                         ],
-                        "output2": [{"dnca_tot_amt": "5000000", "tot_evlu_amt": "6500000"}],
+                        "output2": [{"prvs_rcdl_excc_amt": "5000000", "tot_evlu_amt": "6500000"}],
                     },
                 )
             if request.url.path.endswith("/overseas-stock/v1/trading/inquire-balance"):
@@ -308,9 +308,11 @@ async def test_p1_04_kis_balance_and_fills_paginate_across_tr_cont(tmp_path: Pat
                         "msg_cd": "MCA00000",
                         "msg1": "ok",
                         "output1": [],
-                        "output2": {"frcr_dncl_amt_2": "1000"},
+                        "output2": {},
                     },
                 )
+            if request.url.path.endswith("/overseas-stock/v1/trading/inquire-psamount"):
+                return httpx.Response(200, json={"rt_cd": "0"})
             if request.url.path.endswith("/domestic-stock/v1/trading/inquire-daily-ccld"):
                 fk = request.url.params.get("CTX_AREA_FK100", "")
                 if fk == "":

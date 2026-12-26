@@ -1,173 +1,219 @@
-/* SignalLoom Design System Tokens (Single Source of Truth)
+/* SignalLoom design tokens (single source of truth for color, density and radius).
  *
- * Themes:
- *   [data-theme="dark"]  (default — institutional dark trading desk)
- *   [data-theme="light"] (high-contrast daylight workspace)
+ * Meaning of color:
+ *   profit / loss  price direction only. KR: up red, down blue. Global: up green, down red.
+ *   warning        something needs attention: errors, stale data, unknown state, halt.
+ *   signal         focus, a finished check, and chart lines. Never a direction or a problem.
+ *   accent         ink. Primary actions and selection.
  *
- * Market palettes:
- *   [data-market-palette="kr"]     (default — KR convention: up=red, down=blue)
- *   [data-market-palette="global"] (global convention: up=green, down=red)
+ * `data-theme` and `data-market-palette` sit on <html>. ThemeProvider and the inline script in
+ * the root layout set them before the first paint.
  */
 
 :root {
-  color-scheme: dark;
-
-  /* Surfaces & Ink */
-  --sl-canvas: #090d16;
-  --sl-surface: #111827;
-  --sl-surface-elevated: #172033;
-  --sl-surface-muted: #1e293b;
-  --sl-foreground: #f1f5f9;
-  --sl-muted-foreground: #94a3b8;
-  --sl-border: #1e293b;
-  --sl-border-strong: #334155;
-  --sl-ring: #38bdf8;
-  --sl-overlay: rgb(2 6 23 / 0.72);
-
-  /* Brand / Primary Action */
-  --sl-accent: #0284c7;
-  --sl-accent-hover: #0ea5e9;
-  --sl-accent-foreground: #f8fafc;
-
-  /* Trading Mode & Safety Tones */
-  --sl-paper: #fbbf24;
-  --sl-paper-surface: rgb(120 53 15 / 0.35);
-  --sl-paper-border: rgb(245 158 11 / 0.5);
-
-  --sl-live: #fda4af;
-  --sl-live-surface: rgb(136 19 55 / 0.55);
-  --sl-live-border: rgb(244 63 94 / 0.65);
-
-  --sl-backtest: #7dd3fc;
-  --sl-backtest-surface: rgb(12 74 110 / 0.45);
-  --sl-backtest-border: rgb(14 165 233 / 0.5);
-
-  --sl-danger: #e11d48;
-  --sl-danger-hover: #f43f5e;
-  --sl-danger-text: #fda4af;
-  --sl-danger-surface: rgb(136 19 55 / 0.32);
-  --sl-danger-border: rgb(244 63 94 / 0.55);
-  --sl-danger-foreground: #ffffff;
-
-  --sl-success: #10b981;
-  --sl-success-hover: #34d399;
-  --sl-success-text: #6ee7b7;
-  --sl-success-surface: rgb(6 78 59 / 0.28);
-  --sl-success-border: rgb(16 185 129 / 0.45);
-  --sl-success-foreground: #ffffff;
-
-  --sl-warning-text: #fde68a;
-  --sl-warning-surface: rgb(120 53 15 / 0.35);
-  --sl-warning-border: rgb(245 158 11 / 0.45);
-
-  /* Default Market Palette (KR on Dark: up=red, down=blue) */
-  --sl-profit: #f87171;
-  --sl-profit-surface: rgb(127 29 29 / 0.32);
-  --sl-profit-border: rgb(248 113 113 / 0.45);
-
-  --sl-loss: #60a5fa;
-  --sl-loss-surface: rgb(30 58 138 / 0.32);
-  --sl-loss-border: rgb(96 165 250 / 0.45);
-
-  /* Radius Scale */
-  --sl-radius-sm: 0.375rem;
-  --sl-radius-md: 0.5rem;
-  --sl-radius-lg: 0.75rem;
-  --sl-radius-full: 9999px;
-}
-
-[data-theme="dark"][data-market-palette="global"],
-:root[data-market-palette="global"] {
-  --sl-profit: #34d399;
-  --sl-profit-surface: rgb(6 78 59 / 0.32);
-  --sl-profit-border: rgb(52 211 153 / 0.45);
-
-  --sl-loss: #fb7185;
-  --sl-loss-surface: rgb(136 19 55 / 0.32);
-  --sl-loss-border: rgb(251 113 133 / 0.45);
-}
-
-:root[data-theme="light"] {
   color-scheme: light;
 
-  /* Surfaces & Ink */
-  --sl-canvas: #f8fafc;
+  --sl-canvas: #f3f4f5;
   --sl-surface: #ffffff;
-  --sl-surface-elevated: #f1f5f9;
-  --sl-surface-muted: #e2e8f0;
-  --sl-foreground: #0f172a;
-  --sl-muted-foreground: #475569;
-  --sl-border: #e2e8f0;
-  --sl-border-strong: #cbd5e1;
-  --sl-ring: #0284c7;
-  --sl-overlay: rgb(15 23 42 / 0.48);
+  --sl-surface-elevated: #f3f4f5;
+  --sl-surface-muted: #e8eaec;
+  --sl-foreground: #15181b;
+  --sl-muted-foreground: #596068;
+  --sl-border: #e0e3e6;
+  --sl-border-strong: #bfc5cb;
+  --sl-overlay: rgb(15 18 21 / 0.42);
+  /* The chosen half of a segmented control: raised in light, brighter in dark. */
+  --sl-segment: #ffffff;
 
-  /* Brand / Primary Action */
-  --sl-accent: #0369a1;
-  --sl-accent-hover: #0284c7;
+  --sl-accent: #1c2024;
+  --sl-accent-hover: #353b42;
   --sl-accent-foreground: #ffffff;
 
-  /* Trading Mode & Safety Tones */
-  --sl-paper: #b45309;
-  --sl-paper-surface: #fef3c7;
-  --sl-paper-border: #f59e0b;
+  --sl-signal: #0b7a6b;
+  --sl-signal-surface: #e4f3f0;
+  --sl-signal-border: #8fc7be;
+  --sl-ring: var(--sl-signal);
 
-  --sl-live: #be123c;
-  --sl-live-surface: #ffe4e6;
-  --sl-live-border: #f43f5e;
+  --sl-warning: #b86e00;
+  --sl-warning-text: #7d4a00;
+  --sl-warning-surface: #fff4dc;
+  --sl-warning-border: #e3b458;
 
-  --sl-backtest: #0369a1;
-  --sl-backtest-surface: #e0f2fe;
-  --sl-backtest-border: #38bdf8;
+  --sl-up-red: #d3302f;
+  --sl-up-red-surface: #fdeeed;
+  --sl-up-red-border: #f0a9a6;
+  --sl-down-blue: #1f62d1;
+  --sl-down-blue-surface: #ebf2fd;
+  --sl-down-blue-border: #a5c3f3;
+  --sl-up-green: #14804f;
+  --sl-up-green-surface: #e8f5ee;
+  --sl-up-green-border: #93cdb0;
 
-  --sl-danger: #be123c;
-  --sl-danger-hover: #e11d48;
-  --sl-danger-text: #9f1239;
-  --sl-danger-surface: #fff1f2;
-  --sl-danger-border: #fda4af;
-  --sl-danger-foreground: #ffffff;
-
-  --sl-success: #047857;
-  --sl-success-hover: #059669;
-  --sl-success-text: #065f46;
-  --sl-success-surface: #ecfdf5;
-  --sl-success-border: #6ee7b7;
-  --sl-success-foreground: #ffffff;
-
-  --sl-warning-text: #92400e;
-  --sl-warning-surface: #fffbeb;
-  --sl-warning-border: #fcd34d;
-
-  /* Default Market Palette (KR on Light: up=red, down=blue) */
-  --sl-profit: #dc2626;
-  --sl-profit-surface: #fef2f2;
-  --sl-profit-border: #fca5a5;
-
-  --sl-loss: #2563eb;
-  --sl-loss-surface: #eff6ff;
-  --sl-loss-border: #93c5fd;
+  --sl-chart-1: #7a55c7;
+  --sl-chart-2: #0b7a6b;
+  --sl-chart-3: #a8641a;
+  --sl-chart-4: #59636e;
+  --sl-chart-grid: #eceef0;
 }
 
-:root[data-theme="light"][data-market-palette="global"] {
-  --sl-profit: #059669;
-  --sl-profit-surface: #ecfdf5;
-  --sl-profit-border: #6ee7b7;
+:root[data-theme="dark"] {
+  color-scheme: dark;
 
-  --sl-loss: #e11d48;
-  --sl-loss-surface: #fff1f2;
-  --sl-loss-border: #fda4af;
+  --sl-canvas: #0c0e10;
+  --sl-surface: #14171a;
+  --sl-surface-elevated: #1c2024;
+  --sl-surface-muted: #272c31;
+  --sl-foreground: #e9ecef;
+  --sl-muted-foreground: #98a1aa;
+  --sl-border: #262b30;
+  --sl-border-strong: #414950;
+  --sl-overlay: rgb(0 0 0 / 0.62);
+  --sl-segment: #353c43;
+
+  --sl-accent: #e9ecef;
+  --sl-accent-hover: #ffffff;
+  --sl-accent-foreground: #14171a;
+
+  --sl-signal: #4fb8a7;
+  --sl-signal-surface: #14302c;
+  --sl-signal-border: #2c6c62;
+
+  --sl-warning: #f0b13c;
+  --sl-warning-text: #f5c367;
+  --sl-warning-surface: #33270f;
+  --sl-warning-border: #7a5b1f;
+
+  --sl-up-red: #f4605b;
+  --sl-up-red-surface: #3a1a1a;
+  --sl-up-red-border: #7d3532;
+  --sl-down-blue: #5c9bff;
+  --sl-down-blue-surface: #152641;
+  --sl-down-blue-border: #30548c;
+  --sl-up-green: #3fb27f;
+  --sl-up-green-surface: #12301f;
+  --sl-up-green-border: #286b49;
+
+  --sl-chart-1: #b194f2;
+  --sl-chart-2: #4fb8a7;
+  --sl-chart-3: #d99a55;
+  --sl-chart-4: #a3adb7;
+  --sl-chart-grid: #1d2125;
 }
 
+:root {
+  --sl-profit: var(--sl-up-red);
+  --sl-profit-surface: var(--sl-up-red-surface);
+  --sl-profit-border: var(--sl-up-red-border);
+  --sl-loss: var(--sl-down-blue);
+  --sl-loss-surface: var(--sl-down-blue-surface);
+  --sl-loss-border: var(--sl-down-blue-border);
+
+  /* A problem is amber whatever its severity. Text and an icon say how serious it is. */
+  --sl-danger: var(--sl-warning);
+  --sl-danger-hover: var(--sl-warning-text);
+  --sl-danger-text: var(--sl-warning-text);
+  --sl-danger-surface: var(--sl-warning-surface);
+  --sl-danger-border: var(--sl-warning-border);
+  --sl-danger-foreground: #15181b;
+
+  --sl-success: var(--sl-signal);
+  --sl-success-hover: var(--sl-signal);
+  --sl-success-text: var(--sl-signal);
+  --sl-success-surface: var(--sl-signal-surface);
+  --sl-success-border: var(--sl-signal-border);
+  --sl-success-foreground: var(--sl-surface);
+
+  /* PAPER is outlined, LIVE is solid. The label and the frame border differ too. */
+  --sl-paper: var(--sl-foreground);
+  --sl-paper-surface: transparent;
+  --sl-paper-border: var(--sl-border-strong);
+  --sl-live: var(--sl-accent-foreground);
+  --sl-live-surface: var(--sl-accent);
+  --sl-live-border: var(--sl-accent);
+  --sl-backtest: var(--sl-muted-foreground);
+  --sl-backtest-surface: var(--sl-surface-muted);
+  --sl-backtest-border: var(--sl-border-strong);
+
+  --sl-radius-sm: 0.25rem;
+  --sl-radius-md: 0.375rem;
+  --sl-radius-lg: 0.5rem;
+  --sl-radius-full: 9999px;
+
+  /* Density */
+  --sl-row: 32px;
+  --sl-control: 32px;
+  --sl-table-text: 13px;
+  --sl-topbar: 48px;
+  --sl-nav: 64px;
+  --sl-dock-closed: 32px;
+
+  --sl-font: "Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont,
+    "Apple SD Gothic Neo", "Segoe UI", Roboto, "Noto Sans KR", sans-serif;
+}
+
+:root[data-market-palette="global"] {
+  --sl-profit: var(--sl-up-green);
+  --sl-profit-surface: var(--sl-up-green-surface);
+  --sl-profit-border: var(--sl-up-green-border);
+  --sl-loss: var(--sl-up-red);
+  --sl-loss-surface: var(--sl-up-red-surface);
+  --sl-loss-border: var(--sl-up-red-border);
+}
+
+/* One type scale for our classes and for Astryx: 12, 13, 14, 16, 18, 22, 26 px. */
+:root, [data-astryx-theme="neutral"] {
+  --font-size-xs: 0.75rem;
+  --font-size-sm: 0.8125rem;
+  --font-size-base: 0.875rem;
+  --font-size-lg: 1rem;
+  --font-size-xl: 1.125rem;
+  --font-size-2xl: 1.375rem;
+  --font-size-3xl: 1.625rem;
+}
+
+/* Astryx components read these names, so its controls follow the same palette. */
 [data-astryx-theme="neutral"] {
-  --sl-canvas: var(--color-background-body);
-  --sl-surface: var(--color-background-surface);
-  --sl-surface-elevated: var(--color-overlay-hover);
-  --sl-surface-muted: var(--color-neutral);
-  --sl-foreground: var(--color-text-primary);
-  --sl-muted-foreground: var(--color-text-secondary);
-  --sl-border: var(--color-border);
-  --sl-border-strong: color-mix(in srgb, var(--color-text-primary) 23%, transparent);
-  --sl-ring: var(--color-info);
-  --sl-accent: var(--color-info);
-  --sl-accent-foreground: var(--color-on-info);
+  --font-family-body: var(--sl-font);
+  --font-family-heading: var(--sl-font);
+
+  --color-background-body: var(--sl-canvas);
+  --color-background-surface: var(--sl-surface);
+  --color-background-card: var(--sl-surface);
+  --color-background-popover: var(--sl-surface);
+  --color-background-muted: var(--sl-surface-elevated);
+  --color-text-primary: var(--sl-foreground);
+  --color-text-secondary: var(--sl-muted-foreground);
+  --color-text-accent: var(--sl-foreground);
+  --color-border: var(--sl-border);
+  --color-border-emphasized: var(--sl-border-strong);
+  --color-accent: var(--sl-accent);
+  --color-on-accent: var(--sl-accent-foreground);
+
+  --color-info: var(--sl-muted-foreground);
+  --color-info-muted: var(--sl-surface-muted);
+  --color-on-info: var(--sl-surface);
+  --color-on-info-muted: var(--sl-foreground);
+  --color-text-info: var(--sl-foreground);
+
+  --color-error: var(--sl-warning);
+  --color-error-muted: var(--sl-warning-surface);
+  --color-on-error: var(--sl-danger-foreground);
+  --color-on-error-muted: var(--sl-warning-text);
+  --color-text-error: var(--sl-warning-text);
+
+  --color-warning: var(--sl-warning);
+  --color-warning-muted: var(--sl-warning-surface);
+  --color-on-warning-muted: var(--sl-warning-text);
+  --color-text-warning: var(--sl-warning-text);
+
+  --color-success: var(--sl-signal);
+  --color-success-muted: var(--sl-signal-surface);
+  --color-on-success: var(--sl-surface);
+  --color-on-success-muted: var(--sl-signal);
+  --color-text-success: var(--sl-signal);
+
+  --radius-page: var(--sl-radius-lg);
+  --radius-container: var(--sl-radius-lg);
+  --radius-element: var(--sl-radius-md);
+  --radius-inner: var(--sl-radius-sm);
 }

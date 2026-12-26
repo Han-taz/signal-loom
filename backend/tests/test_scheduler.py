@@ -225,6 +225,10 @@ async def test_scheduler_enforces_dry_run_approval_and_auto_policies(tmp_path: P
         assert len(broker.submitted_orders) == 0
         assert any(e.kind == "schedule_approval_required" for e in notifier.events)
 
+        # A proposal that still waits counts as bought, so AUTO would not buy a second time.
+        for waiting in await store.list_pending_approvals():
+            await execution.reject_pending_order(waiting.approval_id, now_utc=krx_open_utc)
+
         # 3. AUTO routes through RiskManager -> ExecutionEngine -> BrokerAdapter
         await store.upsert_schedule(
             schedule_id="s-auto",

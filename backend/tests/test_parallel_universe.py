@@ -56,6 +56,7 @@ from app.engine.receipt_builder import (
 )
 from app.engine.risk import RiskManager
 from app.engine.risk_state import OpenOrderExposure
+from app.market.history_backfill import HistoryBackfillService
 from app.notifications.base import CompositeNotifier
 from app.scheduler import LiveBrokerMarketDataProvider, StrategyScheduler
 from app.workflow.llm import LLMDecision
@@ -68,6 +69,7 @@ from app.workflow.models import (
     WorkflowNodeSpec,
 )
 from app.workflow.runner import WorkflowRunner
+from tests.bar_seed import seed_daily_bars
 
 KRX_OPEN_UTC = datetime(2026, 12, 14, 1, 0, tzinfo=UTC)  # 10:00 KST Monday
 KRX_CLOSED_UTC = datetime(2026, 12, 13, 12, 0, tzinfo=UTC)  # Sunday
@@ -609,7 +611,8 @@ async def _table_counts(store: StateStore) -> dict[str, int]:
         "workflow_runs",
         "strategy_schedules",
         "market_bars",
-        "daily_bars",
+        "daily_bar_history",
+        "daily_bar_coverage",
         "pending_approvals",
         "evidence_snapshots",
         "decision_receipts",
@@ -661,7 +664,7 @@ async def test_counterfactual_known_delta_determinism_and_zero_mutation() -> Non
         now_utc = start_utc + timedelta(days=9)
         await _backdate(store, table="workflows", key=graph.id, created_at=start_utc)
         await _backdate(store, table="strategy_schedules", key="sched-rising", created_at=start_utc)
-        await store.upsert_daily_bars(_rising_bars(sym, start_utc=start_utc, count=10))
+        await seed_daily_bars(store, _rising_bars(sym, start_utc=start_utc, count=10))
 
         # Record a declined BUY approval on bar 0 (price 100, qty 10) + its receipt + intervention
         declined_intent = OrderIntent(
@@ -838,7 +841,7 @@ async def test_counterfactual_insufficient_bars_returns_honest_flag() -> None:
         await _backdate(store, table="workflows", key=graph.id, created_at=long_ago)
         await _backdate(store, table="strategy_schedules", key="sched-thin", created_at=long_ago)
         # Insert only 1 bar -> must NOT fabricate prices
-        await store.upsert_daily_bars(_rising_bars(sym, start_utc=KRX_OPEN_UTC, count=1))
+        await seed_daily_bars(store, _rising_bars(sym, start_utc=KRX_OPEN_UTC, count=1))
 
         report = await CounterfactualEngine().compare(
             store,
@@ -872,7 +875,7 @@ async def _seed_ten_bar_schedule(
     )
     await _bind_schedule(store, schedule_id=schedule_id, workflow_id=graph.id)
     first_bar = datetime(2026, 12, 1, 6, 30, tzinfo=UTC)
-    await store.upsert_daily_bars(_rising_bars(sym, start_utc=first_bar, count=10))
+    await seed_daily_bars(store, _rising_bars(sym, start_utc=first_bar, count=10))
     return sym, first_bar, first_bar + timedelta(days=9)
 
 
@@ -1025,7 +1028,7 @@ async def test_receipt_router_endpoints_and_404_and_window_clamping() -> None:
         long_ago = now_utc - timedelta(days=400)
         await _backdate(store, table="workflows", key=graph.id, created_at=long_ago)
         await _backdate(store, table="strategy_schedules", key="sched-api", created_at=long_ago)
-        await store.upsert_daily_bars(_rising_bars(sym, start_utc=start_utc, count=5))
+        await seed_daily_bars(store, _rising_bars(sym, start_utc=start_utc, count=5))
 
         # Persist one RISK_REJECTED receipt and one ORDER_FILLED receipt
         rm = RiskManager(_base_risk_config(max_order_notional_krw=Decimal("100000")))
@@ -1114,6 +1117,7 @@ async def test_receipt_router_endpoints_and_404_and_window_clamping() -> None:
             notifier=CompositeNotifier(),
             scheduler=scheduler,
             market_data=market_data,
+            history_backfill=HistoryBackfillService(store=store, history=market_data.history),
         )
         app.include_router(receipt_router)
 

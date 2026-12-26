@@ -51,12 +51,15 @@ class DecisionOutcome(StrEnum):
     SKIPPED_MARKET_CLOSED = "skipped_market_closed"
     BLOCKED_KILL_SWITCH = "blocked_kill_switch"
     HALTED_ERROR = "halted_error"
+    # Never stored. Stands for a value that a newer version wrote.
+    UNKNOWN = "unknown"
 
 
 class ReasonCode(StrEnum):
     """Deterministic machine-readable reason codes rendered into plain Korean/English."""
 
     CONDITION_MET = "CONDITION_MET"
+    MANUAL_ORDER = "MANUAL_ORDER"
     CONDITION_NOT_MET = "CONDITION_NOT_MET"
     INSUFFICIENT_BARS = "INSUFFICIENT_BARS"
     ALREADY_AT_TARGET = "ALREADY_AT_TARGET"
@@ -99,6 +102,17 @@ class ReasonCode(StrEnum):
     MANUAL_CANCELLED = "MANUAL_CANCELLED"
     NODE_TIMEOUT = "NODE_TIMEOUT"
     NODE_ERROR = "NODE_ERROR"
+    # Never stored. Stands for a value that a newer version wrote.
+    UNKNOWN = "UNKNOWN"
+
+
+# Codes that the released version a1a4ff0 cannot read, with the code it wrote in the same case. Its
+# receipt list fails on an unknown code, so a rollback needs the old one in the column. The exact
+# code goes to `reason_params`, which both versions pass through.
+STORED_REASON_CODES: dict[ReasonCode, ReasonCode] = {
+    ReasonCode.MANUAL_ORDER: ReasonCode.CONDITION_MET,
+}
+EXACT_REASON_PARAM = "reason_code"
 
 
 class IndicatorReading(BaseModel):

@@ -87,6 +87,16 @@ class Symbol(BaseModel):
             raise ValueError(f"Invalid ticker format: {v!r}")
         return cleaned
 
+    # Symbols are compared and hashed on every bar of a backtest; pydantic's generic versions are
+    # about ten times slower than these.
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Symbol):
+            return NotImplemented
+        return self.ticker == other.ticker and self.exchange is other.exchange
+
+    def __hash__(self) -> int:
+        return hash((self.exchange, self.ticker))
+
     @property
     def canonical(self) -> str:
         return f"{self.exchange.value}:{self.ticker}"
@@ -147,6 +157,8 @@ class Position(BaseModel):
     last_price: Decimal = Field(ge=Decimal("0"))
     currency: Currency
     high_watermark: Decimal | None = Field(default=None, ge=Decimal("0"))
+    # The broker's name of the stock, for the agent and its check on searches. Not in API replies.
+    name: str = Field(default="", exclude=True)
 
     @property
     def market_value(self) -> Decimal:
@@ -163,6 +175,7 @@ class Balance(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     currency: Currency
+    # Free for a new purchase. Unsettled trades are already taken off or added.
     cash_available: Decimal = Field(ge=Decimal("0"))
     total_equity: Decimal = Field(ge=Decimal("0"))
     daily_pnl: Decimal = Decimal("0")
@@ -200,6 +213,18 @@ class AccountSnapshot(BaseModel):
             if pos.symbol == symbol:
                 return pos
         return None
+
+    def underlying_quantity(self, symbol: Symbol) -> Decimal:
+        """Shares of the same stock across the venues of its market (e.g. KRX+NXT)."""
+        return sum(
+            (
+                pos.quantity
+                for pos in self.positions
+                if pos.symbol.ticker == symbol.ticker
+                and pos.symbol.exchange.currency == symbol.exchange.currency
+            ),
+            Decimal("0"),
+        )
 
     def underlying_market_value(self, symbol: Symbol) -> Decimal:
         """Sum market value across venues sharing the same underlying ticker & currency (e.g. KRX+NXT, P1-05)."""
@@ -313,6 +338,8 @@ class BrokerOrderAck(BaseModel):
     broker_order_id: str = Field(min_length=1, max_length=64)
     status: OrderStatus
     message: str = ""
+    # Office that took the order. A KR cancellation has to name it.
+    branch: str = ""
     submitted_at_utc: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
     @field_validator("submitted_at_utc")
@@ -332,6 +359,8 @@ class BrokerOrderFill(BaseModel):
     order_qty: Decimal = Field(ge=Decimal("0"))
     filled_qty: Decimal = Field(ge=Decimal("0"))
     remaining_qty: Decimal = Field(ge=Decimal("0"))
+    # Shares that the exchange confirmed as cancelled, when the broker says so.
+    cancelled_qty: Decimal | None = Field(default=None, ge=Decimal("0"))
     avg_fill_price: Decimal | None = Field(default=None, ge=Decimal("0"))
     status: OrderStatus
     rejection_reason: str | None = None
@@ -366,6 +395,9 @@ class ReconciliationSummary(BaseModel):
         return _require_tz_aware(v)
 
 
+CancelledBy = Literal["engine", "user"]
+
+
 class OrderRecord(BaseModel):
     """Persisted order lifecycle record."""
 
@@ -390,6 +422,25 @@ class OrderRecord(BaseModel):
     updated_at_utc: datetime
     # Wall clock just before the broker call. `created_at_utc` can be the start of a long workflow run.
     submit_started_at_utc: datetime | None = None
+    # Shares the account held when the order was sent. 0 on a BUY means that it opened the position.
+    held_qty_before: Decimal | None = None
+    # The account the order went to. None on orders from before this column.
+    mode: TradingMode | None = None
+    # Cancelled, but the broker has not said yet how many shares filled before that.
+    final_fill_unknown: bool = False
+    # A cancelled order without it was cancelled by the exchange, another program, or a person in the
+    # broker's own app.
+    cancel_requested_by: CancelledBy | None = None
+    cancelled_at_utc: datetime | None = None
+
+    def has_left_account(self, held: Decimal) -> bool:
+        """Whether an account of `held` shares already shows this open sale as filled.
+
+        The order list says so later. Counting the shares as reserved until then would hold up the
+        next sale of the same stock.
+        """
+        rest = self.quantity - self.filled_qty
+        return self.held_qty_before is not None and held <= self.held_qty_before - rest
 
 
 class KillSwitchState(BaseModel):
