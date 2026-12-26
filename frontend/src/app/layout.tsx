@@ -1,23 +1,35 @@
 import "./globals.css";
 
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
 
+import { AppFrame } from "@/components/frame/AppFrame";
+import { AppProviders } from "@/components/frame/AppProviders";
 import { I18nProvider } from "@/design-system/i18n";
 import { ThemeProvider } from "@/design-system/theme-provider";
+import { THEME_SCRIPT } from "@/design-system/theme-script";
 
 export const metadata: Metadata = {
-  title: "SignalLoom — 자동매매 운영 대시보드",
-  description:
-    "결정론적 리스크 관리, 한국투자증권(KIS) 국내·미국 주문 실행 모니터링 및 전역 킬 스위치 제어 대시보드.",
+  title: "SignalLoom",
+  description: "내 규칙으로 국내·미국 주식을 검증하고 모의투자로 운용합니다.",
 };
+
+export const viewport: Viewport = { width: "device-width", initialScale: 1, viewportFit: "cover" };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="ko" data-theme="dark" data-market-palette="kr">
-      <body className="min-h-screen antialiased">
+    // The inline script sets the theme attributes before React runs.
+    <html lang="ko" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
+      </head>
+      <body className="antialiased">
         <I18nProvider>
-          <ThemeProvider>{children}</ThemeProvider>
+          <ThemeProvider>
+            <AppProviders>
+              <AppFrame>{children}</AppFrame>
+            </AppProviders>
+          </ThemeProvider>
         </I18nProvider>
       </body>
     </html>

@@ -19,14 +19,20 @@ NOW = datetime(2026, 12, 14, 1, 0, tzinfo=UTC)
 
 
 async def _seed_receipt(
-    db_path: Path, *, symbol: Symbol | None, code: ReasonCode, outcome: DecisionOutcome
+    db_path: Path,
+    *,
+    symbol: Symbol | None,
+    code: ReasonCode,
+    outcome: DecisionOutcome,
+    order_key: str | None = None,
 ) -> None:
     store = StateStore(db_path)
     await store.open()
     try:
         await store.save_receipt_with_coalescing(
             DecisionReceipt(
-                receipt_id="rcpt-diagnosis-0001",
+                receipt_id=f"rcpt-diagnosis-{order_key or '0001'}",
+                order_idempotency_key=order_key,
                 mode=TradingMode.PAPER,
                 channel=ExecutionChannel.MANUAL_UI,
                 symbol=symbol,
@@ -40,12 +46,15 @@ async def _seed_receipt(
         await store.close()
 
 
-def _diagnose(db_path: Path, *, message: str, locale: str) -> list[str]:
+def _diagnose(
+    db_path: Path, *, message: str, locale: str, selection: dict[str, str] | None = None
+) -> list[str]:
     cfg = Settings(trading_mode=TradingMode.PAPER, database_path=db_path, llm_api_base_url="")
     app = create_app(settings=cfg, broker=StubBroker(), start_scheduler=False)
     with TestClient(app) as client:
         resp = client.post(
-            "/api/v1/copilot/turn", json={"message": message, "page": "/", "locale": locale}
+            "/api/v1/copilot/turn",
+            json={"message": message, "page": "/", "locale": locale, "selection": selection},
         )
     assert resp.status_code == 200
     body = resp.json()
@@ -95,3 +104,20 @@ async def test_every_rejection_code_has_a_readable_reason(tmp_path: Path, code: 
         (reason,) = _diagnose(db_path, message=message, locale=locale)
         assert reason
         assert code.value not in reason
+
+
+@pytest.mark.asyncio
+async def test_a_selected_order_is_explained_instead_of_the_latest_one(tmp_path: Path) -> None:
+    db_path = tmp_path / "copilot.db"
+    for key, code in (("order-a", ReasonCode.RISK_MARKET_CLOSED), ("order-b", ReasonCode.RISK_SYMBOL_WEIGHT)):
+        await _seed_receipt(
+            db_path, symbol=None, code=code, outcome=DecisionOutcome.RISK_REJECTED, order_key=key
+        )
+
+    def ask(order_id: str) -> list[str]:
+        chip = {"kind": "order", "id": order_id, "label": ""}
+        return _diagnose(db_path, message="이 주문은 왜 거절됐나요?", locale="ko", selection=chip)
+
+    assert ask("order-a") == ["정규장 운영 시간이 아님"]
+    (missing,) = ask("order-c")
+    assert "기록이 없어요" in missing

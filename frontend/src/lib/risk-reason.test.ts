@@ -33,6 +33,8 @@ describe("humanizeRiskReasons", () => {
     "order_previously_rejected",
     "order_previously_cancelled",
     "order_partly_filled_then_cancelled:3",
+    "limit_buy_not_touched (limit=33255.00000000, bar_low=33270)",
+    "reconcile_qty_mismatch (3 != 4)",
   ])("translates the backend code %s in both languages", (raw) => {
     const [ko] = humanizeRiskReasons(raw, KO_USD);
     const [en] = humanizeRiskReasons(raw, EN_USD);
@@ -55,8 +57,8 @@ describe("humanizeRiskReasons", () => {
 
   it("splits the joined audit log string but keeps free text whole", () => {
     expect(humanizeRiskReasons("kill_switch_active (halt; call me); market_closed:KRX", EN_USD)).toEqual([
-      "The Kill Switch is on, so orders are blocked (halt; call me).",
-      "KRX is outside regular market hours.",
+      "Trading is halted, so orders are blocked (halt; call me).",
+      "The Korean market is not in its regular session.",
     ]);
   });
 
@@ -65,16 +67,19 @@ describe("humanizeRiskReasons", () => {
     "Broker said no; try later",
     "order_notional_exceeds_limit:garbage",
     "symbol_weight_exceeds_limit:1E+2>0.20",
-  ])("passes unknown or malformed text through: %s", (raw) => {
-    expect(humanizeRiskReasons(raw, KO_USD)).toEqual([raw]);
+  ])("never shows an unknown or malformed code in Korean, and keeps it in English: %s", (raw) => {
+    const [ko] = humanizeRiskReasons(raw, KO_USD);
+    expect(ko).toMatch(/[가-힣]/);
+    expect(ko).not.toMatch(/[A-Za-z]/);
+    expect(humanizeRiskReasons(raw, EN_USD)).toEqual([raw]);
   });
 });
 
 describe("riskRejectionMessage", () => {
   it("translates only risk and Kill Switch rejections", () => {
     const rejected = new ApiRequestError(422, "risk_rejected", "", ["market_closed:NASDAQ", "brand_new_rule"]);
-    expect(riskRejectionMessage(rejected, KO_USD)).toBe("지금은 NASDAQ 정규장 시간이 아니에요. brand_new_rule");
-    expect(riskRejectionMessage(new ApiRequestError(423, "kill_switch_active", "x"), EN_USD)).toMatch(/Kill Switch/);
+    expect(riskRejectionMessage(rejected, KO_USD)).toBe("지금은 미국 정규장이 열려 있지 않아요. 이유가 기록되지 않았습니다.");
+    expect(riskRejectionMessage(new ApiRequestError(423, "kill_switch_active", "x"), EN_USD)).toMatch(/halted/);
     expect(riskRejectionMessage(new ApiRequestError(503, "broker_unavailable", "x"), EN_USD)).toBeNull();
     expect(riskRejectionMessage(new Error("offline"), EN_USD)).toBeNull();
   });

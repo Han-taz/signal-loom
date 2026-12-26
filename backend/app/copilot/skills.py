@@ -184,6 +184,38 @@ SKILL_CATALOG: tuple[CopilotSkillSpec, ...] = (
             "2. Present top holdings and weights cleanly in a Markdown table."
         ),
     ),
+    CopilotSkillSpec(
+        id="news_and_watches",
+        name_ko="뉴스 검색 · 감시 알림",
+        name_en="Web News & Watches",
+        description_ko="웹에서 시장 뉴스를 찾아 출처·날짜와 함께 정리하고, 가격이나 시각에 맞춰 알려 주는 감시를 만듭니다.",
+        description_en="Finds market news with sources and dates, and sets price or time alerts.",
+        tools=("web_search", "search_symbol", "list_watches", "create_watch", "delete_watch"),
+        triggers=(
+            "뉴스",
+            "기사",
+            "소식",
+            "검색",
+            "이슈",
+            "알려줘",
+            "알림",
+            "감시",
+            "news",
+            "headline",
+            "search",
+            "alert",
+            "notify",
+            "watch",
+            "remind",
+        ),
+        instructions=(
+            "Skill [news_and_watches]:\n"
+            "1. For news, call `web_search` with a short query about the topic or the stock the user named. Put nothing about the user in it.\n"
+            "2. Answer with one line per article: what it says, source, date, and link. `date_kind: seen` means the date the provider found it, `updated` the day the page last changed.\n"
+            "3. For an alert, call `search_symbol` if the exchange is not certain, then `create_watch`. Ask when the level or the time is missing.\n"
+            "4. A watch only notifies. It never orders."
+        ),
+    ),
 )
 
 SKILLS_BY_ID: dict[str, CopilotSkillSpec] = {s.id: s for s in SKILL_CATALOG}
@@ -203,9 +235,9 @@ def select_skills_for_turn(
             matched.append(skill)
 
     if not matched:
-        if page == "/gurus":
+        if page in {"/gurus", "/discover"}:
             matched.append(SKILLS_BY_ID["market_radar_and_gurus"])
-        elif page == "/studio" or has_active_workflow:
+        elif page in {"/studio", "/strategies"} or has_active_workflow:
             matched.append(SKILLS_BY_ID["strategy_workbench"])
         # Default to stock_analysis + portfolio_audit so any stock/account question has tools ready
         if SKILLS_BY_ID["stock_analysis"] not in matched:

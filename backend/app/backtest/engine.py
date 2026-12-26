@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
-import contextlib
-from datetime import UTC, datetime
+from bisect import bisect_left, bisect_right
+from collections.abc import Callable
+from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
+from typing import ClassVar
 
 from app.backtest.broker import BacktestBroker
 from app.backtest.models import (
     BacktestConfig,
     BacktestMetrics,
     BacktestResult,
+    BarSpan,
     EquityPoint,
     RejectedOrderRecord,
 )
@@ -19,9 +22,10 @@ from app.db.store import StateStore
 from app.domain.errors import BrokerRejectedError, KillSwitchActiveError, RiskRejectedError
 from app.domain.models import Currency, OrderStatus, Symbol, TradingMode
 from app.engine.execution import ExecutionEngine
+from app.engine.market_hours import exchange_trading_date
 from app.engine.risk import RiskManager
-from app.workflow.models import OHLCVBar, WorkflowGraph
-from app.workflow.registry import validate_graph_nodes
+from app.workflow.models import OHLCVBar, WorkflowGraph, WorkflowRunResult
+from app.workflow.requirements import referenced_symbols
 from app.workflow.runner import WorkflowRunner
 
 ZERO = Decimal("0")
@@ -36,11 +40,17 @@ def _q4(value: Decimal) -> Decimal:
 class HistoricalMarketDataProvider:
     """Point-in-time historical OHLCV provider strictly preventing look-ahead bias."""
 
+    finished_bars_only: ClassVar[bool] = True
+
     def __init__(self, bars_by_symbol: dict[Symbol, list[OHLCVBar]]) -> None:
         self._sorted_bars: dict[Symbol, tuple[OHLCVBar, ...]] = {
             sym: tuple(sorted(bars, key=lambda b: b.timestamp_utc))
             for sym, bars in bars_by_symbol.items()
         }
+        self._timestamps: dict[Symbol, list[datetime]] = {
+            sym: [bar.timestamp_utc for bar in bars] for sym, bars in self._sorted_bars.items()
+        }
+        self._days: dict[Symbol, list[date]] = {}
 
     async def get_bars(
         self,
@@ -49,29 +59,40 @@ class HistoricalMarketDataProvider:
         as_of_utc: datetime,
         limit: int,
     ) -> tuple[OHLCVBar, ...]:
-        cutoff = as_of_utc.astimezone(UTC)
-        series = self._sorted_bars.get(symbol, ())
-        # Strictly exclude any future bar (timestamp_utc > as_of_utc)
-        visible = [bar for bar in series if bar.timestamp_utc <= cutoff]
-        if limit <= 0:
+        series = self._sorted_bars.get(symbol)
+        if series is None or limit <= 0:
             return ()
-        return tuple(visible[-limit:])
+        # Strictly exclude any future bar (timestamp_utc > as_of_utc)
+        visible_count = bisect_right(self._timestamps[symbol], as_of_utc.astimezone(UTC))
+        return series[max(0, visible_count - limit) : visible_count]
+
+    async def get_completed_bars(
+        self, symbol: Symbol, *, before: date, limit: int
+    ) -> tuple[OHLCVBar, ...]:
+        """Bars of earlier sessions. The caller must not pass a day after the simulated one."""
+        series = self._sorted_bars.get(symbol, ())
+        if symbol not in self._days:
+            self._days[symbol] = [
+                exchange_trading_date(symbol.exchange, bar.timestamp_utc) for bar in series
+            ]
+        end = bisect_left(self._days[symbol], before)
+        return series[max(0, end - limit) : end]
 
 
-def _referenced_graph_symbols(graph: WorkflowGraph) -> set[Symbol]:
-    found: set[Symbol] = set()
-    for node in graph.nodes:
-        raw_sym = node.config.get("symbol")
-        if isinstance(raw_sym, dict):
-            with contextlib.suppress(Exception):
-                found.add(Symbol.model_validate(raw_sym))
-        raw_weights = node.config.get("target_weights")
-        if isinstance(raw_weights, dict):
-            for key in raw_weights:
-                if isinstance(key, str):
-                    with contextlib.suppress(Exception):
-                        found.add(Symbol.parse(key))
-    return found
+def _bar_spans(bars_by_symbol: dict[Symbol, list[OHLCVBar]]) -> tuple[BarSpan, ...]:
+    spans: list[BarSpan] = []
+    for symbol, bars in sorted(bars_by_symbol.items(), key=lambda item: item[0].canonical):
+        if bars:
+            stamps = [bar.timestamp_utc for bar in bars]
+            spans.append(
+                BarSpan(
+                    symbol=symbol,
+                    first_date=exchange_trading_date(symbol.exchange, min(stamps)),
+                    last_date=exchange_trading_date(symbol.exchange, max(stamps)),
+                    bar_count=len(bars),
+                )
+            )
+    return tuple(spans)
 
 
 class BacktestEngine:
@@ -87,10 +108,20 @@ class BacktestEngine:
         config: BacktestConfig | None = None,
         *,
         run_id: str | None = None,
+        observer: Callable[[WorkflowRunResult], None] | None = None,
     ) -> BacktestResult:
-        cfg = config or BacktestConfig()
-        validate_graph_nodes(graph)
+        """Replay the bars. `observer` receives every evaluated bar's node records."""
+        with self._runner.replaying(graph):
+            return await self._replay(graph, bars_by_symbol, config or BacktestConfig(), run_id, observer)
 
+    async def _replay(
+        self,
+        graph: WorkflowGraph,
+        bars_by_symbol: dict[Symbol, list[OHLCVBar]],
+        cfg: BacktestConfig,
+        run_id: str | None,
+        observer: Callable[[WorkflowRunResult], None] | None,
+    ) -> BacktestResult:
         effective_run_id = run_id or f"bt-{graph.id}"
         timeline_map: dict[datetime, dict[Symbol, OHLCVBar]] = {}
         for sym, bars in bars_by_symbol.items():
@@ -125,7 +156,7 @@ class BacktestEngine:
             max_dd_krw = ZERO
             max_dd_usd = ZERO
 
-            graph_symbols = _referenced_graph_symbols(graph)
+            graph_symbols = frozenset(referenced_symbols(graph))
             eval_start = (
                 cfg.evaluation_start_utc.astimezone(UTC)
                 if cfg.evaluation_start_utc is not None
@@ -163,6 +194,9 @@ class BacktestEngine:
                         market=market,
                         portfolio=broker,
                     )
+
+                    if observer is not None:
+                        observer(wf_result)
 
                     for intent in wf_result.intents:
                         try:
@@ -272,6 +306,7 @@ class BacktestEngine:
                 fills=fills,
                 rejected_orders=all_rejections,
                 metrics=metrics,
+                bar_spans=_bar_spans(bars_by_symbol),
             )
         finally:
             await store.close()

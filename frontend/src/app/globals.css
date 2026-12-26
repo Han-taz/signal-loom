@@ -1,6 +1,6 @@
 @layer reset, theme, base, astryx-base, astryx-theme, components, utilities;
 
-@import '@astryxdesign/theme-neutral/fonts.css';
+@import 'pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css';
 @import 'tailwindcss/theme.css' layer(theme);
 @import 'tailwindcss/preflight.css' layer(base);
 @import '@astryxdesign/core/reset.css';
@@ -53,6 +53,7 @@
   --color-success-border: var(--sl-success-border);
   --color-success-foreground: var(--sl-success-foreground);
 
+  --color-warning: var(--sl-warning);
   --color-warning-text: var(--sl-warning-text);
   --color-warning-surface: var(--sl-warning-surface);
   --color-warning-border: var(--sl-warning-border);
@@ -65,30 +66,58 @@
   --color-loss-surface: var(--sl-loss-surface);
   --color-loss-border: var(--sl-loss-border);
 
+  --color-signal: var(--sl-signal);
+  --color-signal-surface: var(--sl-signal-surface);
+  --color-segment: var(--sl-segment);
+  --color-chart-1: var(--sl-chart-1);
+  --color-chart-2: var(--sl-chart-2);
+  --color-chart-3: var(--sl-chart-3);
+  --color-chart-4: var(--sl-chart-4);
+
   --radius-sm: var(--sl-radius-sm);
   --radius-md: var(--sl-radius-md);
   --radius-lg: var(--sl-radius-lg);
 }
 
+/* Astryx sets a size on every bare paragraph. Ours take the size of the block they sit in. */
+@layer base {
+  :where(p) { font: inherit; }
+}
+
 body {
   background-color: var(--sl-canvas);
   color: var(--sl-foreground);
-  font-family: var(--font-family-body), system-ui, sans-serif;
+  font: 400 var(--font-size-base) / 1.45 var(--sl-font);
   word-break: keep-all;
   overflow-wrap: anywhere;
 }
 
 summary, button:not(:disabled) { cursor: pointer; }
 
-.sl-workspace {
-  width: min(100%, 1490px);
-  margin-inline: auto;
-  padding: clamp(1rem, 3vw, 2.75rem);
+/* Page body for screens that scroll. Screens that fill the work area, such as the chart, skip it. */
+.sl-screen {
+  max-width: 1600px;
+  padding: 1rem;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 1.5rem;
+  align-content: start;
+  gap: 1rem;
   container-type: inline-size;
 }
+
+.sl-progress {
+  display: block;
+  width: 100%;
+  height: 4px;
+  appearance: none;
+  border: 0;
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--sl-surface-muted);
+}
+.sl-progress::-webkit-progress-bar { background: var(--sl-surface-muted); }
+.sl-progress::-webkit-progress-value { background: var(--sl-signal); }
+.sl-progress::-moz-progress-bar { background: var(--sl-signal); }
 
 /* Dialogs, drawers and popovers reset inherited text rules, so Korean words need this again. */
 dialog,
@@ -99,7 +128,7 @@ dialog,
 
 /* Fingers need 40px targets, and iOS zooms the page on focus when a field is under 16px. */
 @media (max-width: 639px), (pointer: coarse) {
-  :is(button, summary, select, nav a, [role="tab"], .astryx-button, .astryx-text-input, input):not([role="switch"], [type="checkbox"], [type="radio"], [type="range"], .react-flow *) {
+  :is(button, a[data-button], summary, select, nav a, [role="tab"], .astryx-button, .astryx-text-input, input):not([role="switch"], [type="checkbox"], [type="radio"], [type="range"], .react-flow *) {
     min-height: 2.5rem;
   }
 
@@ -111,10 +140,6 @@ dialog,
     height: 2.5rem;
   }
 
-  .sl-flow-surface .react-flow__controls-button {
-    width: 2.5rem;
-    height: 2.5rem;
-  }
 
   .astryx-segmented-control-item,
   .astryx-button:has(> span:only-of-type > svg),
@@ -129,40 +154,13 @@ dialog,
   }
 }
 
-/* Phones: show the labelled header buttons as icons; the label stays as the accessible name. */
+/* Phones */
 @media (max-width: 639px) {
-  .sl-header-labeled-actions > button span:has(> svg) + span {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
-
-  /* Mode, trading state and kill switch share the first row; the two status pills share the second. */
-  .sl-safety-bar > div {
-    display: contents;
-  }
-
-  .sl-safety-bar > div:first-child > button {
-    order: 1;
-    flex: 1 1 auto;
-    justify-content: center;
-  }
-
-  .sl-safety-bar > div:last-child > :first-child {
-    margin-inline-start: auto;
-  }
-
   .astryx-badge {
     flex-shrink: 0;
     max-width: 100%;
   }
 
-  .sl-flow-surface .react-flow__minimap {
-    display: none;
-  }
 
   /* Side panels fill the phone. Every panel header carries its own close button. */
   dialog.astryx-drawer {
@@ -247,7 +245,7 @@ dialog,
     display: block;
     margin-bottom: 0.125rem;
     color: var(--sl-muted-foreground);
-    font: 400 0.75rem/1rem var(--font-family-body), system-ui, sans-serif;
+    font: 400 0.75rem/1rem var(--sl-font);
   }
 
   .sl-table td:is(:first-child, :has(button)) {
@@ -259,19 +257,68 @@ dialog,
   }
 }
 
-.sl-editor {
+/* The header's view switch and the editor below it react to the same width. */
+.sl-strategy { container-type: inline-size; }
+
+/* 규칙: the graph and the sentences share the height above the price strip. */
+.sl-rule-tab {
+  container-type: size;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.sl-rule-body {
   display: grid;
-  gap: 1.5rem;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  flex: 1;
+  grid-template-columns: minmax(0, 1fr) clamp(23.75rem, 34cqw, 30rem);
+  grid-template-rows: minmax(0, 1fr) auto;
+  min-height: 0;
 }
 
-@container (max-width: 680px) {
-  .sl-editor { grid-template-columns: minmax(0, 1fr); }
-  .sl-builder-steps { display: flex; overflow-x: auto; }
-  .sl-builder-steps button { min-width: 12rem; }
+.sl-rule-graph-pane {
+  position: relative;
+  grid-row: 1 / -1;
+  min-width: 0;
+  min-height: 0;
 }
 
-.sl-flow-surface { height: clamp(385px, 52vh, 650px); }
+.sl-rule-outline-pane {
+  grid-row: 1;
+  grid-column: 2;
+  min-height: 0;
+  overflow-y: auto;
+  border-left: 1px solid var(--sl-border);
+  background: var(--sl-surface);
+}
+
+.sl-rule-settings {
+  grid-row: 2;
+  grid-column: 2;
+  max-height: 58cqh;
+  overflow-y: auto;
+  border-top: 2px solid var(--sl-border-strong);
+  border-left: 1px solid var(--sl-border);
+  background: var(--sl-surface);
+}
+
+/* Side by side, the graph itself says why something was refused. */
+.sl-rule-said,
+.sl-rule-switch { display: none; }
+
+/* Too narrow for both: one at a time, with the settings under either. */
+@container (max-width: 939px) {
+  .sl-rule-switch { display: inline-flex; }
+  .sl-rule-body { grid-template-columns: minmax(0, 1fr); }
+  .sl-rule-graph-pane,
+  .sl-rule-outline-pane { grid-row: 1; grid-column: 1; border-left: 0; }
+  .sl-rule-settings { grid-column: 1; max-height: 50cqh; border-left: 0; }
+  .sl-rule-tab[data-face="graph"] .sl-rule-outline-pane,
+  .sl-rule-tab[data-face="outline"] .sl-rule-graph-pane { display: none; }
+  .sl-rule-tab[data-face="outline"] .sl-rule-said { display: block; }
+}
 
 .sl-tabular {
   font-variant-numeric: tabular-nums;
@@ -306,100 +353,419 @@ dialog,
   }
 }
 
-.sl-live-dot {
-  animation: sl-pulse-dot 1.8s ease-in-out infinite;
+@media (prefers-reduced-motion: no-preference) {
+  .sl-live-dot {
+    animation: sl-pulse-dot 1.8s ease-in-out infinite;
+  }
 }
 
-/* Visual craft surfaces bound strictly to SignalLoom & Astryx semantic tokens */
-.sl-hero-card {
-  position: relative;
-  overflow: hidden;
-  border-radius: 1rem;
-  border: 1px solid color-mix(in srgb, var(--sl-border-strong) 80%, transparent);
-  background:
-    radial-gradient(120% 110% at 0% 0%, color-mix(in srgb, var(--sl-accent) 16%, transparent), transparent 56%),
-    radial-gradient(95% 95% at 100% 0%, color-mix(in srgb, var(--sl-profit) 10%, transparent), transparent 50%),
-    var(--sl-surface);
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--sl-foreground) 7%, transparent),
-    0 10px 30px -18px color-mix(in srgb, var(--sl-overlay) 70%, transparent);
-}
-
-.sl-wallet-tile {
-  border-radius: 0.875rem;
-  border: 1px solid color-mix(in srgb, var(--sl-border-strong) 65%, transparent);
-  background: color-mix(in srgb, var(--sl-canvas) 62%, var(--sl-surface));
-  transition: border-color 180ms ease, background-color 180ms ease;
-}
-
-.sl-wallet-tile:hover {
-  border-color: color-mix(in srgb, var(--sl-accent) 55%, var(--sl-border-strong));
-}
-
-.sl-strategy-card {
-  border-radius: 0.95rem;
-  border: 1px solid color-mix(in srgb, var(--sl-border-strong) 65%, transparent);
-  background:
-    linear-gradient(180deg, color-mix(in srgb, var(--sl-surface-elevated) 55%, var(--sl-surface)) 0%, var(--sl-surface) 100%);
-  transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
-}
-
-.sl-strategy-card:hover {
-  transform: translateY(-2px);
-  border-color: color-mix(in srgb, var(--sl-accent) 60%, var(--sl-border-strong));
-  box-shadow: 0 14px 28px -18px color-mix(in srgb, var(--sl-overlay) 85%, transparent);
-}
-
-.sl-rulebook-card {
-  border-radius: 0.95rem;
-  border: 1px solid color-mix(in srgb, var(--sl-accent) 35%, var(--sl-border));
-  background:
-    linear-gradient(180deg, color-mix(in srgb, var(--sl-accent) 10%, var(--sl-surface)) 0%, var(--sl-surface) 45%);
-}
-
-.sl-outcome-profit {
-  border-radius: 0.875rem;
-  border: 1px solid var(--sl-profit-border);
-  background: linear-gradient(135deg, color-mix(in srgb, var(--sl-profit-surface) 80%, transparent), color-mix(in srgb, var(--sl-surface) 88%, transparent));
-}
-
-.sl-outcome-loss {
-  border-radius: 0.875rem;
-  border: 1px solid var(--sl-loss-border);
-  background: linear-gradient(135deg, color-mix(in srgb, var(--sl-loss-surface) 80%, transparent), color-mix(in srgb, var(--sl-surface) 88%, transparent));
+/* Flat grouping surfaces used by the screens that are still to be replaced. */
+:is(.sl-hero-card, .sl-wallet-tile, .sl-strategy-card, .sl-rulebook-card, .sl-outcome-profit, .sl-outcome-loss, .sl-sparkline-box) {
+  border: 1px solid var(--sl-border);
+  border-radius: var(--sl-radius-lg);
+  background: var(--sl-surface);
 }
 
 .sl-icon-pill {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 2.25rem;
-  height: 2.25rem;
-  border-radius: 0.65rem;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: var(--sl-radius-md);
   flex-shrink: 0;
 }
 
-.sl-sparkline-box {
-  border-radius: 0.7rem;
-  border: 1px solid color-mix(in srgb, var(--sl-border) 85%, transparent);
-  background: color-mix(in srgb, var(--sl-canvas) 65%, transparent);
-}
-
 /* React Flow visual studio theme bound strictly to SignalLoom CSS semantic tokens */
-.sl-flow-surface .react-flow {
+.sl-rule-graph .react-flow {
   --xy-background-color-default: var(--sl-canvas);
   --xy-node-color-default: var(--sl-foreground);
   --xy-edge-stroke-default: var(--sl-accent);
   --xy-edge-stroke-selected-default: var(--sl-ring);
   --xy-connectionline-stroke-default: var(--sl-ring);
-  --xy-controls-button-background-color-default: var(--sl-surface);
-  --xy-controls-button-background-color-hover-default: var(--sl-surface-elevated);
-  --xy-controls-button-color-default: var(--sl-foreground);
-  --xy-controls-button-border-color-default: var(--sl-border-strong);
-  --xy-minimap-background-color-default: var(--sl-surface);
-  --xy-minimap-mask-background-color-default: var(--sl-overlay);
 }
 
-.sl-flow-surface .react-flow__attribution {
+/* The reason for a refused line lies over the blocks below it. */
+.sl-rule-graph .react-flow__node:has([data-testid="connection-refused"]) {
+  z-index: 1001 !important;
+}
+
+.sl-rule-graph .react-flow__attribution {
   display: none;
+}
+
+/* In a layer, so a utility class on an element can still override these. */
+@layer components {
+  /* ---- Frame ------------------------------------------------------------------------------- */
+
+  .sl-frame {
+    display: grid;
+    height: 100dvh;
+    overflow: hidden;
+    grid-template-columns: var(--sl-nav) minmax(0, 1fr) var(--sl-pane-now);
+    grid-template-rows: var(--sl-topbar) minmax(0, 1fr) var(--sl-dock-now);
+    grid-template-areas: "top top top" "nav work pane" "nav dock pane";
+    --sl-pane-now: 0px;
+    --sl-dock-now: var(--sl-dock-closed);
+    color: var(--sl-foreground);
+    background: var(--sl-canvas);
+  }
+
+  .sl-frame[data-pane="open"] { --sl-pane-now: var(--sl-pane); }
+
+  /* A tall dock never squeezes the work area under 200px. */
+  .sl-frame[data-dock="open"] { --sl-dock-now: min(var(--sl-dock), calc(100dvh - var(--sl-topbar) - 200px)); }
+
+  /* LIVE differs from PAPER by label, by this border and by a confirmation on every order. */
+  .sl-frame[data-mode="live"] { border: 3px solid var(--sl-accent); }
+
+  .sl-skip {
+    position: absolute;
+    z-index: 60;
+    top: 0.5rem;
+    left: 0.5rem;
+    padding: 0.375rem 0.75rem;
+    background: var(--sl-accent);
+    color: var(--sl-accent-foreground);
+    border-radius: var(--sl-radius-md);
+    transform: translateY(-4rem);
+  }
+
+  .sl-skip:focus { transform: none; }
+
+  .sl-topbar {
+    grid-area: top;
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    min-width: 0;
+    padding-right: 0.5rem;
+    background: var(--sl-surface);
+    border-bottom: 1px solid var(--sl-border);
+    container: topbar / inline-size;
+  }
+
+  .sl-topbar-mark {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: var(--sl-nav);
+    height: 100%;
+    margin-right: -0.25rem;
+  }
+
+  .sl-topbar-states {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    gap: 0.25rem;
+  }
+
+  .sl-top-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    height: 1.75rem;
+    padding-inline: 0.5rem;
+    border-radius: var(--sl-radius-md);
+    font-size: 0.75rem;
+    color: var(--sl-muted-foreground);
+    white-space: nowrap;
+  }
+
+  button.sl-top-item:hover { background: var(--sl-surface-elevated); }
+
+  @container topbar (max-width: 1160px) {
+    .sl-topbar .sl-top-optional { display: none; }
+  }
+  /* An unread halt state shows both buttons and longer texts. */
+  @container topbar (max-width: 1400px) {
+    .sl-topbar[data-crowded="true"] .sl-top-optional { display: none; }
+  }
+
+  .sl-nav {
+    grid-area: nav;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    padding-block: 0.5rem;
+    background: var(--sl-surface);
+    border-right: 1px solid var(--sl-border);
+  }
+
+  /* Readout over the chart. On phones it is one scrolling line above it. */
+  .sl-readout {
+    position: absolute;
+    z-index: 10;
+    top: 0.375rem;
+    left: 0.5rem;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.125rem 0.625rem;
+    max-width: calc(100% - 6rem);
+    padding-inline: 0.25rem;
+    border-radius: var(--sl-radius-sm);
+    background: color-mix(in srgb, var(--sl-surface) 82%, transparent);
+    pointer-events: none;
+  }
+
+  .sl-nav a {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.1875rem;
+    height: 3.25rem;
+    margin-inline: 0.1875rem;
+    border-radius: var(--sl-radius-md);
+    font-size: 0.75rem;
+    white-space: nowrap;
+    color: var(--sl-muted-foreground);
+  }
+
+  .sl-nav a:hover { color: var(--sl-foreground); }
+
+  .sl-nav a[aria-current="page"] {
+    background: var(--sl-surface-muted);
+    color: var(--sl-foreground);
+    font-weight: 600;
+  }
+
+  .sl-work {
+    grid-area: work;
+    min-width: 0;
+    overflow: auto;
+    outline: none;
+  }
+
+  .sl-pane {
+    grid-area: pane;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background: var(--sl-surface);
+    border-left: 1px solid var(--sl-border);
+  }
+
+  .sl-pane[hidden] { display: none; }
+
+  .sl-dock {
+    grid-area: dock;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background: var(--sl-surface);
+    border-top: 1px solid var(--sl-border);
+  }
+
+  .sl-panel-head {
+    display: flex;
+    flex: none;
+    align-items: center;
+    height: var(--sl-dock-closed);
+    padding-right: 0.25rem;
+    border-bottom: 1px solid var(--sl-border);
+  }
+
+  .sl-resize {
+    z-index: 10;
+    touch-action: none;
+  }
+
+  .sl-resize-x {
+    grid-area: pane;
+    justify-self: start;
+    width: 7px;
+    margin-left: -3px;
+    cursor: col-resize;
+  }
+
+  .sl-resize-y {
+    grid-area: dock;
+    align-self: start;
+    height: 7px;
+    margin-top: -3px;
+    cursor: row-resize;
+  }
+
+  .sl-resize:is(:hover, :focus-visible, :active) {
+    background: var(--sl-ring);
+    outline: none;
+    opacity: 0.55;
+  }
+
+  :where(.sl-frame) :is(a, button, summary, [tabindex="0"]):focus-visible {
+    outline: 2px solid var(--sl-ring);
+    outline-offset: -1px;
+  }
+
+  /* ---- Data table ---------------------------------------------------------------------------- */
+
+  .sl-data-table {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: var(--sl-table-text);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .sl-data-table :is(th, td) {
+    height: var(--sl-row);
+    padding-inline: 0.625rem;
+    border-bottom: 1px solid var(--sl-border);
+    text-align: start;
+    white-space: nowrap;
+  }
+
+  .sl-data-table :is(th, td):first-child { padding-left: 0.75rem; }
+  .sl-data-table [data-align="end"] { text-align: end; }
+
+  .sl-data-table thead th {
+    position: sticky;
+    z-index: 2;
+    top: 0;
+    height: 1.75rem;
+    background: var(--sl-surface);
+    color: var(--sl-muted-foreground);
+    font-size: 0.75rem;
+    font-weight: 500;
+  }
+
+  .sl-data-table thead button {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.125rem;
+  }
+
+  .sl-data-table thead button:hover { color: var(--sl-foreground); }
+  .sl-data-table [data-align="end"] button { flex-direction: row-reverse; }
+  .sl-data-table td[data-align="end"] button { flex-direction: row; }
+
+  .sl-data-table td[data-grow] {
+    width: 100%;
+    max-width: 0;
+    min-width: 12rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .sl-data-table th[data-grow] { min-width: 12rem; }
+
+  .sl-data-table [data-actions] {
+    position: sticky;
+    right: 0;
+    background: var(--sl-surface);
+    padding-inline: 0.25rem 0.5rem;
+  }
+
+  .sl-data-table tbody tr:hover > td { background: var(--sl-surface-elevated); }
+  .sl-data-table tbody tr[aria-selected="true"] > td { background: var(--sl-surface-muted); }
+
+  /* The nearest container is the screen, so an open side pane counts. */
+  @media (min-width: 760px) {
+    @container (max-width: 62rem) {
+      .sl-data-table [data-optional] { display: none; }
+      .sl-data-table :is(th, td)[data-grow] { min-width: 8rem; }
+    }
+  }
+
+  /* ---- Phone --------------------------------------------------------------------------------- */
+
+  @media (max-width: 759px) {
+    .sl-frame {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: var(--sl-topbar) minmax(0, 1fr) auto calc(3.5rem + env(safe-area-inset-bottom));
+      grid-template-areas: "top" "work" "actions" "nav";
+    }
+
+    .sl-topbar { padding-inline: 0.75rem; gap: 0.5rem; }
+    .sl-topbar-mark, .sl-topbar-states { display: none; }
+
+    .sl-nav {
+      flex-direction: row;
+      padding: 0 0 env(safe-area-inset-bottom);
+      border-right: 0;
+      border-top: 1px solid var(--sl-border);
+    }
+
+    .sl-nav a { flex: 1; height: 3.5rem; margin-inline: 0; border-radius: 0; background: none; }
+
+    .sl-phone-actions {
+      grid-area: actions;
+      display: grid;
+      grid-template-columns: 1fr 1fr 3.5rem;
+      gap: 0.5rem;
+      padding: 0.5rem 0.75rem;
+      background: var(--sl-surface);
+      border-top: 1px solid var(--sl-border);
+    }
+
+    /* Full-screen sheets. The top bar, and with it the halt button, stays above them. */
+    .sl-pane, .sl-dock {
+      position: fixed;
+      z-index: 20;
+      inset: var(--sl-topbar) 0 0;
+      border: 0;
+    }
+
+    .sl-panel-head { height: 2.75rem; }
+
+    .sl-chart { display: flex; flex-direction: column; }
+    .sl-chart > .sl-chart-canvas { position: relative; flex: 1; min-height: 0; inset: auto; }
+
+    .sl-readout {
+      position: static;
+      flex: none;
+      flex-wrap: nowrap;
+      max-width: none;
+      padding: 0.375rem 0.75rem;
+      overflow-x: auto;
+      border-bottom: 1px solid var(--sl-border);
+      border-radius: 0;
+      pointer-events: auto;
+      scrollbar-width: none;
+    }
+
+    .sl-data-table, .sl-data-table tbody { display: block; }
+    .sl-data-table thead { display: none; }
+
+    .sl-data-table tr {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.375rem 0.75rem;
+      padding: 0.75rem;
+      border-bottom: 1px solid var(--sl-border);
+    }
+
+    .sl-data-table tr > :is(td, td:first-child, [data-actions]) {
+      position: static;
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.5rem;
+      min-width: 0;
+      height: auto;
+      padding: 0;
+      border: 0;
+      white-space: normal;
+    }
+
+    .sl-data-table tr > td:first-child { padding-left: 0; }
+
+    .sl-data-table td::before {
+      content: attr(data-label);
+      flex: none;
+      color: var(--sl-muted-foreground);
+      font-size: 0.75rem;
+    }
+
+    .sl-data-table tr > td:is([data-title], [data-grow], [data-actions]) { grid-column: 1 / -1; width: auto; max-width: none; min-width: 0; overflow: visible; }
+    .sl-data-table tr > td[data-grow] { justify-content: flex-start; }
+    .sl-data-table tr > td[data-actions] { justify-content: flex-end; }
+    .sl-data-table tr > td[data-title] { order: -1; justify-content: flex-start; font-size: 0.875rem; }
+    .sl-data-table td:is([data-actions], [data-title])::before { content: none; }
+  }
 }

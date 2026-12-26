@@ -185,6 +185,7 @@ export const PromoteShadowEntryRequestSchema = z.object({
   interval_seconds: z.number().int().min(10).max(86400).optional(),
   market_hours_only: z.boolean().optional(),
   enable_schedule: z.boolean().optional(),
+  confirm_outside_trading: z.boolean().optional(),
 });
 export type PromoteShadowEntryRequest = z.infer<typeof PromoteShadowEntryRequestSchema>;
 

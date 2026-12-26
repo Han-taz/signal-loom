@@ -5,6 +5,8 @@ pre-commit:
       run: python3 scripts/verify_docs.py
     verify-invariants:
       run: python3 scripts/verify_invariants.py
+    verify-ui-text:
+      run: python3 scripts/verify_ui_text.py
     test-harness-gates:
       run: python3 scripts/test_harness_gates.py
     trailing-whitespace-and-newline:

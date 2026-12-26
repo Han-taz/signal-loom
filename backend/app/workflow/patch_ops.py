@@ -23,6 +23,7 @@ from app.workflow.models import (
     WorkflowGraph,
     WorkflowNodeSpec,
 )
+from app.workflow.nodes import CONDITION_NODE_TYPES, SELLING_NODE_TYPES
 from app.workflow.registry import NODE_REGISTRY, NodeInput
 from app.workflow.semantic_validator import (
     explicit_sources,
@@ -531,11 +532,11 @@ class _Draft:
             source: self.directions(source, seen | {node_id})
             for port in self.ports(node_id)
             for source in self.sources(node_id, port)
-            if _emits_signal(self.type_of(node_id)) and self.type_of(node_id) != "condition_filter"
+            if _emits_signal(self.type_of(node_id)) and self.type_of(node_id) not in CONDITION_NODE_TYPES
         }
         upstream = list(by_source.values())
         match self.type_of(node_id):
-            case "condition_filter":
+            case "condition_filter" | "formula_condition":
                 return frozenset(
                     {
                         str(config.get("emit_direction", "bullish")),
@@ -1173,6 +1174,9 @@ def build_workflow(
     draft = _Draft(None, set())
     for index, op in enumerate(nodes):
         draft.op_index = index
+        if op.node_type in SELLING_NODE_TYPES:
+            # A new strategy sells only what it bought, unless the caller says otherwise.
+            op = op.model_copy(update={"config": {"own_shares_only": True, **op.config}})
         draft.add(op)
     return draft.finish(
         lambda parts: WorkflowGraph.model_validate(

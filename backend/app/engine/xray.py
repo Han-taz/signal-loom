@@ -221,6 +221,22 @@ def aggregate_theme_exposures(
     )
 
 
+def without_idle_paper_dollars(
+    snapshot: AccountSnapshot, mode: TradingMode
+) -> tuple[AccountSnapshot, Decimal | None]:
+    """The part of a paper account that is at work.
+
+    Every KIS paper account comes with 100,000 dollars. While no US stock is held they are no
+    choice of the owner's, and they hid the real weights and turned most crashes into gains.
+    """
+    usd = snapshot.balances.get(Currency.USD)
+    in_use = any(p.currency == Currency.USD and p.quantity > ZERO for p in snapshot.positions)
+    if mode != TradingMode.PAPER or usd is None or usd.total_equity <= ZERO or in_use:
+        return snapshot, None
+    others = {ccy: bal for ccy, bal in snapshot.balances.items() if ccy != Currency.USD}
+    return snapshot.model_copy(update={"balances": others}), usd.total_equity
+
+
 def _worst_scenario(scenarios: tuple[StressScenarioResult, ...]) -> StressScenarioResult:
     return min(scenarios, key=lambda sc: (sc.total_pnl_krw, sc.scenario_id))
 
@@ -338,6 +354,7 @@ class RiskXRayService:
     ) -> RiskXRayReport:
         """Build a full deterministic Risk X-Ray diagnostic report without calling live broker."""
         ts = (now_utc or datetime.now(UTC)).astimezone(UTC)
+        snapshot, idle_usd = without_idle_paper_dollars(snapshot, mode)
         fx_rate, fx_source = await get_cached_usdkrw(
             self._store,
             default_rate=self._default_usdkrw,
@@ -373,7 +390,7 @@ class RiskXRayService:
         if top_theme is not None and top_theme.weight_pct >= _THEME_CONCENTRATION_WARN:
             pct_str = f"{(top_theme.weight_pct * Decimal('100')).quantize(Decimal('0.1'))}%"
             warnings_ko.append(
-                f"'{top_theme.label_ko}' 테마 비중이 {pct_str}로 높습니다. 분산 투자를 검토하세요."
+                f"'{top_theme.label_ko}' 분야가 자산의 {pct_str}입니다. 이 분야가 내리면 계좌가 함께 내립니다."
             )
             warnings_en.append(
                 f"High concentration ({pct_str}) in '{top_theme.label_en}'."
@@ -382,7 +399,7 @@ class RiskXRayService:
         if leveraged_ratio > ZERO:
             lev_str = f"{(leveraged_ratio * Decimal('100')).quantize(Decimal('0.1'))}%"
             warnings_ko.append(
-                f"레버리지/인버스 ETF 비중이 {lev_str}입니다. 폭락장에서 손실이 배수로 커질 수 있습니다."
+                f"레버리지·인버스 상품이 자산의 {lev_str}입니다. 폭락 때 손실이 배수로 커집니다."
             )
             warnings_en.append(
                 f"Leveraged/inverse ETF exposure is {lev_str}; drawdowns are amplified."
@@ -391,7 +408,7 @@ class RiskXRayService:
         if unhedged_usd_ratio >= Decimal("0.50"):
             fx_str = f"{(unhedged_usd_ratio * Decimal('100')).quantize(Decimal('0.1'))}%"
             warnings_ko.append(
-                f"환노출(USD 기준) 자산 비중이 {fx_str}입니다. 원/달러 환율 급락 시 환차손에 유의하세요."
+                f"달러로 된 자산이 {fx_str}입니다. 원/달러 환율이 내리면 원화로 본 자산이 줄어듭니다."
             )
             warnings_en.append(
                 f"Unhedged USD exposure is {fx_str}; sensitive to USD/KRW drops."
@@ -402,7 +419,7 @@ class RiskXRayService:
             lead = high_corr[0]
             corr_pct = f"{(lead.correlation * Decimal('100')).quantize(Decimal('0.1'))}%"
             warnings_ko.append(
-                f"{lead.name_a_ko}·{lead.name_b_ko} 동행률이 {corr_pct}로 함께 흔들릴 위험이 큽니다."
+                f"{lead.name_a_ko}와(과) {lead.name_b_ko}이(가) {corr_pct} 같이 움직였습니다. 나눠 담은 효과가 작습니다."
             )
             warnings_en.append(
                 f"{lead.symbol_a} and {lead.symbol_b} show {corr_pct} co-movement."
@@ -426,22 +443,30 @@ class RiskXRayService:
 
         if total_equity_krw <= ZERO or not any(p.quantity > ZERO for p in snapshot.positions):
             health_status = "safe"
-            health_summary_ko = "현재 보유 종목이 없어 시장 충격 위험이 낮습니다."
+            health_summary_ko = "보유한 종목이 없어 시장이 내려도 잃지 않습니다."
             health_summary_en = "No open equity positions; portfolio exposure is minimal."
         elif health_status == "danger":
             health_summary_ko = (
-                f"폭락 시나리오({worst.title_ko})에서 최대 "
-                f"{(worst.total_pnl_pct * Decimal('100')).quantize(Decimal('0.1'))}% 손실 위험이 있습니다."
+                f"'{worst.title_ko}'이(가) 다시 오면 자산이 "
+                f"{(-worst.total_pnl_pct * Decimal('100')).quantize(Decimal('0.1'))}% 줄어듭니다."
             )
             health_summary_en = (
                 f"High risk: up to {(worst.total_pnl_pct * Decimal('100')).quantize(Decimal('0.1'))}% "
                 f"projected loss under {worst.title_en}."
             )
         elif health_status == "caution":
-            health_summary_ko = "일부 테마·환율 편중이 감지되었습니다. 손실 예산과 한도를 점검하세요."
-            health_summary_en = "Moderate concentration or FX sensitivity detected; review sizing and limits."
+            # The first warning is the reason. Without one the crash scenarios are.
+            loss = (-worst.total_pnl_pct * Decimal("100")).quantize(Decimal("0.1"))
+            health_summary_ko = (
+                warnings_ko[0]
+                if warnings_ko
+                else f"'{worst.title_ko}'이(가) 다시 오면 자산이 {loss}% 줄어듭니다."
+            )
+            health_summary_en = (
+                warnings_en[0] if warnings_en else f"{worst.title_en} would take {loss}% of equity."
+            )
         else:
-            health_summary_ko = "자산 분산과 현금 완충력이 양호합니다."
+            health_summary_ko = "한 분야나 환율에 크게 쏠려 있지 않습니다."
             health_summary_en = "Portfolio diversification and cash cushion look healthy."
 
         return RiskXRayReport(
@@ -469,6 +494,7 @@ class RiskXRayService:
             correlation_min_overlap_days=_CORR_MIN_OVERLAP_DAYS,
             warnings_ko=tuple(warnings_ko),
             warnings_en=tuple(warnings_en),
+            idle_paper_usd=idle_usd,
         )
 
     async def preview_order(
@@ -477,6 +503,7 @@ class RiskXRayService:
         req: RiskXRayPreviewRequest,
         *,
         kill_switch: KillSwitchState,
+        mode: TradingMode = TradingMode.LIVE,
         open_exposure: OpenOrderExposure | None = None,
         now_utc: datetime | None = None,
     ) -> RiskXRayPreviewResponse:
@@ -516,6 +543,10 @@ class RiskXRayService:
 
         meta = lookup_catalog_meta(req.symbol)
         theme_label_ko, theme_label_en = THEME_LABELS[meta.theme_id]
+        # The limits above saw the whole account. The weights below leave idle paper dollars out,
+        # as the risk check does, unless this order would use them.
+        if req.symbol.exchange.currency != Currency.USD:
+            snapshot, _ = without_idle_paper_dollars(snapshot, mode)
 
         before_themes, before_usd_krw, _, before_denom = aggregate_theme_exposures(
             snapshot, fx_rate
@@ -543,13 +574,10 @@ class RiskXRayService:
 
         warnings_ko: list[str] = []
         warnings_en: list[str] = []
-        if not approved:
-            warnings_ko.append("현재 안전 한도 기준에 걸려 주문이 거절됩니다.")
-            warnings_en.append("Order would be rejected by active RiskManager limits.")
         if theme_weight_after >= _THEME_CONCENTRATION_WARN and theme_weight_after > theme_weight_before:
             pct_str = f"{(theme_weight_after * Decimal('100')).quantize(Decimal('0.1'))}%"
             warnings_ko.append(
-                f"이 주문 후 '{theme_label_ko}' 비중이 {pct_str}로 커집니다."
+                f"이 주문 뒤에는 '{theme_label_ko}' 분야가 자산의 {pct_str}가 됩니다."
             )
             warnings_en.append(
                 f"After this order, '{theme_label_en}' reaches {pct_str}."
@@ -625,7 +653,7 @@ class RiskXRayService:
             weight_cap_qty = ZERO
             recommended_qty = ZERO
             binding: LossBudgetBindingConstraint = "insufficient_equity"
-            explanation_ko = f"{ccy.value} 계좌 자산 정보가 없거나 0 이하여서 매수 가능 수량이 0주입니다."
+            explanation_ko = f"{'원화' if ccy == Currency.KRW else '달러'} 계좌 자산 정보가 없거나 0 이하여서 매수 가능 수량이 0주입니다."
             explanation_en = f"No positive {ccy.value} account equity available; safe quantity is 0."
         else:
             effective_cash = max(ZERO, bal.cash_available - exposure.reserved_buy_cash(ccy))
@@ -646,25 +674,25 @@ class RiskXRayService:
 
             if cash_cap_qty == recommended_qty and cash_cap_qty < budget_qty:
                 binding = "available_cash"
-                explanation_ko = f"가용 현금 한도({cash_cap_qty}주)가 가장 먼저 걸렸습니다."
+                explanation_ko = f"주문 가능 현금으로는 {cash_cap_qty}주까지 살 수 있습니다."
                 explanation_en = f"Bound by available cash ({cash_cap_qty} shares)."
             elif weight_cap_qty == recommended_qty and weight_cap_qty < budget_qty:
                 binding = "symbol_weight_cap"
                 explanation_ko = (
-                    f"단일 종목 비중 상한({(cfg.max_symbol_weight * Decimal('100')).quantize(Decimal('0.1'))}%)으로 "
-                    f"{weight_cap_qty}주까지 허용됩니다."
+                    f"한 종목 비중 한도({(cfg.max_symbol_weight * Decimal('100')).quantize(Decimal('0.1'))}%)으로 "
+                    f"{weight_cap_qty}주까지 살 수 있습니다."
                 )
                 explanation_en = (
                     f"Bound by single-symbol weight limit ({weight_cap_qty} shares)."
                 )
             elif notional_cap_qty == recommended_qty and notional_cap_qty < budget_qty:
                 binding = "order_notional_cap"
-                explanation_ko = f"1회 최대 주문 금액 한도({notional_cap_qty}주)가 가장 먼저 걸렸습니다."
+                explanation_ko = f"한 번에 사는 금액 한도로는 {notional_cap_qty}주까지 살 수 있습니다."
                 explanation_en = f"Bound by per-order notional cap ({notional_cap_qty} shares)."
             else:
                 binding = "loss_budget"
                 explanation_ko = (
-                    f"설정한 손실 예산과 손절 폭 기준 안전 수량은 {recommended_qty}주입니다."
+                    "손절가에 팔리면 적은 금액보다 많이 잃지 않는 수량입니다."
                 )
                 explanation_en = (
                     f"Bound by your loss budget and stop-loss distance ({recommended_qty} shares)."
@@ -757,9 +785,9 @@ class RiskXRayService:
             corr_pct = f"{(abs(corr) * Decimal('100')).quantize(Decimal('0.1'))}%"
             if corr >= ZERO:
                 warn_ko = (
-                    f"동행률 {corr_pct}: 두 종목이 같은 방향으로 움직여 분산 효과가 약합니다."
+                    f"{corr_pct} 같은 방향으로 움직여 나눠 담은 효과가 작습니다."
                     if not cross_border
-                    else f"국경초월 동행률 {corr_pct}: 미국장(T-1)과 한국장(T)이 함께 흔들립니다."
+                    else f"미국 종목이 움직인 다음 날 국내 종목도 {corr_pct} 같은 방향으로 움직였습니다."
                 )
                 warn_en = (
                     f"{corr_pct} co-movement reduces diversification."
@@ -767,7 +795,7 @@ class RiskXRayService:
                     else f"{corr_pct} cross-border co-movement (US T-1 -> KR T)."
                 )
             else:
-                warn_ko = f"역행률 {corr_pct}: 서로 반대 방향으로 움직여 완충(헤지) 효과가 있습니다."
+                warn_ko = f"{corr_pct} 반대로 움직여 한쪽 손실을 다른 쪽이 덜어 줍니다."
                 warn_en = f"{corr_pct} inverse correlation provides diversification cushion."
 
             pairs.append(

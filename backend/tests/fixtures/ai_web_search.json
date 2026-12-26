@@ -1,0 +1,174 @@
+{
+ "claude": {
+  "role": "assistant",
+  "content": "I'll search for recent news about Samsung Electronics' memory semiconductor business from the last week.삼성전자 반도체 부문 메모리사업부가 하반기 목표달성장려금(TAI) 최대 지급률인 월 기본급의 100%를 받게 됐다.\n\n삼성전자는 24일 CXL 메모리 MD310의 국내 출하 절차를 마치고 내년 초 고객사에 샘플을 공급할 계획이다.\n\n삼성전자가 메모리 반도체 초호황에 힘입어 비메모리 사업 강화에 나섰다.\n\n삼성전자와 SK하이닉스가 글로벌 빅테크와 수년 치 메모리 반도체 공급 물량을 미리 확보하고 고객사의 구매 이행을 담보할 예치금까지 계약 조건에 넣고 있다.\n\n삼성전자와 SK하이닉스가 글로벌 빅테크들과 체결하는 메모리반도체 장기공급계약(LTA) 기간을 최장 5년에서 7년으로 늘렸다.",
+  "provider_specific_fields": {
+   "citations": [
+    [
+     {
+      "type": "web_search_result_location",
+      "cited_text": "[파이낸셜뉴스] **삼성전자 반도체(DS)부문 메모리사업부가 하반기 목표달성장려금(TAI) 최대 지급률인 월 기본급의 100%를 받게됐다**. ",
+      "url": "https://www.fnnews.com/news/202612221437325612",
+      "title": "'반도체 호황' 삼성 하반기 메모리 성과급 최대 100%…스마트폰은 25% - 파이낸셜뉴스",
+      "encrypted_index": "REMOVED",
+      "supported_text": "삼성전자 반도체 부문 메모리사업부가 하반기 목표달성장려금(TAI) 최대 지급률인 월 기본급의 100%를 받게 됐다."
+     }
+    ],
+    [
+     {
+      "type": "web_search_result_location",
+      "cited_text": "AI 핵심 요약: **삼성전자는 24일 CXL 메모리 MD310의 국내 출하 절차를 마치고 내년 초 고객사에 샘플을 공급할 계획이다**.\n\n",
+      "url": "https://www.newspim.com/news/view/20261224000573",
+      "title": "삼성, 차세대 CXL 메모리 국내 출하 착수…SK와 상용화 경쟁",
+      "encrypted_index": "REMOVED",
+      "supported_text": "삼성전자는 24일 CXL 메모리 MD310의 국내 출하 절차를 마치고 내년 초 고객사에 샘플을 공급할 계획이다."
+     }
+    ],
+    [
+     {
+      "type": "web_search_result_location",
+      "cited_text": "**삼성전자가 메모리 반도체 초호황에 힘입어 비메모리 사업 강화에 나섰다**. ",
+      "url": "https://www.newsway.co.kr/news/view?ud=2026122312153180249",
+      "title": "AI 훈풍 타고 날아오른 삼성 DS, 다음 판은 비메모리 - 뉴스웨이",
+      "encrypted_index": "REMOVED",
+      "supported_text": "삼성전자가 메모리 반도체 초호황에 힘입어 비메모리 사업 강화에 나섰다."
+     }
+    ],
+    [
+     {
+      "type": "web_search_result_location",
+      "cited_text": "[중앙이코노미뉴스 윤남웅] **삼성전자와 SK하이닉스가 글로벌 빅테크와 수년 치 메모리 반도체 공급 물량을 미리 확보하고 고객사의 구매 이행을 담보할 예치금까지 계약 조건에 넣고 있다**.\n\n",
+      "url": "https://www.joongangenews.com/news/articleView.html?idxno=573416",
+      "title": "삼성전자·SK하이닉스, 빅테크에 예치금까지 받는다…달라진 메모리 공급계약 < 전기·전자·반도체 < 산업 < 기사본문 - 중앙이코노미뉴스",
+      "encrypted_index": "REMOVED",
+      "supported_text": "삼성전자와 SK하이닉스가 글로벌 빅테크와 수년 치 메모리 반도체 공급 물량을 미리 확보하고 고객사의 구매 이행을 담보할 예치금까지 계약 조건에 넣고 있다."
+     }
+    ],
+    [
+     {
+      "type": "web_search_result_location",
+      "cited_text": "**삼성전자(005930)와 SK하이닉스(000660)가 글로벌 빅테크들과 체결하는 메모리반도체 장기공급계약(LTA) 기간을 최장 5년에서 7년으로 늘린 것으로 파악됐다**.\n\n",
+      "url": "https://m.sedaily.com/article/20130492",
+      "title": "5년도 짧다는 빅테크…삼성·SK, 메모리 계약 7년 “2033년 물량까지 달라”[biz-플러스]",
+      "encrypted_index": "REMOVED",
+      "supported_text": "삼성전자와 SK하이닉스가 글로벌 빅테크들과 체결하는 메모리반도체 장기공급계약(LTA) 기간을 최장 5년에서 7년으로 늘렸다."
+     }
+    ]
+   ],
+   "web_search_results": [
+    {
+     "type": "web_search_tool_result",
+     "tool_use_id": "srvtoolu_1",
+     "content": [
+      {
+       "type": "web_search_result",
+       "title": "'반도체 호황' 삼성 하반기 메모리 성과급 최대 100%…스마트폰은 25% - 파이낸셜뉴스",
+       "url": "https://www.fnnews.com/news/202612221437325612",
+       "encrypted_content": "REMOVED",
+       "page_age": "3 days ago"
+      },
+      {
+       "type": "web_search_result",
+       "title": "삼성전자, 메모리 개발체제 일원화…시스템LSI 영업 확대",
+       "url": "https://www.wowtv.co.kr/NewsCenter/News/Read?articleId=A202611260167",
+       "encrypted_content": "REMOVED",
+       "page_age": "28 days ago"
+      },
+      {
+       "type": "web_search_result",
+       "title": "삼성, 차세대 CXL 메모리 국내 출하 착수…SK와 상용화 경쟁",
+       "url": "https://www.newspim.com/news/view/20261224000573",
+       "encrypted_content": "REMOVED",
+       "page_age": "1 days ago"
+      },
+      {
+       "type": "web_search_result",
+       "title": "AI 훈풍 타고 날아오른 삼성 DS, 다음 판은 비메모리 - 뉴스웨이",
+       "url": "https://www.newsway.co.kr/news/view?ud=2026122312153180249",
+       "encrypted_content": "REMOVED",
+       "page_age": "2 days ago"
+      },
+      {
+       "type": "web_search_result",
+       "title": "삼성전자·SK하이닉스, 빅테크에 예치금까지 받는다…달라진 메모리 공급계약 < 전기·전자·반도체 < 산업 < 기사본문 - 중앙이코노미뉴스",
+       "url": "https://www.joongangenews.com/news/articleView.html?idxno=573416",
+       "encrypted_content": "REMOVED",
+       "page_age": "1 days ago"
+      },
+      {
+       "type": "web_search_result",
+       "title": "[종합] 삼성전자, 반도체 조직개편 단행…메모리 개발 일원화·시스템LSI 영업 강화 < 전기·전자·반도체 < 산업 < 기사본문 - 중앙이코노미뉴스",
+       "url": "https://www.joongangenews.com/news/articleView.html?idxno=566924",
+       "encrypted_content": "REMOVED",
+       "page_age": "29 days ago"
+      },
+      {
+       "type": "web_search_result",
+       "title": "5년도 짧다는 빅테크…삼성·SK, 메모리 계약 7년 “2033년 물량까지 달라”[biz-플러스]",
+       "url": "https://m.sedaily.com/article/20130492",
+       "encrypted_content": "REMOVED",
+       "page_age": "1 days ago"
+      },
+      {
+       "type": "web_search_result",
+       "title": "삼성전자, AI 투자 둔화 우려에도 메모리 성장세 유효…저평가 매력 부각 : 네이트 뉴스",
+       "url": "https://news.nate.com/view/20261223n05232",
+       "encrypted_content": "REMOVED",
+       "page_age": "2 days ago"
+      },
+      {
+       "type": "web_search_result",
+       "title": "삼성 반도체 조직개편…메모리 개발 일원화·시스템LSI 영업 확대 : 네이트 뉴스",
+       "url": "https://m.news.nate.com/view/20261126n31155",
+       "encrypted_content": "REMOVED",
+       "page_age": "29 days ago"
+      },
+      {
+       "type": "web_search_result",
+       "title": "news.samsung.com",
+       "url": "https://news.samsung.com/medialibrary/kr/photo/52825?page=43",
+       "encrypted_content": "REMOVED",
+       "page_age": null
+      }
+     ],
+     "caller": {
+      "type": "direct"
+     }
+    }
+   ]
+  }
+ },
+ "gemini": {
+  "role": "assistant",
+  "content": "삼성전자의 하반기 DS부문 메모리사업부 성과급이 월 기본급의 100%로 확정되었습니다.\n트렌드포스는 삼성전자가 내년 고대역폭메모리(HBM) 매출 및 출하량에서 1위를 차지할 것이라는 전망을 내놓았습니다.\n알리바바와 바이트댄스 등 중국 빅테크들이 삼성전자 및 SK하이닉스와의 다년 메모리 공급 계약 물량 감축을 요구하고 있다는 보도가 나왔습니다.\n미국의 대중국",
+  "annotations": [
+   {
+    "type": "url_citation",
+    "url_citation": {
+     "end_index": 270,
+     "start_index": 115,
+     "title": "zdnet.co.kr",
+     "url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQHsrjjPNngmj-HAyn__daOo22XpRVYqDwiF9vwqVREhx8JG8oYWzeOLnp45hK7emxNxjY-_Nt54LUpjDbLS53wvIGPQ0_-OeMMryDoD-fLjdhdLRGMz424jgnnDnDTnKyGl"
+    }
+   },
+   {
+    "type": "url_citation",
+    "url_citation": {
+     "end_index": 465,
+     "start_index": 272,
+     "title": "g-enews.com",
+     "url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQH4xfPI9R6AAXbcF_cjhQo9U4JTBMLNG2uXSyKfYkLNppPIrkli8dzTeZi_YnF050kuH_WZlg3pHozzFNVs6SsQI3WKWYcA9tI_yDzuFdyQ1IxAmu-CqrrcfL3I9xDsNInmW89fty2Ve35gnBlBMMYy1H0RloVtjun765ShZMIeteUhp8Ntyr8="
+    }
+   },
+   {
+    "type": "url_citation",
+    "url_citation": {
+     "end_index": 668,
+     "start_index": 467,
+     "title": "jabon.co.kr",
+     "url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQG2hT4E0KF4XyDl--y9UulXBFdXJ-AKVcSzErprMP0AV3yz0P9Kc0K446FvzdxlKdag4WPRmEzz66yrANTE5ncgMDulokWY7OpN8H93gSgUuhJwrbYkBC80zLIPbHgd1Vp5vp4apHVNlWjIWJsv0-I="
+    }
+   }
+  ]
+ }
+}

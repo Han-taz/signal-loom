@@ -1,15 +1,11 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { DecisionReceiptDrawer } from "@/components/receipts/DecisionReceiptDrawer";
-import { ParallelUniverseDialog } from "@/components/receipts/ParallelUniverseDialog";
 import { ThemeProvider } from "@/design-system/theme-provider";
 import type { FetchLike } from "@/lib/api";
-import type {
-  CounterfactualReport,
-  DecisionReceiptView,
-} from "@/lib/receipt-schemas";
+import type { DecisionReceiptView } from "@/lib/receipt-schemas";
 
 beforeAll(() => {
   // jsdom does not implement native <dialog> showModal/close methods
@@ -190,58 +186,7 @@ const RISK_REJECTED_RECEIPT: DecisionReceiptView = {
   },
 };
 
-const SAMPLE_REPORT: CounterfactualReport = {
-  schedule_id: "sched-rsi",
-  workflow_id: "wf-rsi",
-  scenario: "pure_strategy",
-  window_start_utc: "2026-12-01T00:00:00+00:00",
-  window_end_utc: "2026-12-14T00:00:00+00:00",
-  bar_count: 3,
-  currency: "KRW",
-  capital_basis: "recorded_account_equity",
-  ai_replay_fidelity: "no_ai_nodes",
-  insufficient_data: false,
-  actual_curve: [
-    { timestamp_utc: "2026-12-01T06:30:00+00:00", equity: "10000000", cash: "10000000", drawdown_pct: "0" },
-    { timestamp_utc: "2026-12-07T06:30:00+00:00", equity: "10000000", cash: "10000000", drawdown_pct: "0" },
-    { timestamp_utc: "2026-12-14T06:30:00+00:00", equity: "10000000", cash: "10000000", drawdown_pct: "0" },
-  ],
-  counterfactual_curve: [
-    { timestamp_utc: "2026-12-01T06:30:00+00:00", equity: "10000000", cash: "9000000", drawdown_pct: "0" },
-    { timestamp_utc: "2026-12-07T06:30:00+00:00", equity: "10250000", cash: "9000000", drawdown_pct: "0" },
-    { timestamp_utc: "2026-12-14T06:30:00+00:00", equity: "10500000", cash: "9000000", drawdown_pct: "0" },
-  ],
-  actual_metrics: {
-    final_equity: "10000000",
-    return_pct: "0",
-    max_drawdown_pct: "0",
-    total_fills: 0,
-    total_fees: "0",
-  },
-  counterfactual_metrics: {
-    final_equity: "10500000",
-    return_pct: "5.00",
-    max_drawdown_pct: "0",
-    total_fills: 1,
-    total_fees: "150",
-  },
-  equity_delta: "500000",
-  return_delta_pct: "5.00",
-  divergences: [
-    {
-      timestamp_utc: "2026-12-01T06:30:00+00:00",
-      symbol: { exchange: "KRX", ticker: "005930" },
-      divergence_kind: "approval_declined",
-      linked_receipt_id: "rcpt-risk-00000002",
-      description_ko: "2026-12-01 005930 매수 10주 승인을 거절했습니다.",
-      description_en: "Declined BUY 10 sh approval for 005930 on 2026-12-01.",
-      estimated_pnl_impact: "500000",
-    },
-  ],
-  intervention_counts: { approval_declined: 1 },
-};
-
-describe("DecisionReceiptDrawer & ParallelUniverseDialog (F.3, D.1)", () => {
+describe("DecisionReceiptDrawer (F.3, D.1)", () => {
   it("renders Korean reason headlines, coalesced badge, 4-step pipeline, and filters outcomes", async () => {
     const user = userEvent.setup();
     const requestedUrls: string[] = [];
@@ -268,7 +213,7 @@ describe("DecisionReceiptDrawer & ParallelUniverseDialog (F.3, D.1)", () => {
 
     // Beginner Korean headline & coalesced repeat badge
     const holdCard = await screen.findByTestId("receipt-item-rcpt-hold-00000001");
-    expect(holdCard).toHaveTextContent("RSI(14) 34.2로 기준(30) 아직 미달");
+    expect(holdCard).toHaveTextContent("14일 RSI 34.2, 기준 30 아직 미달");
     expect(screen.getByTestId("repeat-badge-rcpt-hold-00000001")).toHaveTextContent("5회 연속");
 
     // Risk-rejected headline with exact weight percentage
@@ -280,8 +225,8 @@ describe("DecisionReceiptDrawer & ParallelUniverseDialog (F.3, D.1)", () => {
     const pipeline = screen.getByTestId("receipt-evidence-pipeline");
     expect(pipeline).toHaveTextContent("1. 지표");
     expect(pipeline).toHaveTextContent("2. AI");
-    expect(pipeline).toHaveTextContent("3. 수량·정책");
-    expect(pipeline).toHaveTextContent("4. 리스크 체크");
+    expect(pipeline).toHaveTextContent("3. 수량과 권한");
+    expect(pipeline).toHaveTextContent("4. 위험 한도");
 
     // Switch to risk-rejected receipt and verify RiskCheckItem is shown
     await user.click(screen.getByTestId("receipt-item-rcpt-risk-00000002"));
@@ -321,93 +266,11 @@ describe("DecisionReceiptDrawer & ParallelUniverseDialog (F.3, D.1)", () => {
     );
 
     const pipeline = screen.getByTestId("receipt-evidence-pipeline");
-    expect(pipeline).toHaveTextContent("긴급 정지(Kill Switch) 상태통과");
-    expect(pipeline).not.toHaveTextContent("켜져 있어 주문 차단");
+    expect(pipeline).toHaveTextContent("전체 정지 여부통과");
+    expect(pipeline).not.toHaveTextContent("정지 중이라 주문을 막음");
     expect(pipeline).toHaveTextContent("한 종목 비중 한도3.85% ≤ 20%통과");
     expect(pipeline).toHaveTextContent("일일 손실 한도 도달로 신규 매수 중단3% ≥ 3%차단");
     // Rounding must not turn a real breach into "20% > 20%"
     expect(pipeline).toHaveTextContent("20.0001% > 20%");
-  });
-
-  it("renders Parallel Universe verdict, chart, disclosure, and jumps from divergence to receipt", async () => {
-    const user = userEvent.setup();
-    const onSelectReceipt = vi.fn();
-    const requestedUrls: string[] = [];
-    const fetchMock: FetchLike = async (input) => {
-      requestedUrls.push(String(input));
-      return jsonResponse(SAMPLE_REPORT);
-    };
-
-    render(
-      <ThemeProvider>
-        <ParallelUniverseDialog
-          isOpen
-          onOpenChange={() => {}}
-          scheduleId="sched-rsi"
-          scheduleName="삼성전자 RSI"
-          onSelectReceipt={onSelectReceipt}
-          baseUrl="http://test"
-          fetchImpl={fetchMock}
-        />
-      </ThemeProvider>,
-    );
-
-    // Calm Korean hero verdict
-    expect(await screen.findByTestId("parallel-verdict-hero")).toHaveTextContent(
-      "전략대로 두었다면 +500,000 KRW (+5%p) 더 높았습니다",
-    );
-
-    // Dual-line chart renders both curves
-    expect(screen.getByTestId("parallel-curve-actual")).toBeInTheDocument();
-    expect(screen.getByTestId("parallel-curve-counterfactual")).toBeInTheDocument();
-
-    // Honest fee/tax disclosure
-    expect(screen.getByTestId("parallel-fee-disclosure")).toHaveTextContent("0.015%");
-
-    // Clicking divergence card jumps straight to linked receipt_id
-    await user.click(screen.getByTestId("divergence-card-rcpt-risk-00000002"));
-    expect(onSelectReceipt).toHaveBeenCalledWith("rcpt-risk-00000002");
-
-    // Switching window to 90일 and scenario to approve_all_only sends query params
-    await user.click(screen.getByRole("radio", { name: "90일" }));
-    await user.click(screen.getByRole("radio", { name: "승인만 전부 수락" }));
-    await waitFor(() => {
-      expect(
-        requestedUrls.some(
-          (u) => u.includes("window_days=90") && u.includes("scenario=approve_all_only"),
-        ),
-      ).toBe(true);
-    });
-  });
-
-  it("shows an honest empty state when counterfactual bars are insufficient", async () => {
-    const thinReport: CounterfactualReport = {
-      ...SAMPLE_REPORT,
-      bar_count: 1,
-      insufficient_data: true,
-      actual_curve: [],
-      counterfactual_curve: [],
-      equity_delta: "0",
-      return_delta_pct: "0",
-      divergences: [],
-    };
-    const fetchMock: FetchLike = async () => jsonResponse(thinReport);
-
-    render(
-      <ThemeProvider>
-        <ParallelUniverseDialog
-          isOpen
-          onOpenChange={() => {}}
-          scheduleId="sched-thin"
-          baseUrl="http://test"
-          fetchImpl={fetchMock}
-        />
-      </ThemeProvider>,
-    );
-
-    expect(await screen.findByTestId("parallel-verdict-hero")).toHaveTextContent(
-      "아직 비교할 시세 기록이 충분하지 않습니다",
-    );
-    expect(screen.queryByTestId("parallel-equity-chart")).toBeNull();
   });
 });

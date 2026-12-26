@@ -39,12 +39,15 @@ def compute_workflow_version_hash(graph: WorkflowGraph) -> str:
       - `node.ui_position`
       - `graph.name`, `graph.description`
       - cosmetic `edge.id`
+      - `own_shares_only`, because a simulated account holds nobody else's shares
     """
     canonical_nodes = [
         {
             "id": node.id,
             "type": node.type,
-            "config": _canonicalize_value(node.config),
+            "config": _canonicalize_value(
+                {key: value for key, value in node.config.items() if key != "own_shares_only"}
+            ),
         }
         for node in sorted(graph.nodes, key=lambda n: n.id)
     ]

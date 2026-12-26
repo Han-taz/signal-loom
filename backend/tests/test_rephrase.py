@@ -1,0 +1,275 @@
+"""A model may only word a wish. It never builds, and the app never shows a sentence that it did not try (P.1).
+
+The fake models here do what the real one did: they bring numbers along, name another index, turn a
+side around, replace "and" by "or", drop a stop, or answer with something that no reader knows.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from app.copilot import rephrase as module
+from app.copilot.changes import changes_between
+from app.copilot.rephrase import Rephrasing, rephrase
+from app.copilot.settle import EditRequest
+from app.workflow.dna_parser import strategy_from_rules
+from app.workflow.models import WorkflowGraph
+from tests.rule_corpus import BASES, graph_of
+from tests.test_chat_edits import ScriptedLLM, _assert_no_proposal, _client, _say, _sentences
+
+Json = dict[str, Any]
+HOLD, RSI, DIP = (graph_of(BASES[name]) for name in ("hold-stops", "rsi", "dip"))
+
+
+def _built(sentence: str) -> WorkflowGraph:
+    made = strategy_from_rules(sentence)
+    assert made is not None and made.is_complete
+    return made.graph
+
+
+TRAIL = _built("테슬라 종가가 최근 20일 최고가보다 높을 때 매수, 비중 5%, 추적 손절 7%")
+CROSS = _built("삼성전자 20일선이 60일선 위일 때 매수, 20일선이 60일선을 하향 돌파하면 매도, 손절 7%, 익절 15%")
+
+
+def _open(graph: WorkflowGraph) -> Json:
+    return graph.model_dump(mode="json")
+
+
+async def _said(message: str, base: WorkflowGraph | None, *replies: str) -> tuple[Rephrasing | None, ScriptedLLM]:
+    llm = ScriptedLLM(*replies)
+    return await rephrase(llm, message, base=base, model=None, ko=True), llm
+
+
+async def test_a_condition_that_was_read_keeps_its_meaning_in_the_offer() -> None:
+    message = "SK하이닉스 종가가 120일선 위로 올라가면 사고 아래로 가면 팔아, 손절 5%"
+    state = "SK하이닉스 종가가 120일 이동평균선보다 높을 때 매수, 종가가 120일 이동평균선보다 낮을 때 매도, 손절 5%"
+    cross = "SK하이닉스 종가가 120일 이동평균선을 위로 뚫을 때 매수, 종가가 120일 이동평균선을 아래로 뚫을 때 매도, 손절 5%"
+    found, llm = await _said(message, None, _sentences(state), _sentences(cross))
+    assert found is not None and found.sentences == (cross,)
+    assert "keep crossing apart" in json.dumps(llm.prompts[1])
+
+
+# -- nothing is built before the user has sent a sentence ----------------------------------------------
+
+
+def test_a_model_only_proposes_words_and_the_reader_builds_after_a_press(tmp_path: Path) -> None:
+    wish = "볼밴 하단 아니어도 rsi가 25밑이면 그때도 매수해주라"
+    sentence = "RSI(14)가 25보다 낮을 때도 사게 해줘"
+    base = graph_of(BASES["bands"])
+    with _client(tmp_path, ScriptedLLM(_sentences(sentence))) as client:
+        offered = _say(client, wish, _open(base))
+        pressed = _say(client, sentence, _open(base))
+    _assert_no_proposal(offered)
+    assert offered["extras"]["change_set"] is None and offered["llm_used"] is True
+    assert sentence in offered["reply_text"] and "확인해 주세요" in offered["reply_text"]
+    assert "사는 조건 추가: RSI(14)가 25보다 낮을 때" in offered["reply_text"] and "그 뒤 파는 규칙" in offered["reply_text"]
+    assert offered["suggestions"] == [sentence]
+    (card,) = pressed["extras"]["change_set"]["changes"]
+    assert card["title_ko"] == "사는 조건 추가: RSI(14)가 25보다 낮을 때" and pressed["llm_used"] is False
+
+
+def test_a_new_strategy_is_not_built_from_a_message_that_was_not_read(tmp_path: Path) -> None:
+    sentence = "삼성전자 RSI(14)가 30 이하일 때 매수, RSI(14)가 70 이상일 때 매도, 손절 7%"
+    with _client(tmp_path, ScriptedLLM(_sentences(sentence), intent="create_strategy")) as client:
+        offered = _say(client, "삼선전자 알에스아이 30 미티면 사고 70 위면 팔고 손절 7프로 전략 만들어줘")
+        pressed = _say(client, sentence)
+    _assert_no_proposal(offered)
+    assert offered["suggestions"] == [sentence] and pressed["candidate_graph"] is not None
+
+
+def test_a_vague_wish_gives_choices_and_no_change(tmp_path: Path) -> None:
+    choices = ("손절 4%로 바꿔줘", "비중을 5%로 바꿔줘")
+    with _client(tmp_path, ScriptedLLM(_sentences(*choices, vague=True))) as client:
+        body = _say(client, "좀 더 안전하게 해줘", _open(HOLD))
+        for choice in body["suggestions"]:
+            assert _say(client, choice, _open(HOLD))["extras"]["change_set"] is not None
+    _assert_no_proposal(body)
+    assert body["suggestions"] == list(choices) and "숫자는 예시예요" in body["reply_text"]
+
+
+def test_a_part_that_was_read_is_offered_and_the_other_is_named(tmp_path: Path) -> None:
+    with _client(tmp_path, ScriptedLLM(_sentences(left_out=("무지개가 뜨면 쉬게",)), _sentences())) as client:
+        body = _say(client, "손절 3%로 바꾸고 무지개가 뜨면 쉬게 해줘", _open(HOLD))
+    (card,) = body["extras"]["change_set"]["changes"]
+    assert "3% 내리면" in card["title_ko"]
+    assert [n["text"] for n in body["extras"]["not_understood"]] == ["무지개가 뜨면 쉬게 해줘"]
+
+
+def test_a_protection_stays_while_a_part_was_not_read(tmp_path: Path) -> None:
+    """"손절은 없애고 -6% 되면 ..." took the stop away, and the sale at -6% was missing."""
+    with _client(tmp_path, ScriptedLLM(_sentences(), _sentences())) as client:
+        body = _say(client, "손절 없애고 무지개가 뜨면 팔게 해줘", _open(HOLD))
+    assert body["extras"]["change_set"] is None
+    assert any("파는 규칙을 없애는 이 변경도 멈췄어요" in n["reason"] for n in body["extras"]["not_understood"])
+
+
+@pytest.mark.parametrize("reply", [RuntimeError("down"), "no json", json.dumps({"sentences": "x"}), json.dumps({"type": "tool_calls"})])
+def test_a_model_that_fails_leaves_reasons_and_no_change(tmp_path: Path, reply: str | Exception) -> None:
+    with _client(tmp_path, ScriptedLLM(reply, reply)) as client:
+        body = _say(client, "무지개가 뜨면 쉬게 해줘", _open(HOLD))
+    _assert_no_proposal(body)
+    assert [n["text"] for n in body["extras"]["not_understood"]] == ["무지개가 뜨면 쉬게 해줘"]
+
+
+# -- sentences that the app does not show -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("base", "message", "sentence", "why"),
+    [
+        (RSI, "하닉 살때 5주씩만 사주라", "10주씩 사게 바꿔줘", "10주"),
+        (RSI, "rsi 25밑에서만 사는걸로", "RSI(14)가 25보다 높을 때만 사게 해줘", "other side"),
+        (HOLD, "120일선 깨지면 파는걸로 갈아타자", "파는 조건을 종가가 120일 이동평균선보다 높을 때로 바꿔줘", "other side"),
+        (DIP, "나스닥 200일선 위에서만 사는걸로", "코스피200이 200일선 위일 때만 사게 해줘", "another index"),
+        (DIP, "카카오로 갈아타자", "애플 주식으로 바꿔줘", "does not name this stock"),
+        (HOLD, "150일선 말고 120일선 보자", "종가가 120일 이동평균선보다 높을 때만 사는 조건 추가해줘", "still use 150"),
+        (HOLD, "좀 더 안전하게 부탁", "손절만 없애줘", "weakens a selling rule"),
+        (HOLD, "추세 좋을때만 들어가자", "무지개가 뜰 때만 사게 해줘", "could not read"),
+        (None, "카카오 거래량 3배 터지면서 5% 오르면 사는 전략", "카카오 거래량이 직전 20일 평균의 3배 이상일 때 또는 종가가 전날보다 5% 이상 올랐을 때 매수", '"or"'),
+        (None, "카카오 rsi 30 밑이면 줍는 전략", "삼성전자 RSI(14)가 30 이하일 때 매수", "another stock"),
+        (None, "카카오 rsi 30 밑이면 줍는 전략", "카카오 RSI(14)가 30 이하일 때 매수, RSI(14)가 30 이하일 때 매도", "never buys"),
+        (None, "카카오 rsi 30 밑이면 줍는 전략", "카카오 RSI(14)가 30 이하일 때 매수, 익절 15%", "15%"),
+        # Found by the last user test: another sale in the place of one that the app cannot do.
+        (RSI, "사고 3일 지나면 무조건 팔아", "종가가 3거래일 연속 떨어졌을 때 파는 조건 추가해줘", "number of days"),
+        (RSI, "일주일 들고 있다가 팔아", "RSI로 파는 조건 없애줘", "number of days"),
+        (HOLD, "만약 한 달 안에 안 오르면 팔아", "손절만 없애줘", "number of days"),
+        (None, "네이버 rsi 30 이하면 사고 5일 뒤에 팔아", "네이버 RSI(14)가 30 이하일 때 매수, 종가가 5일 이동평균선보다 낮을 때 매도", "number of days"),
+        (HOLD, "매도는 손절만 남겨", "익절만 없애줘", "exactly one selling rule stays"),
+        (HOLD, "익절 빼고 다 없애", "익절만 없애줘", "exactly one selling rule stays"),
+        (HOLD, "손절만 남기고 파는 조건 다 빼", "파는 조건을 모두 없애줘", "exactly one selling rule stays"),
+        (TRAIL, "트레일링 말고 그냥 손절 10%", "손절 10%로 바꿔줘", "does not want"),
+        (RSI, "70 넘으면 말고 70에서 다시 내려올 때 팔아", "RSI(14)가 70 이상일 때 파는 조건 없애줘, RSI(14)가 70보다 높을 때 파는 조건 추가해줘", "moment of a crossing"),
+        (HOLD, "60일선 밑으로 내려가고 RSI 50 아래면 팔아", "종가가 60일 이동평균선보다 낮을 때 파는 조건 추가해줘, RSI(14)가 50보다 낮을 때 파는 조건 추가해줘", "wants them together"),
+        (HOLD, "5일선 20일선 데드크로스로 바꿔", "사는 조건을 5일 이동평균선이 20일 이동평균선을 아래로 뚫을 때로 바꿔줘", "about selling"),
+        (RSI, "20일선 위로 다시 올라오면 팔아", "파는 조건을 종가가 20일 이동평균선보다 높을 때로 바꿔줘", "moment of a crossing"),
+        (None, "카카오 120일선 아래일 때만 사고 120일선 아래로 내려가면 다 팔아줘",
+         "카카오 종가가 120일 이동평균선보다 낮을 때 매수, 종가가 120일 이동평균선보다 높을 때 매도", "other side"),
+    ],
+)
+async def test_a_sentence_that_says_something_else_is_sent_back_and_never_shown(
+    base: WorkflowGraph | None, message: str, sentence: str, why: str
+) -> None:
+    found, llm = await _said(message, base, _sentences(sentence), _sentences(sentence))
+    assert found is not None and found.sentences == ()
+    assert why in llm.prompts[1]["not_understood"][sentence], "the model hears why, once"
+
+
+def test_news_on_a_strategy_screen_is_no_wish_about_the_rule(tmp_path: Path) -> None:
+    with _client(tmp_path, ScriptedLLM('{"intent": "edit_workflow"}', '{"done": true}', "answer")) as client:
+        assert _say(client, "삼성전자 이번 주 뉴스 알려줘", _open(RSI))["intent"] == "general_help"
+        assert _say(client, "뉴스 나오면 사는 조건 추가해줘", _open(RSI))["intent"] == "edit_workflow"
+
+
+async def test_the_second_answer_counts_when_it_is_right() -> None:
+    right = "150일선을 120일선으로 바꿔줘"
+    found, _ = await _said("150일선 넘 느린듯 120일선 가자", HOLD, _sentences("120일선으로 갈아타기"), _sentences(right))
+    assert found == Rephrasing("same", (right,))
+
+
+async def test_a_lost_number_makes_a_sentence_only_close() -> None:
+    message = "손절은 8퍼로 늘리고 익절은 20퍼에서"
+    short = _sentences("손절 8%로 바꿔줘")
+    found, llm = await _said(message, HOLD, short, short)
+    assert found is not None and found.kind == "close"
+    assert "20%" in llm.prompts[1]["not_understood"]["손절 8%로 바꿔줘"]
+
+
+async def test_one_wish_in_pieces_is_joined() -> None:
+    found, _ = await _said("손절은 8퍼로 늘리고 익절은 20퍼에서", HOLD, _sentences("손절 8%로 바꿔줘", "익절 20%로 바꿔줘"))
+    assert found == Rephrasing("same", ("손절 8%로 바꿔줘, 익절 20%로 바꿔줘",))
+
+
+# -- the sentences that the model is told -------------------------------------------------------------------
+
+
+def test_every_sentence_in_the_prompt_is_read() -> None:
+    graphs = [graph_of(rule) for rule in BASES.values()]
+    examples = [s for _, reply in module._EDIT_EXAMPLES for s in reply["sentences"]]
+    forms = [re.sub(r"\s*\([A-Za-z].*$", "", form) for form in module._EDITS]
+    for form in [*forms, *(part for example in examples for part in example.split(", "))]:
+        with_rule = re.search(r"\bC(?=로|만|도|\s)", form)
+        for condition in module._CONDITIONS if with_rule else ("",):
+            sentence = re.sub(r"\bC(?=로|만|도|\s)", condition, form).replace("D로", "RSI(14)가 77 이상일 때로") if with_rule else form
+            read = [r for g in graphs for r in EditRequest(sentence, g).refused]
+            follows = any(EditRequest(sentence, g).is_followed for g in graphs)
+            assert follows or not any(r.unread and "읽지 못했어요" in r.reason for r in read), sentence
+    for sentence in [*module._NEW, *(s for _, reply in module._NEW_EXAMPLES for s in reply["sentences"])]:
+        made = strategy_from_rules(sentence)
+        assert made is not None and made.is_complete, sentence
+
+
+@pytest.mark.parametrize(("strategy", "indicator"), [("애플 MACD 양전환에 매수", "MACD"), ("애플 20일선 60일선 골든크로스에 매수", "20일")])
+def test_a_cross_is_about_the_lines_of_the_open_strategy(strategy: str, indicator: str) -> None:
+    made = strategy_from_rules(strategy)
+    assert made is not None
+    request = EditRequest("데드크로스에 팔게 해줘", made.graph)
+    (change,) = changes_between(made.graph, request.settle().graph, ko=True)
+    assert indicator in change.new_text and "5일" not in change.new_text
+    named = EditRequest("5일선 20일선 데드크로스에 팔게 해줘", made.graph).settle().graph
+    (as_named,) = changes_between(made.graph, named, ko=True)
+    assert "5일" in as_named.new_text
+
+
+# -- the owner sees every rule that sells ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("message", ["손절은 하지 말고 데드크로스에만 팔아", "데드크로스에만 팔아"])
+def test_only_this_sale_is_not_done_while_a_stop_sells_too(tmp_path: Path, message: str) -> None:
+    """The last user test read "이미 그렇게 되어 있어요" while a 7% stop was still there."""
+    with _client(tmp_path, ScriptedLLM()) as client:
+        body = _say(client, message, _open(CROSS))
+        (first, *_) = body["suggestions"]
+        pressed = _say(client, first, _open(CROSS))
+    (said,) = body["extras"]["not_understood"]
+    assert "이미 그렇게" not in said["reason"] and "손절 7%" in said["reason"] and "익절 15%" in said["reason"]
+    assert first == "손절만 없애줘, 익절만 없애줘"
+    assert len(pressed["extras"]["change_set"]["changes"]) == 2
+
+
+def test_what_is_there_already_is_said_with_the_other_sales(tmp_path: Path) -> None:
+    with _client(tmp_path, ScriptedLLM()) as client:
+        body = _say(client, "데드크로스에 팔아", _open(CROSS))
+    (said,) = body["extras"]["not_understood"]
+    assert "이미 그렇게" in said["reason"] and "손절 7%" in said["reason"]
+
+
+def test_a_stop_that_goes_with_the_same_message_is_not_named_again(tmp_path: Path) -> None:
+    with _client(tmp_path, ScriptedLLM()) as client:
+        body = _say(client, "손절은 빼고 익절도 빼줘, 데드크로스에서만 팔아", _open(CROSS))
+    assert body["extras"]["change_set"] is not None
+    assert not any("어느 것을 없앨지" in n["reason"] for n in body["extras"]["not_understood"])
+
+
+def test_an_offer_shows_every_rule_that_would_sell(tmp_path: Path) -> None:
+    """A model that misses "only" cannot hide the stop that stays."""
+    sentence = "종가가 60일 이동평균선보다 낮을 때 파는 조건 추가해줘"
+    with _client(tmp_path, ScriptedLLM(_sentences(sentence), _sentences(sentence))) as client:
+        body = _say(client, "60일선 이탈 시엔 정리하는 걸루 함 넣어보자구", _open(CROSS))
+    assert body["suggestions"] == [sentence]
+    line = next(x for x in body["reply_text"].splitlines() if "그 뒤 파는 규칙" in x)
+    for rule in ("60일 이동평균선보다 낮을 때", "20일 이동평균선이 60일", "손절 7%", "익절 15%"):
+        assert rule in line
+    assert "4개(하나만 맞아도 모두 팔아요)" in line
+
+
+def test_a_wish_about_sales_never_deletes_a_strategy(tmp_path: Path) -> None:
+    with _client(tmp_path, ScriptedLLM(_sentences(), _sentences(), intent="delete_workflow")) as client:
+        body = _say(client, "익절 빼고 다 없애", _open(CROSS))
+        asked = _say(client, "KODEX 200 150일선 위 보유 전략 삭제해줘", _open(CROSS))
+    assert body["intent"] == "edit_workflow" and not any("삭제" in s for s in body["suggestions"])
+    assert asked["intent"] == "delete_workflow" and asked["extras"]["change_set"] is None
+
+
+@pytest.mark.parametrize("message", ["주말 전에는 다 팔아", "며칠 뒤에 안 오르면 손절해", "일주일 들고 있다가 팔아", "한 달 지나면 정리해"])
+def test_a_sale_at_a_time_gets_a_reason_and_no_other_sale(tmp_path: Path, message: str) -> None:
+    """A model called these vague and offered stops and averages as examples."""
+    examples = _sentences("손절 5%로 바꿔줘", "종가가 20일 이동평균선보다 낮을 때 파는 조건 추가해줘", vague=True)
+    with _client(tmp_path, ScriptedLLM(examples, examples)) as client:
+        body = _say(client, message, _open(CROSS))
+    _assert_no_proposal(body)
+    assert body["suggestions"] == [] and body["extras"]["not_understood"]

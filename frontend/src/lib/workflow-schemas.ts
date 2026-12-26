@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import {
   DecimalStringSchema,
+  OutsideTradingSchema,
   OrderSideSchema,
   SymbolSchema,
 } from "@/lib/schemas";
@@ -287,8 +288,40 @@ export const MarketBarsResponseSchema = z.object({
   bars: z.array(OHLCVBarSchema),
   source: z.enum(["broker", "cache"]),
   as_of_utc: z.string(),
+  /** Absent on servers that only keep the last 365 bars and ignore a date range. */
+  basis: z.enum(["split_adjusted", "split_and_dividend_adjusted"]).optional(),
+  /** First trading day, once the broker has shown there is nothing older. */
+  listed_since: z.string().nullish(),
 });
 export type MarketBarsResponse = z.infer<typeof MarketBarsResponseSchema>;
+
+export const BackfillJobSchema = z.object({
+  job_id: z.string(),
+  state: z.enum(["queued", "running", "succeeded", "failed", "cancelled"]),
+  /** Loading waits while a market is in its regular session. */
+  paused: z.boolean(),
+  done_requests: z.number().int().nonnegative(),
+  total_requests: z.number().int().nonnegative(),
+  eta_seconds: z.number().int().nonnegative().nullable(),
+  symbols: z.array(z.object({ symbol: SymbolSchema, done: z.boolean(), error: z.string().nullish() })),
+});
+export type BackfillJob = z.infer<typeof BackfillJobSchema>;
+
+/** One stock of a strategy: what it bought, and how much of that its stops can sell. */
+export const ShareProtectionSchema = z.object({
+  strategy_id: z.string(),
+  symbol: z.string(),
+  bought: DecimalStringSchema,
+  guarded: DecimalStringSchema,
+  /** `outside_sale`: shares were sold outside the app and may have been these. `account_changed`: the broker's list does not explain the account yet. */
+  reason: z.enum(["outside_sale", "account_changed"]).nullable(),
+  updated_at_utc: z.string(),
+  /** What the strategy paid for a share. Its stops compare with this. */
+  avg_cost: DecimalStringSchema.nullish(),
+  /** What the owner looked at. It goes back with his word about these shares. */
+  state: z.string().default(""),
+});
+export type ShareProtection = z.infer<typeof ShareProtectionSchema>;
 
 export const StrategyScheduleSchema = z.object({
   schedule_id: z.string(),
@@ -298,9 +331,18 @@ export const StrategyScheduleSchema = z.object({
   interval_seconds: z.number().int(),
   market_hours_only: z.boolean(),
   execution_policy: ExecutionPolicySchema,
+  /** What a run really may do. Null when the strategy is missing, absent on older servers. */
+  effective_execution_policy: ExecutionPolicySchema.nullish(),
   last_run_at_utc: z.string().nullable(),
   last_status: z.string().nullable(),
   last_error: z.string().nullable(),
+  /** `code:symbol` of what the last run could not protect or sell. Absent on older servers. */
+  notices: z.array(z.string()).optional(),
+  /** The three below are absent on older servers. */
+  holdings: z.array(ShareProtectionSchema).optional(),
+  outside_trading: z.array(OutsideTradingSchema).optional(),
+  /** Stocks of which the strategy sells every share of the account, whoever bought them. */
+  whole_positions: z.array(z.string()).optional(),
   created_at_utc: z.string(),
   updated_at_utc: z.string(),
 });
@@ -315,6 +357,8 @@ export const ScheduleCreateRequestSchema = z.object({
   interval_seconds: z.number().int().min(10).max(86400).default(300),
   market_hours_only: z.boolean().default(true),
   execution_policy: ExecutionPolicySchema.default("DRY_RUN"),
+  /** The owner read that a stock of this strategy is also traded outside the app. */
+  confirm_outside_trading: z.literal(true).optional(),
 });
 export type ScheduleCreateRequest = z.infer<typeof ScheduleCreateRequestSchema>;
 

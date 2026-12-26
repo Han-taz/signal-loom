@@ -22,6 +22,7 @@ Run every applicable check before opening a PR or pushing to `main`:
 # Documentation & static harness gates (always required)
 python3 scripts/verify_docs.py
 python3 scripts/verify_invariants.py
+python3 scripts/verify_ui_text.py
 python3 scripts/test_harness_gates.py
 
 # Whitespace & trailing-newline check

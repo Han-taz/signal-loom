@@ -19,7 +19,7 @@ Every change must pass all applicable deterministic layers from bottom to top:
 | Layer | Mechanism | What it proves | Tools / Gates |
 |---|---|---|---|
 | **L1. Type & Schema Proofs** | Compile-time & boundary invariants | Invalid order states, missing fields, and loose types fail before runtime | `mypy --strict`, `tsc --noEmit --strict`, Pydantic v2 (`extra="forbid"`), Zod |
-| **L2. Static & AST Gates** | Automated source inspection | Non-negotiable conventions (`B.1`, `B.2`, `G.6`, doc links, `G.1` format) hold across the entire repo | `ruff`, `eslint`, `scripts/verify_docs.py`, `scripts/verify_invariants.py` |
+| **L2. Static & AST Gates** | Automated source inspection | Non-negotiable conventions (`B.1`, `B.2`, `G.6`, doc links, `G.1` format) hold across the entire repo | `ruff`, `eslint`, `scripts/verify_docs.py`, `scripts/verify_invariants.py`, `scripts/verify_ui_text.py` |
 | **L3. Behavioral & Rejection Tests** | Public-interface unit & contract tests | Observable outputs, broker fixture translations, idempotency, and risk rejections work ([G.9](core-guidelines/general.md#g9)) | `pytest`, `respx` fixtures, Vitest, Playwright |
 | **L4. Property & State-Machine Verification** | Exhaustive / generated-input invariant proofs | Conservation of cash/positions, exact `Decimal` math, order state machine transitions, and Kill Switch concurrency invariants hold across edge cases | `Hypothesis` stateful/property tests; TLA+ model checking for order/Kill Switch races |
 | **L5. Real Artifact & Number Proofs** | Scripted execution against the real app/data | Features work end-to-end and performance/backtest numbers reflect real execution with explicit fees, taxes, seeds, and limits | Scripted E2E / paper smoke harness, deterministic backtest CLI |

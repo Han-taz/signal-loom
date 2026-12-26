@@ -17,6 +17,7 @@ from app.domain.receipts import (
     EvidenceSnapshot,
     IndicatorReading,
 )
+from app.engine.market_calendar import is_trading_day
 from app.market.symbols import SYMBOL_CATALOG
 from app.radar.models import RadarSignal, RadarSignalKind
 from app.workflow.models import OHLCVBar
@@ -109,14 +110,16 @@ def exchange_local_date(exchange: Exchange, ts_utc: datetime) -> date:
     return ts_utc.astimezone(tz).date()
 
 
-def trading_days_between(start_date: date, end_date: date) -> int:
-    """Count weekday trading days strictly after `start_date` up to and including `end_date`."""
+def trading_days_between(
+    start_date: date, end_date: date, market: Literal["kr", "us"] | None = None
+) -> int:
+    """Count trading days after `start_date` up to `end_date`; weekdays when `market` is None."""
     if end_date <= start_date:
         return 0
     days = 0
     cursor = start_date + timedelta(days=1)
     while cursor <= end_date:
-        if cursor.weekday() < 5:
+        if cursor.weekday() < 5 if market is None else is_trading_day(market, cursor):
             days += 1
         cursor += timedelta(days=1)
     return days
@@ -130,7 +133,7 @@ def check_bar_staleness(
     """Return `(is_stale, stale_reason, latest_bar_date_iso)` using >3 trading days rule."""
     bar_date = exchange_local_date(exchange, latest_bar_ts_utc)
     ref_date = exchange_local_date(exchange, as_of_utc)
-    age_days = trading_days_between(bar_date, ref_date)
+    age_days = trading_days_between(bar_date, ref_date, market_of(exchange))
     if age_days > MAX_FRESH_TRADING_DAYS:
         return (
             True,
@@ -353,10 +356,10 @@ def score_symbol_bars(
                         score=score,
                         latest_close=latest_close,
                         change_1d_pct=change_1d,
-                        headline_ko=f"{meta.name_ko}, 14일 RSI {rsi_fmt}로 과매도 구간 진입",
+                        headline_ko=f"{meta.name_ko}, 14일 RSI {rsi_fmt}로 최근 많이 내림",
                         explanation_ko=(
-                            f"최근 14일 RSI가 {rsi_fmt}(기준 35 이하)까지 낮아져 단기 과매도 구간에 들어왔습니다. "
-                            "분할 저점 매수 전략으로 천천히 살펴볼 구간이에요."
+                            f"최근 14일 RSI가 {rsi_fmt}로 이 검색의 기준인 35 이하입니다. "
+                            "내린 날의 힘이 컸다는 뜻이고, 더 내릴 수도 있습니다."
                         ),
                         recommended_technique="rsi_reversion",
                         is_stale=is_stale,
@@ -423,10 +426,10 @@ def score_symbol_bars(
                         score=score,
                         latest_close=latest_close,
                         change_1d_pct=change_1d,
-                        headline_ko=f"{meta.name_ko}, 20일 고점 대비 {dd_str}% 눌림목",
+                        headline_ko=f"{meta.name_ko}, 20일 고점보다 {dd_str.lstrip('-')}% 아래",
                         explanation_ko=(
-                            f"최근 20일 최고가보다 {dd_str}% 조정받아 눌림목 기준(-7% 이하)에 도달했습니다. "
-                            "우량주 저가 분할 매수 전략으로 검토해 볼 수 있어요."
+                            f"최근 20일 최고가보다 {dd_str.lstrip('-')}% 내려 이 검색의 기준인 7% 이상에 듭니다. "
+                            "잠시 쉬는 것인지 추세가 꺾인 것인지는 이것만으로 알 수 없습니다."
                         ),
                         recommended_technique="dip_buy",
                         is_stale=is_stale,
@@ -499,10 +502,10 @@ def score_symbol_bars(
                         score=score,
                         latest_close=latest_close,
                         change_1d_pct=change_1d,
-                        headline_ko=f"{meta.name_ko}, 20일 신고가 돌파 (터틀 시그널)",
+                        headline_ko=f"{meta.name_ko}, 20일 최고가를 넘음",
                         explanation_ko=(
                             f"종가가 직전 20거래일 최고가({dc_price_ko})를 위로 돌파했습니다. "
-                            "터틀 추세 추종 기법에서 상승 추세 진입을 알리는 대표 신호예요."
+                            "오르는 흐름을 따라 사는 전략이 자주 쓰는 조건입니다."
                         ),
                         recommended_technique="turtle_breakout",
                         is_stale=is_stale,
@@ -576,10 +579,10 @@ def score_symbol_bars(
                         score=score,
                         latest_close=latest_close,
                         change_1d_pct=change_1d,
-                        headline_ko=f"{meta.name_ko}, 볼린저 밴드 하단(%B {pct_b_fmt}) 근접",
+                        headline_ko=f"{meta.name_ko}, 볼린저 밴드 하단 가까이",
                         explanation_ko=(
                             f"주가가 20일 볼린저 밴드 하단 구간(%B {pct_b_fmt}, 기준 0.20 이하)에 닿았습니다. "
-                            "통계적 하단 영역에서 기술적 반등을 노려볼 수 있어요."
+                            "평소 움직이던 폭의 아래쪽이라는 뜻이고, 반등을 보장하지 않습니다."
                         ),
                         recommended_technique="bollinger_reversion",
                         is_stale=is_stale,
@@ -646,10 +649,10 @@ def score_symbol_bars(
                         score=score,
                         latest_close=latest_close,
                         change_1d_pct=change_1d,
-                        headline_ko=f"{meta.name_ko}, 20일 평균 대비 {disp_str}% 이격 과매도",
+                        headline_ko=f"{meta.name_ko}, 20일 평균보다 {disp_str.lstrip('-')}% 아래",
                         explanation_ko=(
-                            f"주가가 20일 이동평균선보다 {disp_str}% 아래(기준 -5% 이하)로 벌어졌습니다. "
-                            "평균으로 되돌아오는 반등 전략을 체크해 볼 수 있어요."
+                            f"주가가 20일 이동평균선보다 {disp_str.lstrip('-')}% 아래(기준 5% 이상)로 벌어졌습니다. "
+                            "평균으로 되돌아오기도 하고, 더 멀어지기도 합니다."
                         ),
                         recommended_technique="disparity_reversion",
                         is_stale=is_stale,
@@ -721,10 +724,10 @@ def score_symbol_bars(
                         score=score,
                         latest_close=latest_close,
                         change_1d_pct=change_1d,
-                        headline_ko=f"{meta.name_ko}, MACD 히스토그램 양전환",
+                        headline_ko=f"{meta.name_ko}, MACD가 상승으로 바뀜",
                         explanation_ko=(
-                            f"MACD 히스토그램이 {prev_fmt}에서 +{curr_fmt}로 0선을 돌파했습니다. "
-                            "단기 약세가 멈추고 상승 모멘텀으로 돌아서는 초기 전환 신호예요."
+                            f"MACD 차이가 {prev_fmt}에서 +{curr_fmt}로 0을 넘었습니다. "
+                            "내리던 힘이 약해졌다는 뜻이고, 다시 바뀌기도 합니다."
                         ),
                         recommended_technique="macd_momentum",
                         is_stale=is_stale,

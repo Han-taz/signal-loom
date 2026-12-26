@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from typing import Protocol, TypeVar, runtime_checkable
 
@@ -63,13 +65,44 @@ class OrderFillProvider(Protocol):
         end_date_utc: datetime,
         overseas: bool = False,
         require_complete: bool = False,
+        symbol: Symbol | None = None,
     ) -> tuple[BrokerOrderFill, ...]:
-        """List broker orders in the range.
+        """List broker orders in the range, of one `symbol` if `StockOrderProvider` allows that.
 
         With ``require_complete`` the call raises ``BrokerUnavailableError`` instead of returning
         a list that is truncated or that skipped a row, so absence from the result is meaningful.
         """
         ...
+
+
+@runtime_checkable
+class StockOrderProvider(OrderFillProvider, Protocol):
+    """Optional capability for brokers that can list the orders of one stock alone."""
+
+    def lists_one_stock(self, *, overseas: bool) -> bool: ...
+
+
+_yielding: ContextVar[Callable[[], bool] | None] = ContextVar(
+    "broker_requests_yield_to_foreground", default=None
+)
+
+
+@contextmanager
+def yield_to_foreground(while_true: Callable[[], bool] = lambda: True) -> Iterator[None]:
+    """Broker requests made inside wait behind orders, quotes, and every other normal request.
+
+    `while_true` is asked again during the wait. Once it returns False, the request stops yielding.
+    """
+    token = _yielding.set(while_true)
+    try:
+        yield
+    finally:
+        _yielding.reset(token)
+
+
+def is_yielding_to_foreground() -> bool:
+    yielding = _yielding.get()
+    return yielding is not None and yielding()
 
 
 TBroker = TypeVar("TBroker")

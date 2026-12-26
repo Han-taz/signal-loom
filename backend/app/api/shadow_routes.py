@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response, status
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 
-from app.api.routes import AppContainer
+from app.api.routes import AppContainer, get_container
 from app.domain.errors import KillSwitchActiveError
 from app.domain.receipts import DecisionReceipt
 from app.shadow.models import (
@@ -179,5 +179,12 @@ async def promote_shadow_entry(
     entry_id: str,
     body: PromoteShadowEntryRequest,
     service: ShadowArenaService = Depends(get_shadow_service),  # noqa: B008
+    container: AppContainer = Depends(get_container),  # noqa: B008
 ) -> PromoteShadowEntryResponse:
+    if body.confirm and body.enable_schedule:
+        entry = await service.get_entry_view(entry_id)
+        if entry.graduation.eligible:
+            await container.scheduler.confirm_start(
+                entry.workflow_id, body.target_policy, confirmed=body.confirm_outside_trading
+            )
     return await service.promote_entry(entry_id, body)

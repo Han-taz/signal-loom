@@ -48,12 +48,12 @@ def evaluate_graduation_gates(
     alpha_passed = benchmark_alpha is not None and benchmark_alpha > ZERO
 
     integrity_detail = (
-        "전략 규칙 유지 및 무오류 가동"
+        "규칙이 그대로이고 오류가 없음"
         if integrity_passed
         else (
-            "등록 이후 전략 규칙이 수정되어 승격이 잠겼습니다"
+            "경주를 시작한 뒤 규칙이 바뀌어 운용으로 넘길 수 없습니다"
             if not version_intact
-            else f"실행 오류(halt) {halt_count}회 발생"
+            else f"실행 오류 {halt_count}번"
         )
     )
 

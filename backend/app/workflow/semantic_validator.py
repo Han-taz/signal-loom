@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from pydantic_core import ErrorDetails
 
 from app.domain.errors import WorkflowIssue, WorkflowValidationError
+from app.workflow.formula import FormulaError, parse_formula
 from app.workflow.models import WorkflowGraph, WorkflowNodeSpec
 from app.workflow.registry import NODE_REGISTRY, NodeInput
 
@@ -34,6 +35,9 @@ FINANCIAL_CONFIG_KEYS: frozenset[str] = frozenset(
         "limit_offset_bps",
         "limit_price",
         "min_confidence",
+        "target_volatility",
+        "cash_buffer",
+        "factors",
     }
 )
 
@@ -252,7 +256,33 @@ def workflow_issues(graph: WorkflowGraph) -> list[WorkflowIssue]:
             continue
         issues.extend(_config_issues(node))
         issues.extend(_input_issues(node, node_map, set(graph.upstream_ids(node.id))))
+        issues.extend(_formula_history_issues(node, node_map, graph.upstream_ids(node.id)))
     return issues
+
+
+def _formula_history_issues(
+    node: WorkflowNodeSpec, node_map: dict[str, WorkflowNodeSpec], incoming: tuple[str, ...]
+) -> list[WorkflowIssue]:
+    """A formula whose price source is shorter than its warm-up would never be ready."""
+    if node.type != "formula_condition" or len(incoming) != 1:
+        return []
+    source = node_map[incoming[0]]
+    try:
+        needed = parse_formula(str(node.config.get("expression", ""))).warm_up
+    except FormulaError:
+        return []  # reported as a config error
+    lookback = source.config.get("lookback", 60)
+    if source.type != "ohlcv_data" or not isinstance(lookback, int) or lookback >= needed:
+        return []
+    return [
+        WorkflowIssue(
+            node_id=node.id,
+            field="expression",
+            code="lookback_too_short",
+            message_ko=f"{node.id}: 이 수식은 일봉 {needed}개가 필요한데 {source.id}은(는) {lookback}개만 불러와요.",
+            message_en=f"Node {node.id!r} needs {needed} bars but {source.id!r} loads only {lookback}.",
+        )
+    ]
 
 
 def validate_workflow_semantics(graph: WorkflowGraph) -> None:

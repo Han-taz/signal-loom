@@ -1,7 +1,7 @@
 import type { z } from "zod";
 
-import { ApiRequestError, type FetchLike } from "@/lib/api";
-import { ApiErrorBodySchema, type Currency, type SymbolId } from "@/lib/schemas";
+import { ApiRequestError, errorFrom, type FetchLike } from "@/lib/api";
+import { type Currency, type SymbolId } from "@/lib/schemas";
 import {
   PromoteShadowEntryResponseSchema,
   ShadowArenaListSchema,
@@ -69,20 +69,7 @@ export class ShadowArenaApiClient {
     }
 
     if (!response.ok) {
-      const errParsed = ApiErrorBodySchema.safeParse(parsedJson);
-      if (errParsed.success) {
-        throw new ApiRequestError(
-          response.status,
-          errParsed.data.code,
-          errParsed.data.message,
-          errParsed.data.detail ?? null,
-        );
-      }
-      throw new ApiRequestError(
-        response.status,
-        "http_error",
-        `Request failed with HTTP ${response.status}`,
-      );
+      throw errorFrom(response.status, parsedJson);
     }
 
     const validated = schema.safeParse(parsedJson);

@@ -77,17 +77,14 @@ async def test_p0_persisted_hwm_and_daily_loss_circuit_breakers_reject_after_dro
                 "msg_cd": "0",
                 "msg1": "ok",
                 "output1": [],
-                "output2": [{"dnca_tot_amt": val, "tot_evlu_amt": val}],
+                "output2": [{"prvs_rcdl_excc_amt": val, "tot_evlu_amt": val}],
             }
 
-        def _us_bal(val: str) -> dict[str, object]:
-            return {
-                "rt_cd": "0",
-                "msg_cd": "0",
-                "msg1": "ok",
-                "output1": [],
-                "output2": {"frcr_dncl_amt_2": val},
-            }
+        def _us_bal(val: str) -> list[dict[str, object]]:
+            return [
+                {"rt_cd": "0", "output1": [], "output2": {}},
+                {"rt_cd": "0", "output": {"tr_crcy_cd": "USD", "ovrs_ord_psbl_amt": val}},
+            ]
 
         adapter = KISAdapter(
             mode=TradingMode.PAPER,
@@ -99,10 +96,10 @@ async def test_p0_persisted_hwm_and_daily_loss_circuit_breakers_reject_after_dro
         adapter._request = AsyncMock(  # type: ignore[method-assign]
             side_effect=[
                 _kr_bal("10000000"),
-                _us_bal("10000"),
+                *_us_bal("10000"),
                 {"rt_cd": "0", "msg_cd": "0", "msg1": "OK", "output": {"ODNO": "10"}},
                 _kr_bal("8000000"),
-                _us_bal("8000"),
+                *_us_bal("8000"),
             ]
         )
         engine = ExecutionEngine(adapter, _risk_manager(), store)
@@ -436,7 +433,10 @@ async def test_p0_ai_signal_non_inverting_and_position_guard_and_logic_gate() ->
             WorkflowNodeSpec(
                 id="sizer",
                 type="position_sizer",
-                config={"signal_node_id": "pg", "sizing_mode": "fixed_qty", "fixed_quantity": "5"},
+                config={
+                    "signal_node_id": "pg", "sizing_mode": "fixed_qty", "fixed_quantity": "5",
+                    "own_shares_only": False,
+                },
             ),
             WorkflowNodeSpec(id="intent", type="order_intent", config={"source_node_id": "sizer"}),
         ),
@@ -539,16 +539,10 @@ def test_strategy_spec_and_catalog_meta_and_broker_hydration() -> None:
     )
     assert spec.symbol.canonical == "NASDAQ:NVDA"
 
-    # Rejection: US market order forbidden
-    with pytest.raises(ValidationError):
-        StrategySpec(
-            id="bad-us",
-            name="Bad US Market",
-            symbol=Symbol.parse("NASDAQ:NVDA"),
-            order_kind="market",
-            entry=spec.entry,
-            sizing=spec.sizing,
-        )
+    # The execution engine turns a US market order into a limit order (test_exits_fill.py).
+    assert StrategySpec(
+        id="us", name="US", symbol=spec.symbol, entry=spec.entry, sizing=spec.sizing
+    ).order_kind == "market"
 
     # Rejection: RSI threshold out of bounds
     with pytest.raises(ValidationError):

@@ -1,5 +1,7 @@
 # Real GUI tests
 
+**Out of date:** the scenarios target the screens before the desktop redesign of December 2026, and CI does not run them. Use `pnpm --dir frontend check:layout` until they are rewritten.
+
 Use the [Hydrogen catalog](../scripts/e2e_gui/hydrogen-e2e-spec.json) for the scenario IDs, selectors, and expected states. The [agent prompt](../scripts/e2e_gui/hydrogen-agent-prompt.md) is the execution playbook. The runner tests the actual frontend and API, not fixtures. Offline harness tests are separate from [level 5 proof](verification.md).
 
 ## Choose the target

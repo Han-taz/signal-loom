@@ -1,15 +1,11 @@
-import type { z } from "zod";
+import { z } from "zod";
 
 import {
   CopilotActionResponseSchema,
   CopilotThreadDeleteResponseSchema,
-  CopilotThreadDetailSchema,
   CopilotThreadSummaryListSchema,
-  CopilotTurnResponseSchema,
   type CopilotActionResponse,
-  type CopilotThreadDetail,
   type CopilotThreadSummary,
-  type CopilotTurnResponse,
 } from "@/lib/a2ui-schemas";
 import {
   AIProvidersOverviewSchema,
@@ -45,13 +41,16 @@ import {
   type Exchange,
   type KillSwitchState,
   type OrderIntentRequest,
+  type OutsideTrading,
   type OrderRecord,
   type PendingApproval,
   type Quote,
   type ReconciliationSummary,
+  type SymbolId,
   type SystemStatus,
 } from "@/lib/schemas";
 import {
+  BackfillJobSchema,
   BacktestResultSchema,
   GuruPortfolioSnapshotSchema,
   GuruProfileListSchema,
@@ -67,6 +66,7 @@ import {
   WorkflowGraphListSchema,
   WorkflowGraphSchema,
   WorkflowIssuesBodySchema,
+  type BackfillJob,
   type BacktestResult,
   type BacktestRunRequest,
   type GuruPortfolioSnapshot,
@@ -88,6 +88,8 @@ export class ApiRequestError extends Error {
   readonly code: string;
   readonly detail: string[] | string | null;
   readonly issues: readonly WorkflowServerIssue[];
+  /** Filled for `outside_trading_unconfirmed` only. */
+  readonly outsideStocks: readonly OutsideTrading[];
 
   constructor(
     status: number,
@@ -95,6 +97,7 @@ export class ApiRequestError extends Error {
     message: string,
     detail: string[] | string | null = null,
     issues: readonly WorkflowServerIssue[] = [],
+    outsideStocks: readonly OutsideTrading[] = [],
   ) {
     super(message);
     this.name = "ApiRequestError";
@@ -102,14 +105,36 @@ export class ApiRequestError extends Error {
     this.code = code;
     this.detail = detail;
     this.issues = issues;
+    this.outsideStocks = outsideStocks;
   }
 }
 
 export type FetchLike = typeof fetch;
 
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+/** App errors carry a code. FastAPI's own refusals carry only `detail`, as text or as a list. */
+const PlainRefusalSchema = z.object({ detail: z.union([z.string().transform((text) => [text]), z.array(z.object({ msg: z.string() })).transform((items) => items.map(({ msg }) => msg))]) });
+
+export function errorFrom(status: number, body: unknown): ApiRequestError {
+  const known = ApiErrorBodySchema.safeParse(body).data;
+  if (known) {
+    return new ApiRequestError(status, known.code, known.message, known.detail, WorkflowIssuesBodySchema.safeParse(body).data?.errors, known.outsideStocks);
+  }
+  const plain = PlainRefusalSchema.safeParse(body).data?.detail.join(" ");
+  return new ApiRequestError(status, "http_error", plain || `Request failed with HTTP ${status}`);
+}
+
 export class SignalLoomApiClient {
   private readonly baseUrl: string;
-  private readonly fetchImpl: FetchLike;
+  /** For the feature clients that still build their own requests. */
+  readonly fetchImpl: FetchLike;
 
   constructor(baseUrl?: string, fetchImpl?: FetchLike) {
     const raw = baseUrl ?? process.env.NEXT_PUBLIC_API_BASE_URL ?? "";
@@ -117,7 +142,8 @@ export class SignalLoomApiClient {
     this.fetchImpl = fetchImpl ?? ((input, init) => fetch(input, init));
   }
 
-  private async request<T>(
+  /** Also used by the feature clients that live in their own files. */
+  async request<T>(
     path: string,
     schema: z.ZodType<T, z.ZodTypeDef, unknown>,
     init?: RequestInit,
@@ -144,23 +170,7 @@ export class SignalLoomApiClient {
       }
     }
 
-    if (!response.ok) {
-      const errParsed = ApiErrorBodySchema.safeParse(parsedJson);
-      if (errParsed.success) {
-        throw new ApiRequestError(
-          response.status,
-          errParsed.data.code,
-          errParsed.data.message,
-          errParsed.data.detail ?? null,
-          WorkflowIssuesBodySchema.safeParse(parsedJson).data?.errors,
-        );
-      }
-      throw new ApiRequestError(
-        response.status,
-        "http_error",
-        `Request failed with HTTP ${response.status}`,
-      );
-    }
+    if (!response.ok) throw errorFrom(response.status, parsedJson);
 
     const validated = schema.safeParse(parsedJson);
     if (!validated.success) {
@@ -171,6 +181,25 @@ export class SignalLoomApiClient {
       );
     }
     return validated.data;
+  }
+
+  /** Yields each JSON line as it arrives. A refusal before the first line throws like `request`. */
+  async *streamLines(path: string, init: RequestInit): AsyncGenerator<unknown> {
+    const response = await this.fetchImpl(`${this.baseUrl}${path}`, { ...init, headers: { "content-type": "application/json" } });
+    if (!response.ok) throw errorFrom(response.status, parseJson(await response.text()));
+    if (!response.body) return;
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let rest = "";
+    try {
+      for (let part = await reader.read(); !part.done; part = await reader.read()) {
+        const lines = (rest + part.value).split("\n");
+        rest = lines.pop() ?? "";
+        for (const line of lines) if (line.trim()) yield parseJson(line);
+      }
+      if (rest.trim()) yield parseJson(rest);
+    } finally {
+      await reader.cancel().catch(() => undefined);
+    }
   }
 
   getSystemStatus(signal?: AbortSignal): Promise<SystemStatus> {
@@ -229,6 +258,30 @@ export class SignalLoomApiClient {
       MarketBarsResponseSchema,
       { method: "GET", signal },
     );
+  }
+
+  /** Every daily bar from `start` (YYYY-MM-DD) to today, oldest first. */
+  getBarHistory(symbol: SymbolId, start: string, signal?: AbortSignal): Promise<MarketBarsResponse> {
+    return this.request(
+      `/api/v1/market/bars/${symbol.exchange}/${encodeURIComponent(symbol.ticker)}?${new URLSearchParams({ start }).toString()}`,
+      MarketBarsResponseSchema,
+      { method: "GET", signal },
+    );
+  }
+
+  /** Repeating a request returns the same job. */
+  startHistoryBackfill(symbols: readonly SymbolId[], start: string, signal?: AbortSignal): Promise<BackfillJob> {
+    return this.request("/api/v1/market/history/backfill", BackfillJobSchema, {
+      method: "POST", body: JSON.stringify({ symbols, start }), signal,
+    });
+  }
+
+  getHistoryBackfill(jobId: string, signal?: AbortSignal): Promise<BackfillJob> {
+    return this.request(`/api/v1/market/history/backfill/${encodeURIComponent(jobId)}`, BackfillJobSchema, { method: "GET", signal });
+  }
+
+  cancelHistoryBackfill(jobId: string, signal?: AbortSignal): Promise<BackfillJob> {
+    return this.request(`/api/v1/market/history/backfill/${encodeURIComponent(jobId)}/cancel`, BackfillJobSchema, { method: "POST", signal });
   }
 
   searchSymbols(
@@ -490,6 +543,7 @@ export class SignalLoomApiClient {
   toggleSchedule(
     scheduleId: string,
     enabled: boolean,
+    confirmOutsideTrading = false,
     signal?: AbortSignal,
   ): Promise<StrategySchedule> {
     return this.request(
@@ -497,7 +551,7 @@ export class SignalLoomApiClient {
       StrategyScheduleSchema,
       {
         method: "POST",
-        body: JSON.stringify({ enabled }),
+        body: JSON.stringify({ enabled, ...(confirmOutsideTrading && { confirm_outside_trading: true }) }),
         signal,
       },
     );
@@ -506,6 +560,7 @@ export class SignalLoomApiClient {
   runScheduleNow(
     scheduleId: string,
     forceMarketHours = true,
+    confirmOutsideTrading = false,
     signal?: AbortSignal,
   ): Promise<StrategyRunSummary> {
     return this.request(
@@ -513,7 +568,7 @@ export class SignalLoomApiClient {
       StrategyRunSummarySchema,
       {
         method: "POST",
-        body: JSON.stringify({ force_market_hours: forceMarketHours }),
+        body: JSON.stringify({ force_market_hours: forceMarketHours, ...(confirmOutsideTrading && { confirm_outside_trading: true }) }),
         signal,
       },
     );
@@ -617,27 +672,6 @@ export class SignalLoomApiClient {
     });
   }
 
-  sendCopilotTurn(
-    payload: {
-      message: string;
-      page: "/" | "/studio" | "/gurus" | "/settings";
-      locale: "ko" | "en";
-      model?: string | null;
-      thread_id?: string | null;
-      history?: Array<{ role: "user" | "assistant"; text: string }>;
-      active_workflow?: WorkflowGraph | null;
-      selected_node_id?: string | null;
-      active_symbol?: string | null;
-    },
-    signal?: AbortSignal,
-  ): Promise<CopilotTurnResponse> {
-    return this.request("/api/v1/copilot/turn", CopilotTurnResponseSchema, {
-      method: "POST",
-      body: JSON.stringify(payload),
-      signal,
-    });
-  }
-
   sendCopilotAction(
     payload: {
       action: {
@@ -665,14 +699,6 @@ export class SignalLoomApiClient {
     return this.request(
       `/api/v1/copilot/threads?limit=${encodeURIComponent(String(limit))}`,
       CopilotThreadSummaryListSchema,
-      { method: "GET", signal },
-    );
-  }
-
-  getCopilotThread(threadId: string, signal?: AbortSignal): Promise<CopilotThreadDetail> {
-    return this.request(
-      `/api/v1/copilot/threads/${encodeURIComponent(threadId)}`,
-      CopilotThreadDetailSchema,
       { method: "GET", signal },
     );
   }

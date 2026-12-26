@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import heapq
+import re
 from datetime import UTC, datetime
 from decimal import Decimal
 from enum import StrEnum
@@ -13,6 +14,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from app.domain.models import OrderIntent, Symbol, TradingMode
 
 MAX_WORKFLOW_NODES = 64
+# One edge between every two nodes of an acyclic graph.
+MAX_WORKFLOW_EDGES = MAX_WORKFLOW_NODES * (MAX_WORKFLOW_NODES - 1) // 2
 
 
 def _require_utc(value: datetime) -> datetime:
@@ -97,7 +100,7 @@ class WorkflowGraph(BaseModel):
     description: str = Field(default="", max_length=1000)
     execution_policy: ExecutionPolicy = ExecutionPolicy.AUTO
     nodes: tuple[WorkflowNodeSpec, ...] = Field(min_length=1, max_length=MAX_WORKFLOW_NODES)
-    edges: tuple[WorkflowEdgeSpec, ...] = ()
+    edges: tuple[WorkflowEdgeSpec, ...] = Field(default=(), max_length=MAX_WORKFLOW_EDGES)
 
     @model_validator(mode="after")
     def _validate_dag_structure(self) -> WorkflowGraph:
@@ -165,6 +168,15 @@ class SignalDirection(StrEnum):
     NEUTRAL = "neutral"
 
 
+# Text the sentence compiler wrote as a note. It kept the old numbers after an edit.
+_WRITTEN_BY_THE_COMPILER = re.compile(r"(?:entry\[\d+\]|exit|regime): ")
+
+
+def note_of_the_owner(rationale: str) -> str:
+    """The note a person wrote on a condition, or nothing."""
+    return "" if _WRITTEN_BY_THE_COMPILER.match(rationale) else rationale
+
+
 class NodeSignal(BaseModel):
     """Typed directional trading signal emitted by condition or AI nodes."""
 
@@ -185,6 +197,8 @@ class NodeOutput(BaseModel):
     signals: tuple[NodeSignal, ...] = ()
     intents: tuple[OrderIntent, ...] = ()
     telemetry: dict[str, str] = Field(default_factory=dict)
+    # What the node could not read. The run then counts as halted, and it only sells.
+    missing: str | None = None
 
 
 class NodeRunRecord(BaseModel):
@@ -221,6 +235,43 @@ class WorkflowRunResult(BaseModel):
     @classmethod
     def _check_tz(cls, v: datetime) -> datetime:
         return _require_utc(v)
+
+    @property
+    def unknown_peaks(self) -> dict[str, str]:
+        """Symbols whose trailing stop could not be checked, with the PeakUnknown value."""
+        return {
+            record.output_summary["symbol"]: record.output_summary["peak_unknown"]
+            for record in self.node_records
+            if "peak_unknown" in record.output_summary
+        }
+
+    @property
+    def guarded_parts(self) -> dict[str, Decimal]:
+        """Shares that a guard protects, for each symbol of which the account holds more."""
+        return {
+            record.output_summary["symbol"]: Decimal(record.output_summary["guards_only"])
+            for record in self.node_records
+            if "guards_only" in record.output_summary
+        }
+
+    @property
+    def waiting_sales(self) -> list[str]:
+        """Symbols that a node wanted to sell before the broker's list explained the account."""
+        found = {
+            symbol
+            for record in self.node_records
+            for symbol in record.output_summary.get("sale_waits", "").split(",")
+        }
+        return sorted(found - {""})
+
+    @property
+    def known_peaks(self) -> set[str]:
+        """Symbols whose trailing stop was checked against a proven peak in every guard."""
+        return {
+            record.output_summary["symbol"]
+            for record in self.node_records
+            if "peak_known" in record.output_summary
+        } - self.unknown_peaks.keys()
 
 
 class InputPortDescriptor(BaseModel):

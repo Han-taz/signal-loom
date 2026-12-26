@@ -17,6 +17,7 @@ from app.domain.models import (
     Symbol,
     TradingMode,
 )
+from app.engine.market_hours import exchange_trading_date
 
 _KR_TZ = ZoneInfo("Asia/Seoul")
 _US_TZ = ZoneInfo("America/New_York")
@@ -53,10 +54,18 @@ class OpenOrderExposure(BaseModel):
 async def compute_open_order_exposure(
     store: StateStore,
     *,
+    mode: TradingMode,
     exclude_idempotency_key: str | None = None,
+    now_utc: datetime | None = None,
+    account: AccountSnapshot | None = None,
 ) -> OpenOrderExposure:
-    """Aggregate remaining notional/qty across ALL non-terminal persisted orders (P1-01, P1-05)."""
-    open_orders = await store.list_open_orders_for_risk(limit=None)
+    """Aggregate remaining notional/qty across ALL non-terminal orders of one account (P1-01, P1-05).
+
+    With `now_utc`, orders of an earlier trading date reserve nothing: KIS orders expire with their
+    session, and an old sell that still looks open here must not block today's exit. With `account`,
+    neither does a sell whose shares have already left it.
+    """
+    open_orders = await store.list_open_orders_for_risk(mode=mode, limit=None)
     buy_by_ccy: dict[Currency, Decimal] = {}
     buy_by_sym: dict[str, Decimal] = {}
     buy_by_underlying: dict[str, Decimal] = {}
@@ -64,6 +73,10 @@ async def compute_open_order_exposure(
 
     for order in open_orders:
         if exclude_idempotency_key and order.idempotency_key == exclude_idempotency_key:
+            continue
+        if now_utc is not None and exchange_trading_date(
+            order.symbol.exchange, order.created_at_utc
+        ) < exchange_trading_date(order.symbol.exchange, now_utc):
             continue
         remaining = max(ZERO, order.quantity - order.filled_qty)
         if remaining <= ZERO:
@@ -82,7 +95,9 @@ async def compute_open_order_exposure(
             buy_by_ccy[ccy] = buy_by_ccy.get(ccy, ZERO) + notional
             buy_by_sym[canonical] = buy_by_sym.get(canonical, ZERO) + notional
             buy_by_underlying[underlying_key] = buy_by_underlying.get(underlying_key, ZERO) + notional
-        else:
+        elif account is None or not order.has_left_account(
+            account.underlying_quantity(order.symbol)
+        ):
             sell_by_sym[canonical] = sell_by_sym.get(canonical, ZERO) + remaining
 
     return OpenOrderExposure(
@@ -144,30 +159,9 @@ class AccountRiskHydrator:
                 }
             )
 
-        # Hydrate persisted position high-water marks for trailing stop parity
-        hydrated_positions = []
-        for pos in snapshot.positions:
-            existing_hwm = await self._store.get_position_watermark(
-                mode=mode, symbol=pos.symbol
-            )
-            candidates = [pos.avg_cost, pos.last_price]
-            if pos.high_watermark is not None:
-                candidates.append(pos.high_watermark)
-            if existing_hwm is not None:
-                candidates.append(existing_hwm)
-            next_hwm = max(candidates)
-            if pos.quantity > ZERO:
-                await self._store.upsert_position_watermark(
-                    mode=mode,
-                    symbol=pos.symbol,
-                    high_watermark=next_hwm,
-                    updated_at_utc=ts,
-                )
-            hydrated_positions.append(pos.model_copy(update={"high_watermark": next_hwm}))
-
         return AccountSnapshot(
             balances=hydrated_balances,
-            positions=tuple(hydrated_positions),
+            positions=snapshot.positions,
         )
 
     async def reset(

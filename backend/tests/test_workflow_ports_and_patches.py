@@ -13,7 +13,7 @@ from hypothesis import strategies as st
 from pydantic import TypeAdapter
 
 from app.config import Settings
-from app.copilot.rule_edits import RuleRefusal, plan_rule_edits
+from app.copilot.settle import EditRequest
 from app.db.store import StateStore
 from app.domain.errors import WorkflowIssue, WorkflowValidationError
 from app.domain.models import TradingMode
@@ -497,10 +497,10 @@ def test_removing_the_entry_of_a_compiled_strategy_never_buys_its_market_filter(
     spec = parse_korean_rule_fallback("NVDA RSI 30 이하 매수, S&P500 200일선 위")
     assert spec is not None
     graph = compile_strategy_spec(spec)
-    plan = plan_rule_edits(graph, "RSI 삭제해줘")
-    assert isinstance(plan, RuleRefusal)
-    assert "기준 신호" in plan.reason_ko
-    assert "main signal" in plan.reason_en
+    request = EditRequest("RSI 삭제해줘", graph)
+    (refused,) = request.settle().refused
+    assert request.steps == [] and "사는 조건이 이것뿐이라" in refused.reason
+    assert refused.answers == ("사는 조건을 RSI(14)가 25 이하일 때로 바꿔줘",)
 
 
 def test_replacing_the_entry_in_one_batch_keeps_the_filter_a_filter() -> None:

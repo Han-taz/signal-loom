@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from enum import Enum
@@ -12,6 +13,14 @@ from typing import Literal, cast
 
 from pydantic import BaseModel
 
+from app.domain.errors import (
+    BrokerAuthError,
+    BrokerError,
+    BrokerRateLimitError,
+    BrokerRejectedError,
+    KillSwitchActiveError,
+    RiskRejectedError,
+)
 from app.domain.models import (
     AccountSnapshot,
     ApprovalStatus,
@@ -39,6 +48,7 @@ from app.domain.receipts import (
     ReasonCode,
     RiskCheckItem,
 )
+from app.domain.refusal_text import REFUSAL_TEXT
 from app.engine.risk_state import OpenOrderExposure
 from app.workflow.models import (
     ExecutionPolicy,
@@ -79,6 +89,11 @@ _RISK_REASON_PREFIX_MAP: tuple[tuple[str, ReasonCode], ...] = (
     ("non_positive_total_equity", ReasonCode.RISK_NON_POSITIVE_EQUITY),
     ("symbol_weight_exceeds_limit:", ReasonCode.RISK_SYMBOL_WEIGHT),
     ("insufficient_position:", ReasonCode.RISK_INSUFFICIENT_POSITION),
+    ("holding_changed_since_proposal", ReasonCode.RISK_INSUFFICIENT_POSITION),
+    ("unresolved_unknown_submit_for_symbol:", ReasonCode.BROKER_UNAVAILABLE),
+    ("market_order_quote_unavailable", ReasonCode.BROKER_UNAVAILABLE),
+    ("macro_blackout", ReasonCode.MACRO_BLACKOUT_BLOCKED),
+    ("sleep_mode_", ReasonCode.SLEEP_MODE_BLOCKED),
 )
 
 
@@ -247,6 +262,35 @@ def _reason_code_from_risk_text(reason_text: str) -> ReasonCode:
         if reason_text.startswith(prefix):
             return code
     return ReasonCode.RISK_ORDER_NOTIONAL
+
+
+def refusal_words(reasons: Sequence[str]) -> str:
+    """The refusals of the risk check in Korean, each once, for an alert."""
+    codes = dict.fromkeys(_reason_code_from_risk_text(reason) for reason in reasons)
+    return ", ".join(REFUSAL_TEXT[code][0] for code in codes if code in REFUSAL_TEXT)
+
+
+_BLOCKED_OUTCOMES = {
+    ReasonCode.SLEEP_MODE_BLOCKED: DecisionOutcome.SLEEP_MODE_BLOCKED,
+    ReasonCode.MACRO_BLACKOUT_BLOCKED: DecisionOutcome.MACRO_BLACKOUT_BLOCKED,
+}
+
+
+def outcome_of_refused_order(
+    error: RiskRejectedError | KillSwitchActiveError | BrokerError,
+) -> tuple[DecisionOutcome, ReasonCode]:
+    """What to record for an intent that the ExecutionEngine did not turn into an order."""
+    match error:
+        case RiskRejectedError():
+            code = _reason_code_from_risk_text(error.reasons[0] if error.reasons else "")
+            return _BLOCKED_OUTCOMES.get(code, DecisionOutcome.RISK_REJECTED), code
+        case KillSwitchActiveError():
+            return DecisionOutcome.BLOCKED_KILL_SWITCH, ReasonCode.KILL_SWITCH_ACTIVE
+        case BrokerRejectedError() | BrokerRateLimitError() | BrokerAuthError():
+            return DecisionOutcome.BROKER_REJECTED, ReasonCode.BROKER_REJECTED
+        case _:
+            # The broker may or may not hold the order, so this is neither sent nor refused.
+            return DecisionOutcome.HALTED_ERROR, ReasonCode.BROKER_UNAVAILABLE
 
 
 def _extract_symbol_from_workflow(
@@ -481,6 +525,24 @@ def _position_guard_reason(records: tuple[NodeRunRecord, ...]) -> ReasonCode | N
     return None
 
 
+# Hold reasons of a sizer whose rule may want to sell. The app has a sentence for each.
+SALE_HELD_BACK = frozenset(
+    {"account_not_explained", "shares_disputed", "sale_in_progress", "shares_in_other_order"}
+)
+_NOT_A_LIMIT = {
+    "account_not_explained": "account_not_explained",
+    "sale_already_open": "sale_in_progress",
+    "strategy_daily_order_cap": "strategy_daily_order_cap",
+    "strategy_lease_lost": "strategy_lease_lost",
+}
+
+
+def held_back_by(error: Exception) -> str | None:
+    """The `detail` for an order that no limit refused. `ReasonCode` has no member for these."""
+    first = error.reasons[0] if isinstance(error, RiskRejectedError) and error.reasons else ""
+    return _NOT_A_LIMIT.get(first.partition(":")[0])
+
+
 def _derive_workflow_outcome(
     result: WorkflowRunResult,
     *,
@@ -640,6 +702,8 @@ def _derive_workflow_outcome(
         return DecisionOutcome.HOLD_NO_SIGNAL, ReasonCode.NO_POSITION_TO_SELL, {}
     if sizer_hold_reason == "non_positive_equity":
         return DecisionOutcome.RISK_REJECTED, ReasonCode.RISK_NON_POSITIVE_EQUITY, {}
+    if sizer_hold_reason == "volatility_unknown":
+        return DecisionOutcome.HOLD_NO_SIGNAL, ReasonCode.INSUFFICIENT_BARS, {}
     if sizer_hold_reason == "tranche_drop_not_reached":
         return (
             DecisionOutcome.HOLD_POSITION_UNCHANGED,
@@ -647,7 +711,15 @@ def _derive_workflow_outcome(
             {"detail": "tranche_drop_not_reached"},
         )
 
-    if any(r.node_type == "rebalance_allocator" for r in result.node_records):
+    if sizer_hold_reason in SALE_HELD_BACK:
+        # Without this the record would say that the rule was not met.
+        return (
+            DecisionOutcome.HOLD_POSITION_UNCHANGED,
+            ReasonCode.CONDITION_NOT_MET,
+            {"detail": sizer_hold_reason},
+        )
+
+    if any(r.node_type in {"rebalance_allocator", "universe_rank"} for r in result.node_records):
         return DecisionOutcome.HOLD_POSITION_UNCHANGED, ReasonCode.DRIFT_WITHIN_BAND, {}
 
     unready_ind = next((ind for ind in indicators if ind.value is None), None)
@@ -655,7 +727,7 @@ def _derive_workflow_outcome(
         (
             r
             for r in result.node_records
-            if r.node_type == "condition_filter"
+            if r.node_type in {"condition_filter", "formula_condition"}
             and r.output_summary.get("ready", "").lower() == "false"
         ),
         None,
@@ -741,9 +813,41 @@ def _build_snapshot(
     )
 
 
+def _part_of_run(
+    result: WorkflowRunResult, intent: OrderIntent, graph: WorkflowGraph | None
+) -> WorkflowRunResult:
+    """The run as this intent saw it: its own order first, without nodes that decided another one."""
+    records = result.node_records
+    if graph is not None:
+        emitters = [r.node_id for r in records if r.intent_count > 0]
+
+        def upstream(node_id: str) -> set[str]:
+            found, pending = {node_id}, [node_id]
+            while pending:
+                new = set(graph.upstream_ids(pending.pop())) - found
+                found |= new
+                pending.extend(new)
+            return found
+
+        paths = [upstream(node_id) for node_id in emitters]
+        own = [
+            path
+            for path in paths
+            if any(
+                r.node_id in path and any(s.symbol == intent.symbol for s in r.signals)
+                for r in records
+            )
+        ]
+        if len(own) == 1:
+            records = tuple(r for r in records if r.node_id in own[0])
+    others = tuple(i for i in result.intents if i != intent)
+    return result.model_copy(update={"node_records": records, "intents": (intent, *others)})
+
+
 def build_workflow_receipt(
     result: WorkflowRunResult,
     *,
+    intent: OrderIntent | None = None,
     schedule_id: str | None = None,
     channel: ExecutionChannel = ExecutionChannel.SCHEDULER,
     execution_policy: ExecutionPolicy | None = None,
@@ -764,7 +868,14 @@ def build_workflow_receipt(
     market_context: dict[str, str] | None = None,
     tags: tuple[str, ...] = (),
 ) -> tuple[DecisionReceipt, EvidenceSnapshot]:
-    """Build a canonical (DecisionReceipt, EvidenceSnapshot) pair from a WorkflowRunResult."""
+    """Build a canonical (DecisionReceipt, EvidenceSnapshot) pair from a WorkflowRunResult.
+
+    `intent` is the order that `outcome_override` is about. A run can want several.
+    """
+    # Every trailing stop of the run, not only the one of this order.
+    unknown_peaks = result.unknown_peaks
+    if intent is not None:
+        result = _part_of_run(result, intent, graph)
     spec_map = graph.node_map() if graph is not None else {}
     symbol = _extract_symbol_from_workflow(
         result,
@@ -799,8 +910,18 @@ def build_workflow_receipt(
     outcome = outcome_override or derived_outcome
     primary_reason = reason_override or derived_reason
     reason_params = dict(derived_params)
+    evidence_context = dict(market_context or {})
+    if unknown_peaks:
+        unknown = ",".join(f"{sym}={why}" for sym, why in sorted(unknown_peaks.items()))
+        reason_params["trailing_stop_unknown"] = unknown
+        # Part of the evidence too, or the receipt would merge with an earlier one that lacks it.
+        evidence_context["trailing_stop_unknown"] = unknown
+        tags = (*tags, "trailing_stop_unknown")
     if reason_params_override:
         reason_params.update(reason_params_override)
+    if "detail" in reason_params:
+        # A sale that is held back for another reason than before is a new decision.
+        evidence_context["detail"] = reason_params["detail"]
 
     snapshot = _build_snapshot(
         source_kind="workflow_run",
@@ -821,7 +942,7 @@ def build_workflow_receipt(
         sizing_delta_qty=delta_qty,
         portfolio_state=portfolio_state,
         risk_checks=risk_checks,
-        market_context=market_context or {},
+        market_context=evidence_context,
     )
 
     primary_intent = (
@@ -937,9 +1058,15 @@ def build_order_risk_receipt(
             if order is not None
             else verdict.approved_order.idempotency_key
         )
+        # A person who sends an order met no strategy condition.
+        cause = (
+            ReasonCode.MANUAL_ORDER
+            if channel == ExecutionChannel.MANUAL_UI
+            else ReasonCode.CONDITION_MET
+        )
         if order is not None and order.status == OrderStatus.FILLED:
             outcome = DecisionOutcome.ORDER_FILLED
-            primary_reason = ReasonCode.CONDITION_MET
+            primary_reason = cause
             reason_params = {"filled_qty": str(order.filled_qty)}
         elif order is not None and order.status == OrderStatus.CANCELLED:
             outcome = DecisionOutcome.ORDER_CANCELLED
@@ -954,7 +1081,7 @@ def build_order_risk_receipt(
             primary_reason = (
                 ReasonCode.APPROVAL_APPROVED
                 if channel == ExecutionChannel.APPROVAL_FLOW
-                else ReasonCode.CONDITION_MET
+                else cause
             )
             reason_params = {}
 

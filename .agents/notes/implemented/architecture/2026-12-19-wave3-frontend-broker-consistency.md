@@ -8,7 +8,7 @@ Following Wave 1 (native ARM64 CD, Docker bounds, proxy timeouts, ErrorBoundary)
 
 ## Decision
 
-1. **Logical order `run_id` lock (`P0-04`)**: `OrderIntentForm` and `CopyBuyDrawer` keep a stable `run_id` per logical order draft across uncertain transport/5xx retries and only rotate `run_id` when order fields change or after confirmed submission.
+1. **Logical order `run_id` lock (`P0-04`)**: `OrderDesk` ([order-desk.ts](../../../../frontend/src/lib/trading/order-desk.ts)) keeps a stable `run_id` per logical order draft across uncertain transport/5xx retries and only rotate `run_id` when order fields change or after confirmed submission.
 2. **Price pollution & stale quote isolation (`P1-20`)**: Both manual order forms clear stale prices unconditionally on symbol/Copilot draft changes and drop late quote responses whenever a monotonic edit revision advances.
 3. **Sequential status polling, TTL expiry, and Kill Switch mutation timeout (`P0-13`, `P1-18`)**: `useTradingStatus` schedules the next poll after completion, reverts to `unverified=true` after a 45s TTL without fresh status, bounds `setKillSwitch` with an 8s abort timeout, and `KillSwitchControl` refuses to disarm while `unverified=true`.
 4. **Unified Expert Studio & Dashboard safety (`P1-19`, `P1-21`)**: Expert Studio schedule actions verify `safety.paperReady` / `verifyPaper()` and pass `force_market_hours=false` by default. `DashboardClient` decouples non-critical radar/sleep briefings from core account/order polling and guards order cancellation with a per-key `Set<string>` lock.

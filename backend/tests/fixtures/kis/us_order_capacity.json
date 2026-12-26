@@ -1,0 +1,22 @@
+{
+ "tr_id": "VTTS3007R",
+ "tr_cont": "E",
+ "body": {
+  "output": {
+   "tr_crcy_cd": "USD",
+   "ord_psbl_frcr_amt": "25000.00",
+   "sll_ruse_psbl_amt": "0.00",
+   "ovrs_ord_psbl_amt": "25000.00",
+   "max_ord_psbl_qty": "124",
+   "echm_af_ord_psbl_amt": "25000.00",
+   "echm_af_ord_psbl_qty": "124",
+   "ord_psbl_qty": "124",
+   "exrt": "1338.2000000000",
+   "frcr_ord_psbl_amt1": "28300.500000",
+   "ovrs_max_ord_psbl_qty": "140"
+  },
+  "rt_cd": "0",
+  "msg_cd": "20310000",
+  "msg1": "모의투자 조회가 완료되었습니다."
+ }
+}

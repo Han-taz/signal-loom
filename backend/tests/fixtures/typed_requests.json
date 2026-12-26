@@ -1,0 +1,2845 @@
+[
+ {
+  "text": "이거 손절선이 없네;; -7퍼 손절 걸고 비중은 10프로만 가자",
+  "base": "hold",
+  "rule": {
+   "symbol": "KRX:069500",
+   "buys": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma150",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "close",
+     "operator": "lte",
+     "right": "sma150",
+     "of": ""
+    }
+   ],
+   "stop": "0.07",
+   "wait": 3,
+   "size": "0.1",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "익절은 걍 없애주세여 글고 손절 8프로로 늘려주세요",
+  "base": "hold-stops",
+  "rule": {
+   "symbol": "KRX:069500",
+   "buys": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma150",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "close",
+     "operator": "lte",
+     "right": "sma150",
+     "of": ""
+    }
+   ],
+   "stop": "0.08",
+   "wait": 3,
+   "size": "0.1",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "하닉 살때 5주씩만 사줘 10퍼 먹으면 바로 익절ㄱ",
+  "base": "rsi",
+  "rule": {
+   "symbol": "KRX:000660",
+   "buys": [
+    {
+     "left": "rsi14",
+     "operator": "lte",
+     "right": 30,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "rsi14",
+     "operator": "gte",
+     "right": 70,
+     "of": ""
+    }
+   ],
+   "stop": "0.05",
+   "profit": "0.1",
+   "wait": 3,
+   "size": "0.1",
+   "shares": "5",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "엔비디아 손절 좀더 빡빡하게 해바",
+  "base": "dip",
+  "rule": null,
+  "said_back": []
+ },
+ {
+  "text": "테슬라 넘 흔들려서 트레일링 10퍼로 널널하게 하고 산가격에서 -5% 가면 무조건 손절도 넣어죠",
+  "base": "breakout",
+  "rule": {
+   "symbol": "NASDAQ:TSLA",
+   "buys": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "donchian_high20",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "close",
+     "operator": "lt",
+     "right": "donchian_low10",
+     "of": ""
+    }
+   ],
+   "stop": "0.05",
+   "trail": "0.1",
+   "wait": 3,
+   "size": "0.05",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "아 손절익절 반대로해야겟다 손절5 익절3",
+  "base": "streak",
+  "rule": {
+   "symbol": "KRX:035420",
+   "buys": [
+    {
+     "left": "down3",
+     "operator": "gte",
+     "right": 1,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "stop": "0.05",
+   "profit": "0.03",
+   "wait": 3,
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "10프로 오르면 반만 팔고 손절은 5프로로 해줘",
+  "base": "cross",
+  "rule": null,
+  "said_back": []
+ },
+ {
+  "text": "카카오 rsi30밑으로 오면 줍줍하는거 하나 만들어줘 15퍼 먹으면 팔고 -6이면 손절 비중 1할",
+  "base": null,
+  "rule": {
+   "symbol": "KRX:035720",
+   "buys": [
+    {
+     "left": "rsi14",
+     "operator": "lte",
+     "right": 30,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "stop": "0.06",
+   "profit": "0.15",
+   "size": "0.1",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "마소 10주 고정말고 자산의 15%로 사주라",
+  "base": "macd",
+  "rule": {
+   "symbol": "NASDAQ:MSFT",
+   "buys": [
+    {
+     "left": "macd_hist12",
+     "operator": "gt",
+     "right": 0,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "macd_hist12",
+     "operator": "lt",
+     "right": 0,
+     "of": ""
+    }
+   ],
+   "wait": 3,
+   "size": "0.15",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "rsi30이하여도 120일선 위에있을때만 사게해줘",
+  "base": "rsi",
+  "rule": {
+   "symbol": "KRX:000660",
+   "buys": [
+    {
+     "left": "rsi14",
+     "operator": "lte",
+     "right": 30,
+     "of": ""
+    },
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma120",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "rsi14",
+     "operator": "gte",
+     "right": 70,
+     "of": ""
+    }
+   ],
+   "stop": "0.05",
+   "wait": 3,
+   "size": "0.1",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "데드크로스 말고도 rsi 75넘어가면 그때도 팔아주라",
+  "base": "cross",
+  "rule": {
+   "symbol": "KRX:005930",
+   "buys": [
+    {
+     "left": "sma5",
+     "operator": "crosses_above",
+     "right": "sma20",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "sma5",
+     "operator": "crosses_below",
+     "right": "sma20",
+     "of": ""
+    },
+    {
+     "left": "rsi14",
+     "operator": "gte",
+     "right": 75,
+     "of": ""
+    }
+   ],
+   "wait": 3,
+   "size": "0.15",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "200일선조건은 걍 빼자 너무 안사짐ㅋㅋ",
+  "base": "rsi-trend",
+  "rule": {
+   "symbol": "KRX:005930",
+   "buys": [
+    {
+     "left": "rsi14",
+     "operator": "lte",
+     "right": 40,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "rsi14",
+     "operator": "gte",
+     "right": 70,
+     "of": ""
+    }
+   ],
+   "trail": "0.08",
+   "wait": 3,
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "볼밴 하단 아니어도 rsi가 30밑이면 그떄도 매수ㄱㄱ",
+  "base": "bands",
+  "rule": {
+   "symbol": "NASDAQ:AAPL",
+   "buys": [
+    {
+     "left": "close",
+     "operator": "lte",
+     "right": "bollinger_lower20",
+     "of": ""
+    },
+    {
+     "left": "rsi14",
+     "operator": "lte",
+     "right": 30,
+     "of": ""
+    }
+   ],
+   "how": "any",
+   "sells": [
+    {
+     "left": "close",
+     "operator": "gte",
+     "right": "bollinger_upper20",
+     "of": ""
+    }
+   ],
+   "wait": 3,
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "돌파할때 거래량 평소 1.5배이상인 조건 추가해주시고 트레일링스탑은 없애주세요",
+  "base": "breakout",
+  "rule": {
+   "symbol": "NASDAQ:TSLA",
+   "buys": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "donchian_high20",
+     "of": ""
+    },
+    {
+     "left": "volume/20",
+     "operator": "gte",
+     "right": 1.5,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "close",
+     "operator": "lt",
+     "right": "donchian_low10",
+     "of": ""
+    }
+   ],
+   "wait": 3,
+   "size": "0.05",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "익절은 빼줘 더 갈수도있자나",
+  "base": "hold-stops",
+  "rule": {
+   "symbol": "KRX:069500",
+   "buys": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma150",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "close",
+     "operator": "lte",
+     "right": "sma150",
+     "of": ""
+    }
+   ],
+   "stop": "0.05",
+   "wait": 3,
+   "size": "0.1",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "4일연속하락 그건 지워버리고 rsi65 이상이면 매도도 넣어",
+  "base": "either",
+  "rule": {
+   "symbol": "KRX:000660",
+   "buys": [
+    {
+     "left": "rsi14",
+     "operator": "lte",
+     "right": 30,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "rsi14",
+     "operator": "gte",
+     "right": 65,
+     "of": ""
+    }
+   ],
+   "profit": "0.1",
+   "wait": 3,
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "나스닥100이 200일선위일때만 사는걸로 조건하나더여",
+  "base": "macd",
+  "rule": {
+   "symbol": "NASDAQ:MSFT",
+   "buys": [
+    {
+     "left": "macd_hist12",
+     "operator": "gt",
+     "right": 0,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "only": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma200",
+     "of": "NASDAQ:QQQ"
+    }
+   ],
+   "sells": [
+    {
+     "left": "macd_hist12",
+     "operator": "lt",
+     "right": 0,
+     "of": ""
+    }
+   ],
+   "wait": 3,
+   "size": "0.2",
+   "shares": "10",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "rsi 70 찍으면 절반만 팔게 매도조건 넣어줄수있음?",
+  "base": "dip",
+  "rule": null,
+  "said_back": []
+ },
+ {
+  "text": "150일선 너무 느린거같음 120일선으로 바꿔줘",
+  "base": "hold",
+  "rule": {
+   "symbol": "KRX:069500",
+   "buys": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma120",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "close",
+     "operator": "lte",
+     "right": "sma120",
+     "of": ""
+    }
+   ],
+   "wait": 3,
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": [
+   "150일선을 120일선으로 바꿔줘"
+  ]
+ },
+ {
+  "text": "골크데크 5 20말고 20 60으로 ㅂ꿔주셈",
+  "base": "cross",
+  "rule": {
+   "symbol": "KRX:005930",
+   "buys": [
+    {
+     "left": "sma20",
+     "operator": "crosses_above",
+     "right": "sma60",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "sma20",
+     "operator": "crosses_below",
+     "right": "sma60",
+     "of": ""
+    }
+   ],
+   "wait": 3,
+   "size": "0.15",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "하닉 볼밴 하단 닿을때도 사게해주세요~",
+  "base": "rsi",
+  "rule": {
+   "symbol": "KRX:000660",
+   "buys": [
+    {
+     "left": "rsi14",
+     "operator": "lte",
+     "right": 30,
+     "of": ""
+    },
+    {
+     "left": "close",
+     "operator": "lte",
+     "right": "bollinger_lower20",
+     "of": ""
+    }
+   ],
+   "how": "any",
+   "sells": [
+    {
+     "left": "rsi14",
+     "operator": "gte",
+     "right": 70,
+     "of": ""
+    }
+   ],
+   "stop": "0.05",
+   "wait": 3,
+   "size": "0.1",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "200일선은 120일선으로 하고 매도 rsi는 65로 내려",
+  "base": "rsi-trend",
+  "rule": {
+   "symbol": "KRX:005930",
+   "buys": [
+    {
+     "left": "rsi14",
+     "operator": "lte",
+     "right": 40,
+     "of": ""
+    },
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma120",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "rsi14",
+     "operator": "gte",
+     "right": 65,
+     "of": ""
+    }
+   ],
+   "trail": "0.08",
+   "wait": 3,
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "둘중하나만 돼도 사는거 말고 둘다 맞을때만 사",
+  "base": "either",
+  "rule": {
+   "symbol": "KRX:000660",
+   "buys": [
+    {
+     "left": "rsi14",
+     "operator": "lte",
+     "right": 30,
+     "of": ""
+    },
+    {
+     "left": "down4",
+     "operator": "gte",
+     "right": 1,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "profit": "0.1",
+   "wait": 3,
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "현차 20일선 기준 사고파는거 다 60일선으로 바꾸고 거래량은 3배이상일때로ㄱㄱ",
+  "base": "volume",
+  "rule": {
+   "symbol": "KRX:005380",
+   "buys": [
+    {
+     "left": "volume/20",
+     "operator": "gte",
+     "right": 3,
+     "of": ""
+    },
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma60",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "close",
+     "operator": "lt",
+     "right": "sma60",
+     "of": ""
+    }
+   ],
+   "stop": "0.07",
+   "wait": 3,
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "테슬라 이거 가짜돌파에 자꾸 물리는데 좀 더 확실할때만 사게 안되나",
+  "base": "breakout",
+  "rule": null,
+  "said_back": []
+ },
+ {
+  "text": "카카오 rsi35밑이거나 20일고점에서 10프로빠지면 사고 8퍼먹으면 팔아줘",
+  "base": null,
+  "rule": {
+   "symbol": "KRX:035720",
+   "buys": [
+    {
+     "left": "rsi14",
+     "operator": "lt",
+     "right": 35,
+     "of": ""
+    },
+    {
+     "left": "drawdown_pct20",
+     "operator": "lte",
+     "right": -0.1,
+     "of": ""
+    }
+   ],
+   "how": "any",
+   "profit": "0.08",
+   "wait": 3,
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "네이버 코스피200이 200일선 위일때만 사고 rsi65넘어도 팔아주세여",
+  "base": "streak",
+  "rule": {
+   "symbol": "KRX:035420",
+   "buys": [
+    {
+     "left": "down3",
+     "operator": "gte",
+     "right": 1,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "only": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma200",
+     "of": "KRX:069500"
+    }
+   ],
+   "sells": [
+    {
+     "left": "rsi14",
+     "operator": "gt",
+     "right": 65,
+     "of": ""
+    }
+   ],
+   "stop": "0.03",
+   "profit": "0.05",
+   "wait": 3,
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "삼전말고 하닉으로 바꿔주고 코스피200이 200일선 위에있을때만 사게해줘",
+  "base": "rsi-trend",
+  "rule": {
+   "symbol": "KRX:000660",
+   "buys": [
+    {
+     "left": "rsi14",
+     "operator": "lte",
+     "right": 40,
+     "of": ""
+    },
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma200",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "only": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma200",
+     "of": "KRX:069500"
+    }
+   ],
+   "sells": [
+    {
+     "left": "rsi14",
+     "operator": "gte",
+     "right": 70,
+     "of": ""
+    }
+   ],
+   "trail": "0.08",
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "나스닥100 200일선 위일때만 ㅇㅇ 그리고 주문넣지말고 알림만줘",
+  "base": "dip",
+  "rule": {
+   "symbol": "NASDAQ:NVDA",
+   "buys": [
+    {
+     "left": "drawdown_pct20",
+     "operator": "lte",
+     "right": -0.07,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "only": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma200",
+     "of": "NASDAQ:QQQ"
+    }
+   ],
+   "stop": "0.06",
+   "profit": "0.15",
+   "size": "0.05",
+   "order": "market",
+   "policy": "DRY_RUN"
+  },
+  "said_back": []
+ },
+ {
+  "text": "시장필터를 s&p말고 나스닥으로 바꿔주세여 나스닥100이요",
+  "base": "steps",
+  "rule": {
+   "symbol": "NASDAQ:NVDA",
+   "buys": [
+    {
+     "left": "drawdown_pct20",
+     "operator": "lte",
+     "right": -0.05,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "only": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma200",
+     "of": "NASDAQ:QQQ"
+    }
+   ],
+   "stop": "0.07",
+   "size": "0.2",
+   "steps": [
+    "0.05",
+    "0.3"
+   ],
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "이거 카카오로 돌려서 알림만 받을랭",
+  "base": "cross",
+  "rule": {
+   "symbol": "KRX:035720",
+   "buys": [
+    {
+     "left": "sma5",
+     "operator": "crosses_above",
+     "right": "sma20",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "sma5",
+     "operator": "crosses_below",
+     "right": "sma20",
+     "of": ""
+    }
+   ],
+   "size": "0.15",
+   "order": "market",
+   "policy": "DRY_RUN"
+  },
+  "said_back": []
+ },
+ {
+  "text": "주문은 절대 넣지말고 알람만 울려 근데 하단밴드 오면 알아서 바로 사놔줘",
+  "base": "bands",
+  "rule": null,
+  "said_back": []
+ },
+ {
+  "text": "요새 장 넘 불안한데ㅠ 좀더 안전빵으로 해줄수있어?",
+  "base": "hold-stops",
+  "rule": null,
+  "said_back": []
+ },
+ {
+  "text": "네이버 새로하나 짜줘 rsi35밑이면 사고 65넘음 팔고 코스피200이 200일선위일때만",
+  "base": null,
+  "rule": {
+   "symbol": "KRX:035420",
+   "buys": [
+    {
+     "left": "rsi14",
+     "operator": "lte",
+     "right": 35,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "only": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma200",
+     "of": "KRX:069500"
+    }
+   ],
+   "sells": [
+    {
+     "left": "rsi14",
+     "operator": "gte",
+     "right": 65,
+     "of": ""
+    }
+   ],
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "테슬라 말구 엔비댜로 ㄱㄱ s&p500이 200선 위에 잇을때만 사고",
+  "base": "breakout",
+  "rule": {
+   "symbol": "NASDAQ:NVDA",
+   "buys": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "donchian_high20",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "only": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma200",
+     "of": "AMEX:SPY"
+    }
+   ],
+   "sells": [
+    {
+     "left": "close",
+     "operator": "lt",
+     "right": "donchian_low10",
+     "of": ""
+    }
+   ],
+   "trail": "0.07",
+   "size": "0.05",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "종목 삼성전자로 해주고 150일선은 120일선으로변경",
+  "base": "hold",
+  "rule": {
+   "symbol": "KRX:005930",
+   "buys": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma120",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "close",
+     "operator": "lte",
+     "right": "sma120",
+     "of": ""
+    }
+   ],
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "삼전 알에스아이 32밑으로 오면 줍고 65넘으면 던져줘 손절은 -4퍼",
+  "base": null,
+  "rule": {
+   "symbol": "KRX:005930",
+   "buys": [
+    {
+     "left": "rsi14",
+     "operator": "lte",
+     "right": 32,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "rsi14",
+     "operator": "gte",
+     "right": 65,
+     "of": ""
+    }
+   ],
+   "stop": "0.04",
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "하닉 5일선이 20일선 뚫고올라가면 매수 ㄱ 다시 깨고내려오면 매도요. 비중은 10프로만",
+  "base": null,
+  "rule": {
+   "symbol": "KRX:000660",
+   "buys": [
+    {
+     "left": "sma5",
+     "operator": "crosses_above",
+     "right": "sma20",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "sma5",
+     "operator": "crosses_below",
+     "right": "sma20",
+     "of": ""
+    }
+   ],
+   "size": "0.1",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "엔비디아 20일고점에서 9%빠지면 10주 사주셈 근데 나스닥이 200일선 위일때만!! 18퍼 먹으면 익절",
+  "base": null,
+  "rule": {
+   "symbol": "NASDAQ:NVDA",
+   "buys": [
+    {
+     "left": "drawdown_pct20",
+     "operator": "lte",
+     "right": -0.09,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "only": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma200",
+     "of": "NASDAQ:QQQ"
+    }
+   ],
+   "profit": "0.18",
+   "size": "0.2",
+   "shares": "10",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": [
+   "엔비디아 20일 고점 대비 등락률이 -9% 이하일 때 10주 매수, 나스닥100 200일선 위일 때만 매수, 익절 18%"
+  ]
+ },
+ {
+  "text": "네이버 거래량 평소(20일)에 세배이상 터지면서 당일 4프로넘게 오르면 알림만줘 사지는말고",
+  "base": null,
+  "rule": {
+   "symbol": "KRX:035420",
+   "buys": [
+    {
+     "left": "volume/20",
+     "operator": "gte",
+     "right": 3,
+     "of": ""
+    },
+    {
+     "left": "change",
+     "operator": "gt",
+     "right": 0.04,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "size": "0.2",
+   "order": "market",
+   "policy": "DRY_RUN"
+  },
+  "said_back": []
+ },
+ {
+  "text": "현대차는 120일선 위에있을땐 들고가고 밑으로 빠지면 팔아버려줘",
+  "base": null,
+  "rule": {
+   "symbol": "KRX:005380",
+   "buys": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma120",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "close",
+     "operator": "lte",
+     "right": "sma120",
+     "of": ""
+    }
+   ],
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "테슬라 20일 신고가 돌파하묜 따라붙자 고점대비 10퍼 밀리면 정리 ㅇㅇ 금액은 계좌의 5%",
+  "base": null,
+  "rule": {
+   "symbol": "NASDAQ:TSLA",
+   "buys": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "donchian_high20",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "trail": "0.1",
+   "size": "0.05",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "애플 볼밴 하단 닿거나 rsi25이하면 지정가로 사고싶어여 상단가면 팔구요",
+  "base": null,
+  "rule": {
+   "symbol": "NASDAQ:AAPL",
+   "buys": [
+    {
+     "left": "close",
+     "operator": "lte",
+     "right": "bollinger_lower20",
+     "of": ""
+    },
+    {
+     "left": "rsi14",
+     "operator": "lte",
+     "right": 25,
+     "of": ""
+    }
+   ],
+   "how": "any",
+   "sells": [
+    {
+     "left": "close",
+     "operator": "gte",
+     "right": "bollinger_upper20",
+     "of": ""
+    }
+   ],
+   "size": "0.2",
+   "order": "limit",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "카카오 요즘 넘 빠졋는데 바닥이다 싶을때 알아서 좀 담아줄수있나",
+  "base": null,
+  "rule": null,
+  "said_back": []
+ },
+ {
+  "text": "삼전이랑 하닉 둘다 3일연속 떨어지면 사고 5퍼 오르면 팔아",
+  "base": null,
+  "rule": null,
+  "said_back": []
+ },
+ {
+  "text": "코덱스 이거 150일선 말고 120일선 기준으로 바꿔주고 손절은 7퍼로 좀 늘려줘 비중도 20프로로 ㄱㄱ",
+  "base": "hold-stops",
+  "rule": {
+   "symbol": "KRX:069500",
+   "buys": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma120",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "close",
+     "operator": "lte",
+     "right": "sma120",
+     "of": ""
+    }
+   ],
+   "stop": "0.07",
+   "profit": "0.12",
+   "wait": 3,
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "하닉 손절 걸어둔거 걍 빼주세여 ㅠㅠ 맨날 털림.. 대신 10프로 먹으면 익절하게 해주시고 매수는 rsi 35이하부터 들어갈게요",
+  "base": "rsi",
+  "rule": {
+   "symbol": "KRX:000660",
+   "buys": [
+    {
+     "left": "rsi14",
+     "operator": "lte",
+     "right": 35,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "rsi14",
+     "operator": "gte",
+     "right": 70,
+     "of": ""
+    }
+   ],
+   "profit": "0.1",
+   "wait": 3,
+   "size": "0.1",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "엔비디아 익절15는 없애고 고점에서 8퍼 빠지면 파는걸로 해줘 글고 나스닥100이 200일선 위일때만 사게",
+  "base": "dip",
+  "rule": {
+   "symbol": "NASDAQ:NVDA",
+   "buys": [
+    {
+     "left": "drawdown_pct20",
+     "operator": "lte",
+     "right": -0.07,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "only": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma200",
+     "of": "NASDAQ:QQQ"
+    }
+   ],
+   "stop": "0.06",
+   "trail": "0.08",
+   "wait": 3,
+   "size": "0.05",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "삼전 골크에다가 거래량 평소 1.5배이상 조건추가해주고 손절5퍼도 넣어줘 아 그리고 주문은 넣지말고 알림만줘",
+  "base": "cross",
+  "rule": {
+   "symbol": "KRX:005930",
+   "buys": [
+    {
+     "left": "sma5",
+     "operator": "crosses_above",
+     "right": "sma20",
+     "of": ""
+    },
+    {
+     "left": "volume/20",
+     "operator": "gte",
+     "right": 1.5,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "sma5",
+     "operator": "crosses_below",
+     "right": "sma20",
+     "of": ""
+    }
+   ],
+   "stop": "0.05",
+   "wait": 3,
+   "size": "0.15",
+   "order": "market",
+   "policy": "DRY_RUN"
+  },
+  "said_back": []
+ },
+ {
+  "text": "카카오 새로하나 만들어줘여 알에스아이 30밑이면 사고 65넘으면 팔고 손절은 -4% 비중은 열퍼만",
+  "base": null,
+  "rule": {
+   "symbol": "KRX:035720",
+   "buys": [
+    {
+     "left": "rsi14",
+     "operator": "lte",
+     "right": 30,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "rsi14",
+     "operator": "gte",
+     "right": 65,
+     "of": ""
+    }
+   ],
+   "stop": "0.04",
+   "wait": 3,
+   "size": "0.1",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "하닉 볼밴 하단 닿을때도 사줘 그리구 rsi70 넘어가면 그것도 매도하고 손절 8프로 추가요",
+  "base": "either",
+  "rule": {
+   "symbol": "KRX:000660",
+   "buys": [
+    {
+     "left": "rsi14",
+     "operator": "lte",
+     "right": 30,
+     "of": ""
+    },
+    {
+     "left": "down4",
+     "operator": "gte",
+     "right": 1,
+     "of": ""
+    },
+    {
+     "left": "close",
+     "operator": "lte",
+     "right": "bollinger_lower20",
+     "of": ""
+    }
+   ],
+   "how": "any",
+   "sells": [
+    {
+     "left": "rsi14",
+     "operator": "gte",
+     "right": 70,
+     "of": ""
+    }
+   ],
+   "stop": "0.08",
+   "profit": "0.1",
+   "wait": 3,
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "애플 파는거 볼밴상단말고 20일 지수이평 위로 올라오면 파는걸로 바꾸고, s&p가 200일선 위에 있을떄만 매수해. 지정가로",
+  "base": "bands",
+  "rule": {
+   "symbol": "NASDAQ:AAPL",
+   "buys": [
+    {
+     "left": "close",
+     "operator": "lte",
+     "right": "bollinger_lower20",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "only": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma200",
+     "of": "AMEX:SPY"
+    }
+   ],
+   "sells": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "ema20",
+     "of": ""
+    }
+   ],
+   "wait": 3,
+   "size": "0.2",
+   "order": "limit",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "네이버 익절 8퍼로 올려주고 거기 도달하면 반만 팔고 나머진 더 들고가게 해줄수있음?",
+  "base": "streak",
+  "rule": null,
+  "said_back": []
+ },
+ {
+  "text": "마소 10주말고 20주씩 사줘 근데 per 30 아래일때만!! 손절도 6퍼 박아주라",
+  "base": "macd",
+  "rule": null,
+  "said_back": []
+ },
+ {
+  "text": "손절5프로는 넘 빡빡한듯.. 8로 늘리고 익절은 걍 빼줘",
+  "base": "hold-stops",
+  "rule": {
+   "symbol": "KRX:069500",
+   "buys": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma150",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "close",
+     "operator": "lte",
+     "right": "sma150",
+     "of": ""
+    }
+   ],
+   "stop": "0.08",
+   "size": "0.1",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": [
+   "손절 8%로 바꿔줘, 익절만 없애줘"
+  ]
+ },
+ {
+  "text": "하닉 비중 좀만 더 실을게요 25퍼로요 그리고 20프로 먹으면 익절도 걸어주세요",
+  "base": "rsi",
+  "rule": {
+   "symbol": "KRX:000660",
+   "buys": [
+    {
+     "left": "rsi14",
+     "operator": "lte",
+     "right": 30,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "rsi14",
+     "operator": "gte",
+     "right": 70,
+     "of": ""
+    }
+   ],
+   "stop": "0.05",
+   "profit": "0.2",
+   "size": "0.25",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": [
+   "비중을 25%로 바꿔줘, 익절 20% 추가해줘"
+  ]
+ },
+ {
+  "text": "엔비디아 손절익절 다 치우고 고점에서 5퍼 밀리면 파는 트레일링으로 바꿔조",
+  "base": "dip",
+  "rule": {
+   "symbol": "NASDAQ:NVDA",
+   "buys": [
+    {
+     "left": "drawdown_pct20",
+     "operator": "lte",
+     "right": -0.07,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "trail": "0.05",
+   "size": "0.05",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "10주씩 사는거말고 자산의 15%로 사게해",
+  "base": "macd",
+  "rule": {
+   "symbol": "NASDAQ:MSFT",
+   "buys": [
+    {
+     "left": "macd_hist12",
+     "operator": "gt",
+     "right": 0,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "macd_hist12",
+     "operator": "lt",
+     "right": 0,
+     "of": ""
+    }
+   ],
+   "size": "0.15",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": [
+   "비중을 15%로 바꿔줘"
+  ]
+ },
+ {
+  "text": "테슬라 한번에 3주만사게해주고 -4프로면 무족권 손절ㄱ",
+  "base": "breakout",
+  "rule": {
+   "symbol": "NASDAQ:TSLA",
+   "buys": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "donchian_high20",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "close",
+     "operator": "lt",
+     "right": "donchian_low10",
+     "of": ""
+    }
+   ],
+   "stop": "0.04",
+   "trail": "0.07",
+   "size": "0.05",
+   "shares": "3",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "삼전 10퍼 오르면 반만 팔고 나머지는 계속 들고가고싶은데 가능?",
+  "base": "cross",
+  "rule": null,
+  "said_back": []
+ },
+ {
+  "text": "카카오 rsi35밑에오면 줍줍해서 7프로 먹고 빠지는거 하나 만들어줘 손절은 3퍼",
+  "base": null,
+  "rule": {
+   "symbol": "KRX:035720",
+   "buys": [
+    {
+     "left": "rsi14",
+     "operator": "lte",
+     "right": 35,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "stop": "0.03",
+   "profit": "0.07",
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": [
+   "카카오 RSI(14)가 35 이하일 때 매수, 익절 7%, 손절 3%"
+  ]
+ },
+ {
+  "text": "손절 없애주셈 자꾸 털리기만함ㅠ 대신 비중은 절반으로 줄여",
+  "base": "volume",
+  "rule": {
+   "symbol": "KRX:005380",
+   "buys": [
+    {
+     "left": "volume/20",
+     "operator": "gte",
+     "right": 2,
+     "of": ""
+    },
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma20",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "close",
+     "operator": "lt",
+     "right": "sma20",
+     "of": ""
+    }
+   ],
+   "size": "0.1",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "200일선 위 조건은 이제 빼주고 종가 60일선 밑으로 내려가면 그때도 팔아줘",
+  "base": "rsi-trend",
+  "rule": {
+   "symbol": "KRX:005930",
+   "buys": [
+    {
+     "left": "rsi14",
+     "operator": "lte",
+     "right": 40,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "rsi14",
+     "operator": "gte",
+     "right": 70,
+     "of": ""
+    },
+    {
+     "left": "close",
+     "operator": "lt",
+     "right": "sma60",
+     "of": ""
+    }
+   ],
+   "trail": "0.08",
+   "wait": 3,
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "거래량2배 그거 뺴줘ㅠ 너무 안사짐",
+  "base": "volume",
+  "rule": {
+   "symbol": "KRX:005380",
+   "buys": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma20",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "close",
+     "operator": "lt",
+     "right": "sma20",
+     "of": ""
+    }
+   ],
+   "stop": "0.07",
+   "wait": 3,
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": [
+   "거래량이 직전 20일 평균의 2배 이상일 때 사는 조건 없애줘"
+  ]
+ },
+ {
+  "text": "볼밴하단 터치해도 사지게 추가점.. 글고 rsi65넘으면 매도도 넣어주셈",
+  "base": "either",
+  "rule": {
+   "symbol": "KRX:000660",
+   "buys": [
+    {
+     "left": "rsi14",
+     "operator": "lte",
+     "right": 30,
+     "of": ""
+    },
+    {
+     "left": "down4",
+     "operator": "gte",
+     "right": 1,
+     "of": ""
+    },
+    {
+     "left": "close",
+     "operator": "lte",
+     "right": "bollinger_lower20",
+     "of": ""
+    }
+   ],
+   "how": "any",
+   "sells": [
+    {
+     "left": "rsi14",
+     "operator": "gte",
+     "right": 65,
+     "of": ""
+    }
+   ],
+   "profit": "0.1",
+   "wait": 3,
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": [
+   "종가가 볼린저밴드(20일) 하단 이하일 때도 사게 해줘, RSI(14)가 65보다 높을 때 파는 조건 추가해줘"
+  ]
+ },
+ {
+  "text": "나스닥100이 200일선 위에있을때만 사게 해주실수 있나요?",
+  "base": "breakout",
+  "rule": {
+   "symbol": "NASDAQ:TSLA",
+   "buys": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "donchian_high20",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "only": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma200",
+     "of": "NASDAQ:QQQ"
+    }
+   ],
+   "sells": [
+    {
+     "left": "close",
+     "operator": "lt",
+     "right": "donchian_low10",
+     "of": ""
+    }
+   ],
+   "trail": "0.07",
+   "wait": 3,
+   "size": "0.05",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": [
+   "나스닥100이 200일선 위일 때만 사게 해줘"
+  ]
+ },
+ {
+  "text": "sp500 필터 없애버려 장 안좋아도 그냥 살거임",
+  "base": "steps",
+  "rule": {
+   "symbol": "NASDAQ:NVDA",
+   "buys": [
+    {
+     "left": "drawdown_pct20",
+     "operator": "lte",
+     "right": -0.05,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "stop": "0.07",
+   "wait": 3,
+   "size": "0.2",
+   "steps": [
+    "0.05",
+    "0.3"
+   ],
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": [
+   "시장 조건 없애줘"
+  ]
+ },
+ {
+  "text": "매수는 rsi35이하 조건도 같이 맞을때만!! 그리고 rsi 70가면 팔아",
+  "base": "dip",
+  "rule": {
+   "symbol": "NASDAQ:NVDA",
+   "buys": [
+    {
+     "left": "drawdown_pct20",
+     "operator": "lte",
+     "right": -0.07,
+     "of": ""
+    },
+    {
+     "left": "rsi14",
+     "operator": "lte",
+     "right": 35,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "rsi14",
+     "operator": "gte",
+     "right": 70,
+     "of": ""
+    }
+   ],
+   "stop": "0.06",
+   "profit": "0.15",
+   "wait": 3,
+   "size": "0.05",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "골크만 보고 사니까 자꾸 물리네 매수조건 뭐 하나 더 붙여서 좀 깐깐하게 ㄱㄱ",
+  "base": "cross",
+  "rule": null,
+  "said_back": []
+ },
+ {
+  "text": "카카오 새로하나만들자 rsi32밑이거나 볼린저 하단 닿으면 사고 20일선 위로 올라오면 파는걸루",
+  "base": null,
+  "rule": {
+   "symbol": "KRX:035720",
+   "buys": [
+    {
+     "left": "rsi14",
+     "operator": "lt",
+     "right": 32,
+     "of": ""
+    },
+    {
+     "left": "close",
+     "operator": "lte",
+     "right": "bollinger_lower20",
+     "of": ""
+    }
+   ],
+   "how": "any",
+   "sells": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma20",
+     "of": ""
+    }
+   ],
+   "wait": 3,
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": [
+   "카카오 RSI(14)가 32 이하일 때 또는 종가가 볼린저밴드(20일) 하단 이하일 때 매수, 종가가 20일 이동평균선보다 높을 때 매도"
+  ]
+ },
+ {
+  "text": "150일선 말고 120일선 기준으로 바꿔줘여",
+  "base": "hold",
+  "rule": {
+   "symbol": "KRX:069500",
+   "buys": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma120",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "close",
+     "operator": "lte",
+     "right": "sma120",
+     "of": ""
+    }
+   ],
+   "wait": 3,
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "200일선은 넘 빡센듯 60일선 위로 바꾸고 rsi도 35밑에서 사자",
+  "base": "rsi-trend",
+  "rule": {
+   "symbol": "KRX:005930",
+   "buys": [
+    {
+     "left": "rsi14",
+     "operator": "lte",
+     "right": 35,
+     "of": ""
+    },
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma60",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "rsi14",
+     "operator": "gte",
+     "right": 70,
+     "of": ""
+    }
+   ],
+   "trail": "0.08",
+   "wait": 3,
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": [
+   "종가가 60일 이동평균선보다 높을 때로 사는 조건을 바꿔줘, RSI(14)가 35 이하일 때로 사는 조건을 바꿔줘"
+  ]
+ },
+ {
+  "text": "둘중하나만 돼도 사는거 말구 둘다 맞을때만 사게해줘",
+  "base": "either",
+  "rule": {
+   "symbol": "KRX:000660",
+   "buys": [
+    {
+     "left": "rsi14",
+     "operator": "lte",
+     "right": 30,
+     "of": ""
+    },
+    {
+     "left": "down4",
+     "operator": "gte",
+     "right": 1,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "profit": "0.1",
+   "wait": 3,
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": [
+   "모든 조건이 맞을 때만 사게 바꿔줘"
+  ]
+ },
+ {
+  "text": "5 20 크로스 너무 자주뜸;; 10일 60일로 바꿔 글고 손절 5퍼",
+  "base": "cross",
+  "rule": {
+   "symbol": "KRX:005930",
+   "buys": [
+    {
+     "left": "sma10",
+     "operator": "crosses_above",
+     "right": "sma60",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "sma10",
+     "operator": "crosses_below",
+     "right": "sma60",
+     "of": ""
+    }
+   ],
+   "stop": "0.05",
+   "wait": 3,
+   "size": "0.15",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "거래량 2배 터지거나 20일선 위거나 하나만 맞아도 매수되게 ㄱㄱ",
+  "base": "volume",
+  "rule": {
+   "symbol": "KRX:005380",
+   "buys": [
+    {
+     "left": "volume/20",
+     "operator": "gte",
+     "right": 2,
+     "of": ""
+    },
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma20",
+     "of": ""
+    }
+   ],
+   "how": "any",
+   "sells": [
+    {
+     "left": "close",
+     "operator": "lt",
+     "right": "sma20",
+     "of": ""
+    }
+   ],
+   "stop": "0.07",
+   "wait": 3,
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": [
+   "거래량이 직전 20일 평균의 2배 이상일 때 사게 해줘, 종가가 20일 이동평균선보다 높을 때 사게 해줘, 하나만 맞아도 사게 바꿔줘"
+  ]
+ },
+ {
+  "text": "볼밴 상단까지 안기다릴래 20일선 닿으면 걍 팔아줘",
+  "base": "bands",
+  "rule": {
+   "symbol": "NASDAQ:AAPL",
+   "buys": [
+    {
+     "left": "close",
+     "operator": "lte",
+     "right": "bollinger_lower20",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "close",
+     "operator": "gte",
+     "right": "sma20",
+     "of": ""
+    }
+   ],
+   "wait": 3,
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "이평선 이거 좀 더 잘맞는 기간으로 알아서 바꿔주면 안됨?",
+  "base": "hold-stops",
+  "rule": null,
+  "said_back": []
+ },
+ {
+  "text": "카카오 새로하나 만들어줘 20일선이 60일선 뚫고 올라가거나 rsi30이하면 사고 데드크로스나면 팔기",
+  "base": null,
+  "rule": {
+   "symbol": "KRX:035720",
+   "buys": [
+    {
+     "left": "sma20",
+     "operator": "crosses_above",
+     "right": "sma60",
+     "of": ""
+    },
+    {
+     "left": "rsi14",
+     "operator": "lte",
+     "right": 30,
+     "of": ""
+    }
+   ],
+   "how": "any",
+   "sells": [
+    {
+     "left": "sma20",
+     "operator": "crosses_below",
+     "right": "sma60",
+     "of": ""
+    }
+   ],
+   "wait": 3,
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "코스피200이 200일선 위에 있을때만 사게해줘 글고 손절도 6퍼 ㄱ",
+  "base": "rsi-trend",
+  "rule": {
+   "symbol": "KRX:005930",
+   "buys": [
+    {
+     "left": "rsi14",
+     "operator": "lte",
+     "right": 40,
+     "of": ""
+    },
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma200",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "only": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma200",
+     "of": "KRX:069500"
+    }
+   ],
+   "sells": [
+    {
+     "left": "rsi14",
+     "operator": "gte",
+     "right": 70,
+     "of": ""
+    }
+   ],
+   "stop": "0.06",
+   "trail": "0.08",
+   "wait": 3,
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "시장필터 s&p말고 나스닥100으로 바꿔주세요 200일선 기준은 그대로요",
+  "base": "steps",
+  "rule": {
+   "symbol": "NASDAQ:NVDA",
+   "buys": [
+    {
+     "left": "drawdown_pct20",
+     "operator": "lte",
+     "right": -0.05,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "only": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma200",
+     "of": "NASDAQ:QQQ"
+    }
+   ],
+   "stop": "0.07",
+   "wait": 3,
+   "size": "0.2",
+   "steps": [
+    "0.05",
+    "0.3"
+   ],
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": [
+   "나스닥100이 200일선 위일 때만 사게 해줘"
+  ]
+ },
+ {
+  "text": "이거 테슬라말고 엔비댜로 돌려줘 아 그리고 주문은 넣지말고 알림만",
+  "base": "breakout",
+  "rule": {
+   "symbol": "NASDAQ:NVDA",
+   "buys": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "donchian_high20",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "close",
+     "operator": "lt",
+     "right": "donchian_low10",
+     "of": ""
+    }
+   ],
+   "trail": "0.07",
+   "wait": 3,
+   "size": "0.05",
+   "order": "market",
+   "policy": "DRY_RUN"
+  },
+  "said_back": [
+   "엔비디아 주식으로 바꿔줘, 신호만 보내줘"
+  ]
+ },
+ {
+  "text": "똑같은 조건으로 종목만 구글로바꿔조",
+  "base": "bands",
+  "rule": {
+   "symbol": "NASDAQ:GOOGL",
+   "buys": [
+    {
+     "left": "close",
+     "operator": "lte",
+     "right": "bollinger_lower20",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "close",
+     "operator": "gte",
+     "right": "bollinger_upper20",
+     "of": ""
+    }
+   ],
+   "wait": 3,
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": [
+   "구글 주식으로 바꿔줘"
+  ]
+ },
+ {
+  "text": "미장 분위기도 보고싶음.. SPY가 200일선 위일때만 매수되게 ㄱㄱ",
+  "base": "hold-stops",
+  "rule": {
+   "symbol": "KRX:069500",
+   "buys": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma150",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "only": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma200",
+     "of": "AMEX:SPY"
+    }
+   ],
+   "sells": [
+    {
+     "left": "close",
+     "operator": "lte",
+     "right": "sma150",
+     "of": ""
+    }
+   ],
+   "stop": "0.05",
+   "profit": "0.12",
+   "wait": 3,
+   "size": "0.1",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "요즘 장이 너무 불안한데 좀 안전하게 알아서 손봐줄수있어?",
+  "base": "macd",
+  "rule": null,
+  "said_back": []
+ },
+ {
+  "text": "손절은 아예 없애고 근데 -6퍼 되면 무조건 팔리게 해놔",
+  "base": "dip",
+  "rule": null,
+  "said_back": []
+ },
+ {
+  "text": "카카오 rsi 35밑이면 사고 65넘으면 파는거 하나 만들어줘여 코스피200이 200일선 위일때만! 주문말고 알람만 받을래",
+  "base": null,
+  "rule": {
+   "symbol": "KRX:035720",
+   "buys": [
+    {
+     "left": "rsi14",
+     "operator": "lt",
+     "right": 35,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "only": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma200",
+     "of": "KRX:069500"
+    }
+   ],
+   "sells": [
+    {
+     "left": "rsi14",
+     "operator": "gt",
+     "right": 65,
+     "of": ""
+    }
+   ],
+   "size": "0.2",
+   "order": "market",
+   "policy": "DRY_RUN"
+  },
+  "said_back": []
+ },
+ {
+  "text": "삼전 rsi 32밑으로 오면 줍줍하고 65넘으면 던져줘 손절은 -6",
+  "base": null,
+  "rule": {
+   "symbol": "KRX:005930",
+   "buys": [
+    {
+     "left": "rsi14",
+     "operator": "lte",
+     "right": 32,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "rsi14",
+     "operator": "gte",
+     "right": 65,
+     "of": ""
+    }
+   ],
+   "stop": "0.06",
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": [
+   "삼성전자 RSI(14)가 32 이하일 때 매수, RSI(14)가 65 이상일 때 매도, 손절 6%"
+  ]
+ },
+ {
+  "text": "하닉 20일 신고가 뚫으면 타고 10일 저가 깨면 나올래요. 근데 코스피200이 200일선 위일때만 사주세요",
+  "base": null,
+  "rule": {
+   "symbol": "KRX:000660",
+   "buys": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "donchian_high20",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "only": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma200",
+     "of": "KRX:069500"
+    }
+   ],
+   "sells": [
+    {
+     "left": "close",
+     "operator": "lt",
+     "right": "donchian_low10",
+     "of": ""
+    }
+   ],
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "테슬라 거래량 평소 3배터지면서 하루에 5프로이상 오른날 들어가자 고점서 10프로 밀리면 정리 비중은 10퍼만",
+  "base": null,
+  "rule": {
+   "symbol": "NASDAQ:TSLA",
+   "buys": [
+    {
+     "left": "volume/20",
+     "operator": "gte",
+     "right": 3,
+     "of": ""
+    },
+    {
+     "left": "change",
+     "operator": "gte",
+     "right": 0.05,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "trail": "0.1",
+   "size": "0.1",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "네이버 120일선위에 잇을땐 들고가고 아래로가면 팔아 지정가로ㅇㅇ",
+  "base": null,
+  "rule": {
+   "symbol": "KRX:035420",
+   "buys": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma120",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "close",
+     "operator": "lte",
+     "right": "sma120",
+     "of": ""
+    }
+   ],
+   "size": "0.2",
+   "order": "limit",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": [
+   "네이버 종가가 120일 이동평균선보다 높을 때 매수, 종가가 120일 이동평균선보다 낮을 때 매도, 지정가"
+  ]
+ },
+ {
+  "text": "엔비디아 20일고점대비 10퍼 빠지면 10주만 삿다가 20퍼 먹으면 익절, 8퍼 물리면 손절ㄱ",
+  "base": null,
+  "rule": {
+   "symbol": "NASDAQ:NVDA",
+   "buys": [
+    {
+     "left": "drawdown_pct20",
+     "operator": "lte",
+     "right": -0.1,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "stop": "0.08",
+   "profit": "0.2",
+   "size": "0.2",
+   "shares": "10",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "애플 볼밴 하단 닿거나 rsi30이하면 매수신호 주고 상단 가면 매도. 실주문은 말고 일단 모의로만 돌려봐",
+  "base": null,
+  "rule": {
+   "symbol": "NASDAQ:AAPL",
+   "buys": [
+    {
+     "left": "close",
+     "operator": "lte",
+     "right": "bollinger_lower20",
+     "of": ""
+    },
+    {
+     "left": "rsi14",
+     "operator": "lte",
+     "right": 30,
+     "of": ""
+    }
+   ],
+   "how": "any",
+   "sells": [
+    {
+     "left": "close",
+     "operator": "gte",
+     "right": "bollinger_upper20",
+     "of": ""
+    }
+   ],
+   "size": "0.2",
+   "order": "market",
+   "policy": "DRY_RUN"
+  },
+  "said_back": []
+ },
+ {
+  "text": "마소 알에스아이 35아래면 사주시구 10프로 오르면 절반만 팔아주세여 손절5프로요",
+  "base": null,
+  "rule": null,
+  "said_back": []
+ },
+ {
+  "text": "카카오 3일내리 빠지면 한번 사봐 4퍼 익절 3퍼손절 짧게치고 나오게",
+  "base": null,
+  "rule": {
+   "symbol": "KRX:035720",
+   "buys": [
+    {
+     "left": "down3",
+     "operator": "gte",
+     "right": 1,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "stop": "0.03",
+   "profit": "0.04",
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": [
+   "카카오 종가가 3거래일 연속 떨어졌을 때 매수, 익절 4%, 손절 3%"
+  ]
+ },
+ {
+  "text": "손절 5프로는 너무 빡빡한듯 7프로로 늘려주고 익절은 걍 없애줘 비중도 20퍼로 ㄱㄱ",
+  "base": "hold-stops",
+  "rule": {
+   "symbol": "KRX:069500",
+   "buys": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma150",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "close",
+     "operator": "lte",
+     "right": "sma150",
+     "of": ""
+    }
+   ],
+   "stop": "0.07",
+   "wait": 3,
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": [
+   "손절 7%로 바꿔줘, 익절만 없애줘, 비중을 20%로 바꿔줘"
+  ]
+ },
+ {
+  "text": "하닉 이거 rsi 25 밑에서 사는걸로 바꾸고요, 파는건 65만 돼도 팔게요. 그리고 코스피200이 200일선 위일때만 사주세요~",
+  "base": "rsi",
+  "rule": {
+   "symbol": "KRX:000660",
+   "buys": [
+    {
+     "left": "rsi14",
+     "operator": "lte",
+     "right": 25,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "only": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma200",
+     "of": "KRX:069500"
+    }
+   ],
+   "sells": [
+    {
+     "left": "rsi14",
+     "operator": "gte",
+     "right": 65,
+     "of": ""
+    }
+   ],
+   "stop": "0.05",
+   "wait": 3,
+   "size": "0.1",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "테슬라 돌파매매 거래량 평소2배 이상 터질때만 사게 조건추가하고 트레일링은 10퍼로 넓혀조 7은 맨날 털림ㅠ",
+  "base": "breakout",
+  "rule": {
+   "symbol": "NASDAQ:TSLA",
+   "buys": [
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "donchian_high20",
+     "of": ""
+    },
+    {
+     "left": "volume/20",
+     "operator": "gte",
+     "right": 2,
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "close",
+     "operator": "lt",
+     "right": "donchian_low10",
+     "of": ""
+    }
+   ],
+   "trail": "0.1",
+   "wait": 3,
+   "size": "0.05",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "이거 삼전말고 sk하이닉스로 돌려주고 20일선 대신 60일선으로 크로스 봐줘 글고 손절5%도 걸어놔",
+  "base": "cross",
+  "rule": {
+   "symbol": "KRX:000660",
+   "buys": [
+    {
+     "left": "sma5",
+     "operator": "crosses_above",
+     "right": "sma60",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "sells": [
+    {
+     "left": "sma5",
+     "operator": "crosses_below",
+     "right": "sma60",
+     "of": ""
+    }
+   ],
+   "stop": "0.05",
+   "wait": 3,
+   "size": "0.15",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "카카오 새로 하나 짜줘 rsi35이하거나 볼밴하단 닿으면 사고 8퍼 먹으면 팔고 -4퍼면 손절",
+  "base": null,
+  "rule": {
+   "symbol": "KRX:035720",
+   "buys": [
+    {
+     "left": "rsi14",
+     "operator": "lte",
+     "right": 35,
+     "of": ""
+    },
+    {
+     "left": "close",
+     "operator": "lte",
+     "right": "bollinger_lower20",
+     "of": ""
+    }
+   ],
+   "how": "any",
+   "stop": "0.04",
+   "profit": "0.08",
+   "wait": 3,
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "엔비디아 15프로 오르면 다 팔지말고 절반만 팔아주고.. 손절은 8프로로 바꿔줄래?",
+  "base": "dip",
+  "rule": null,
+  "said_back": []
+ },
+ {
+  "text": "20일선 깨지면 파는거 빼버려 대신 고점에서 10프로 빠지면 팔게 해주고 주문은 지정가로",
+  "base": "volume",
+  "rule": {
+   "symbol": "KRX:005380",
+   "buys": [
+    {
+     "left": "volume/20",
+     "operator": "gte",
+     "right": 2,
+     "of": ""
+    },
+    {
+     "left": "close",
+     "operator": "gt",
+     "right": "sma20",
+     "of": ""
+    }
+   ],
+   "how": "all",
+   "stop": "0.07",
+   "trail": "0.1",
+   "wait": 3,
+   "size": "0.2",
+   "order": "limit",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": []
+ },
+ {
+  "text": "하이닉스 5일선이 20일선 골든크로스 할때도 사줘여 그리구 손절없으니까 불안해서 6퍼 손절 넣어주세여",
+  "base": "either",
+  "rule": {
+   "symbol": "KRX:000660",
+   "buys": [
+    {
+     "left": "rsi14",
+     "operator": "lte",
+     "right": 30,
+     "of": ""
+    },
+    {
+     "left": "down4",
+     "operator": "gte",
+     "right": 1,
+     "of": ""
+    },
+    {
+     "left": "sma5",
+     "operator": "crosses_above",
+     "right": "sma20",
+     "of": ""
+    }
+   ],
+   "how": "any",
+   "stop": "0.06",
+   "profit": "0.1",
+   "wait": 3,
+   "size": "0.2",
+   "order": "market",
+   "policy": "APPROVAL_REQUIRED"
+  },
+  "said_back": [
+   "5일 이동평균선이 20일 이동평균선을 위로 뚫을 때도 사게 해줘, 손절 6%로 바꿔줘"
+  ]
+ }
+]

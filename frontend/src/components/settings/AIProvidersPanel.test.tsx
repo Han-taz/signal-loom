@@ -6,6 +6,7 @@ import { AIProvidersPanel } from "@/components/settings/AIProvidersPanel";
 import { I18nProvider } from "@/design-system/i18n";
 import { ThemeProvider } from "@/design-system/theme-provider";
 import { SignalLoomApiClient } from "@/lib/api";
+import { fakeClient } from "@/test/fake-server";
 
 afterEach(() => {
   cleanup();
@@ -131,19 +132,20 @@ describe("AIProvidersPanel pre-save connection test & Codex OAuth flow", () => {
     });
 
     renderPanel(client);
+    await user.click(await screen.findByTestId("open-provider-openai"));
     const keyInput = await screen.findByTestId("input-apikey-openai");
     const testBtn = screen.getByTestId("test-provider-openai");
     const saveBtn = screen.getByTestId("save-provider-openai");
 
-    expect(saveBtn).toHaveAttribute("aria-disabled", "true");
+    expect(saveBtn).toBeDisabled();
 
     // 1. Typing a bad key enables Test, NOT Save
     await user.type(keyInput, "sk-bad-key");
-    expect(testBtn).not.toHaveAttribute("aria-disabled", "true");
-    expect(saveBtn).toHaveAttribute("aria-disabled", "true");
+    expect(testBtn).toBeEnabled();
+    expect(saveBtn).toBeDisabled();
     await user.click(testBtn);
     expect(await screen.findByRole("alert")).toHaveTextContent("Invalid API key");
-    expect(saveBtn).toHaveAttribute("aria-disabled", "true");
+    expect(saveBtn).toBeDisabled();
     await user.click(saveBtn);
     expect(savedBodies).toHaveLength(0);
 
@@ -152,11 +154,11 @@ describe("AIProvidersPanel pre-save connection test & Codex OAuth flow", () => {
     await user.type(keyInput, "sk-good-key");
     await user.click(testBtn);
     expect(await screen.findByTestId("test-ok-openai")).toHaveTextContent("openai/gpt-4o-mini");
-    expect(saveBtn).not.toHaveAttribute("aria-disabled", "true");
+    expect(saveBtn).toBeEnabled();
 
     // 3. Editing the key after passing Test MUST re-disable Save until re-tested
     await user.type(keyInput, "x");
-    expect(saveBtn).toHaveAttribute("aria-disabled", "true");
+    expect(saveBtn).toBeDisabled();
 
     // 4. Re-test & register saves credentials and refreshes connected models
     await user.click(testBtn);
@@ -164,7 +166,30 @@ describe("AIProvidersPanel pre-save connection test & Codex OAuth flow", () => {
     await user.click(saveBtn);
     await waitFor(() => expect(savedBodies).toHaveLength(1));
     expect(savedBodies[0]).toEqual({ api_key: "sk-good-keyx" });
-    expect(screen.getByTestId("ai-default-model-select")).toHaveTextContent("OpenAI · GPT-4o Mini");
+    await waitFor(() => expect(screen.getByTestId("ai-default-model-select")).toHaveTextContent("OpenAI · GPT-4o Mini"));
+  });
+
+  it("asks for the key again before a stored one could go to a new address", async () => {
+    const user = userEvent.setup();
+    const { client, sent } = fakeClient((path) => path.startsWith("/ai/providers") ? baseProviders(true) : undefined);
+    renderPanel(client);
+    await user.click(await screen.findByTestId("open-provider-openai"));
+    fireEvent.change(screen.getByTestId("input-baseurl-openai"), { target: { value: "https://other.example/v1" } });
+    expect(screen.getByRole("note")).toHaveTextContent("키도 다시 넣어야 합니다");
+    expect(screen.getByTestId("test-provider-openai")).toBeDisabled();
+    expect(sent("/ai/providers/openai/test")).toHaveLength(0);
+  });
+
+  it("disconnects only after a confirmation", async () => {
+    const user = userEvent.setup();
+    const { client, calls } = fakeClient((path, init) => init?.method === "PUT" ? baseProviders(false).providers[1] : path.startsWith("/ai/providers") ? baseProviders(true) : undefined);
+    const removals = () => calls.filter(({ method }) => method === "PUT").map(({ body }) => body);
+    renderPanel(client);
+    await user.click(await screen.findByTestId("open-provider-openai"));
+    await user.click(screen.getByTestId("clear-provider-openai"));
+    expect(removals()).toEqual([]);
+    await user.click(await screen.findByTestId("confirm-dialog-confirm"));
+    await waitFor(() => expect(removals()).toEqual([{ api_key: "" }]));
   });
 
   it("starts Codex OAuth device sign-in and shows user code + verification link", async () => {
@@ -190,6 +215,7 @@ describe("AIProvidersPanel pre-save connection test & Codex OAuth flow", () => {
     });
 
     renderPanel(client);
+    await user.click(await screen.findByTestId("open-provider-codex"));
     const signInBtn = await screen.findByTestId("codex-signin-btn");
     await user.click(signInBtn);
     expect(await screen.findByTestId("codex-user-code")).toHaveTextContent("ZXCV-9876");
@@ -235,16 +261,17 @@ describe("AIProvidersPanel pre-save connection test & Codex OAuth flow", () => {
     });
 
     renderPanel(client);
+    await user.click(await screen.findByTestId("open-provider-ollama"));
     const urlInput = await screen.findByTestId("input-baseurl-ollama");
     const testBtn = screen.getByTestId("test-provider-ollama");
     const saveBtn = screen.getByTestId("save-provider-ollama");
 
     // Save requires connection test first even for local server
-    expect(saveBtn).toHaveAttribute("aria-disabled", "true");
+    expect(saveBtn).toBeDisabled();
     fireEvent.change(urlInput, { target: { value: "http://192.168.1.50:11434" } });
     await user.click(testBtn);
     expect(await screen.findByTestId("test-ok-ollama")).toHaveTextContent("ollama/qwen3:32b");
-    expect(saveBtn).not.toHaveAttribute("aria-disabled", "true");
+    expect(saveBtn).toBeEnabled();
 
     await user.click(saveBtn);
     await waitFor(() => expect(savedBodies).toHaveLength(1));

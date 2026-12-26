@@ -1,0 +1,12 @@
+{
+ "tr_id": "VTTS3035R",
+ "tr_cont": "E",
+ "body": {
+  "ctx_area_fk200": "                                                                                                                                                                                                        ",
+  "ctx_area_nk200": "                                                                                                                                                                                                        ",
+  "output": [],
+  "rt_cd": "0",
+  "msg_cd": "70070000",
+  "msg1": "모의투자 조회할 내역(자료)이 없습니다."
+ }
+}

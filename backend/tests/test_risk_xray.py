@@ -44,6 +44,7 @@ from app.engine.xray_models import (
 from app.engine.xray_scenarios import STRESS_SCENARIOS, evaluate_stress_scenarios
 from app.main import create_app
 from app.notifications.base import AlertEvent, AlertSeverity
+from tests.bar_seed import seed_daily_bars
 
 NOW = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
 
@@ -318,7 +319,7 @@ async def test_cross_border_theme_aggregation_and_decimal_pearson_alignment(tmp_
                 tig_price = (tig_price * (Decimal("1") + r)).quantize(Decimal("0.0001"))
                 bars.append((tiger, kr_d.isoformat(), datetime(kr_d.year, kr_d.month, kr_d.day, 6, 30, tzinfo=UTC), tig_price, tig_price, tig_price, tig_price, 1000))
 
-        await store.upsert_daily_bars(bars, fetched_at_utc=NOW)
+        await seed_daily_bars(store, bars, fetched_at_utc=NOW)
 
         rm = RiskManager(_default_risk_config())
         xray = RiskXRayService(store=store, risk_manager=rm)

@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import type { Locale } from "@/design-system/i18n";
-import { compactDecimal, decimalSign, formatMoney, parseScaled, percent, ratio } from "@/lib/format";
+import { compactDecimal, decimalSign, formatAmount, parseScaled, percent, ratio } from "@/lib/format";
 import { DecimalStringSchema, SymbolSchema, type Currency, type SymbolId } from "@/lib/schemas";
 import type { BacktestFillTiming, OHLCVBar, SimulatedFill, WorkflowGraph, WorkflowNodeSpec } from "@/lib/workflow-schemas";
 
@@ -51,7 +51,7 @@ const fraction = positive.pipe(z.string().refine((raw) => {
 const sizeSchema = z.object({
   sizing_mode: z.enum(["fixed_qty", "percent_of_equity"]).default("percent_of_equity"),
   equity_fraction: fraction.nullish(), fixed_quantity: positive.nullish(),
-  exit_on_bearish: z.boolean().default(true), signal_node_id: z.string().nullish(),
+  exit_on_bearish: z.boolean().default(true), own_shares_only: z.boolean().default(true), signal_node_id: z.string().nullish(),
 });
 
 export interface PlainRules {
@@ -249,7 +249,9 @@ export function translateStrategy(graph: WorkflowGraph | null, locale: Locale): 
       ? (ko ? `${entry} AI(${aiLabel})가 동의할 때 사요.` : `Buy when the ${entry} and AI (${aiLabel}) confirms.`)
       : (ko ? `${entry} 사요.` : `Buy when the ${entry}.`)
     : (ko ? "자동으로 사지 않아요." : "No automatic purchase.");
-  const sell = exit ? (ko ? `${exit} 보유분을 모두 팔아요.` : `Sell all when the ${exit}.`) : (ko ? "자동으로 팔지 않아요." : "No automatic sale.");
+  const sell = exit ? sizeConfig.own_shares_only
+    ? (ko ? `${exit} 이 전략이 산 주식을 모두 팔아요.` : `Sell all shares this strategy bought when the ${exit}.`)
+    : (ko ? `${exit} 직접 산 주식까지 모두 팔아요.` : `Sell the whole position, including your own purchases, when the ${exit}.`) : (ko ? "자동으로 팔지 않아요." : "No automatic sale.");
   const indicators = [...(left ? [left] : []), ...(right ? [right] : [])];
   const primaryInd = left?.indicator ?? right?.indicator;
   const horizon = Math.max(...indicators.map(({ period }) => period));
@@ -307,8 +309,7 @@ export function signalEvidence(rules: PlainRules, bars: OHLCVBar[], fill: Pick<S
     let value: string;
     if (indicator === "sma") {
       const average = ratio(units.reduce((sum, price) => sum + price, 0n), BigInt(period) * 10n ** BigInt(scale));
-      value = formatMoney(average, currency);
-      if (ko) value = value.replace(" KRW", "원");
+      value = formatAmount(average, currency, ko ? "ko" : "en");
     } else if (indicator === "momentum_pct" && units[0]! > 0n) {
       value = percent(ratio(units[period]! - units[0]!, units[0]!));
     } else return null;

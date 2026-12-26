@@ -6,7 +6,8 @@ without relying on LLM or agent self-review (see docs/verification.md):
 
 1. B.1: Only backend/app/engine/execution.py may call .submit_order() / .cancel_order().
 2. B.2: Reject naive datetime.now() (without tz) and datetime.utcnow() in backend/app/.
-3. G.6: Reject `float` annotations on financial fields in domain/engine/brokers/db.
+3. G.6: Reject `float` annotations on financial fields in FINANCIAL_DIRS, any float outside
+   the computation files in backend/app/quant/, and imports of app.quant from order code.
 4. G.8: Reject bare `# type: ignore`, bare `# noqa`, and `@ts-ignore` suppressions.
 """
 
@@ -35,6 +36,7 @@ FINANCIAL_DIRS = {
     "shadow",
     "radar",
     "market",
+    "quant",
 }
 FINANCIAL_TOKENS = {
     "price",
@@ -51,7 +53,27 @@ FINANCIAL_TOKENS = {
     "weight",
     "commission",
     "slippage",
+    "prices",
+    "quantities",
+    "amounts",
+    "notionals",
+    "fees",
+    "taxes",
+    "balances",
+    "costs",
+    "weights",
+    "commissions",
 }
+# Statistics are floats inside these files and leave them only as rounded Decimals.
+QUANT_FLOAT_FILES = {
+    Path("backend/app/quant") / name
+    for name in ("returns.py", "stats.py", "trust.py", "portfolio.py", "random_picks.py")
+}
+# Code that can reach an order must not read a float-derived statistic.
+QUANT_FREE_DIRS = {"workflow", "engine", "scheduler", "shadow", "brokers"}
+
+# Modules that act on model output, web text, or a timer, and so must have no path to an order.
+ORDER_FREE_DIRS = {"copilot", "search", "watch"}
 
 BARE_TYPE_IGNORE_RE = re.compile(r"#\s*type:\s*ignore(?:\s|$)(?!\[)")
 BARE_NOQA_RE = re.compile(r"#\s*noqa(?:\s|$)(?!:)")
@@ -77,6 +99,20 @@ def annotation_uses_float(node: ast.AST | None) -> bool:
     return False
 
 
+def imported_modules(node: ast.AST, rel: Path) -> list[str]:
+    """Absolute names an import statement can bind, with relative imports resolved."""
+    if isinstance(node, ast.Import):
+        return [alias.name for alias in node.names]
+    if not isinstance(node, ast.ImportFrom):
+        return []
+    base = node.module or ""
+    if node.level:
+        package = rel.parent.parts[1:]  # drop the leading "backend"
+        parents = package[: len(package) - node.level + 1]
+        base = ".".join([*parents, *([node.module] if node.module else [])])
+    return [base, *(f"{base}.{alias.name}" for alias in node.names)]
+
+
 def check_python_file(root: Path, path: Path, violations: list[str]) -> None:
     rel = path.relative_to(root)
     source = path.read_text(encoding="utf-8")
@@ -99,9 +135,33 @@ def check_python_file(root: Path, path: Path, violations: list[str]) -> None:
 
     in_financial_area = len(rel.parts) >= 3 and rel.parts[2] in FINANCIAL_DIRS
     in_shadow_dir = len(rel.parts) >= 3 and rel.parts[2] == "shadow"
-    in_copilot_dir = len(rel.parts) >= 3 and rel.parts[2] == "copilot"
+    in_order_free_dir = len(rel.parts) >= 3 and rel.parts[2] in ORDER_FREE_DIRS
+
+    in_quant_free_dir = len(rel.parts) >= 3 and rel.parts[2] in QUANT_FREE_DIRS
+    float_banned = (
+        len(rel.parts) >= 3
+        and rel.parts[2] == "quant"
+        and rel not in QUANT_FLOAT_FILES
+    )
 
     for node in ast.walk(tree):
+        # G.6: float statistics stay inside the quant computation files
+        if float_banned and (
+            isinstance(node, ast.Name)
+            and node.id == "float"
+            or isinstance(node, ast.Constant)
+            and isinstance(node.value, float)
+        ):
+            violations.append(
+                f"[G.6] {rel}:{node.lineno}: float is allowed only in the quant computation files"
+            )
+        if in_quant_free_dir and any(
+            name == "app.quant" or name.startswith("app.quant.")
+            for name in imported_modules(node, rel)
+        ):
+            violations.append(
+                f"[G.6] {rel}:{node.lineno}: order code must not import app.quant statistics"
+            )
         # Shadow Arena structural isolation: must NEVER import KISAdapter / app.brokers.kis
         if in_shadow_dir:
             if (
@@ -118,8 +178,8 @@ def check_python_file(root: Path, path: Path, violations: list[str]) -> None:
                         violations.append(
                             f"[B.1] {rel}:{node.lineno}: shadow module must not import KIS broker adapter ({alias.name})"
                         )
-        # Copilot structural isolation: must NEVER import broker adapters, execution engine, or scheduler
-        if in_copilot_dir:
+        # These modules must NEVER import broker adapters, the execution engine, or the scheduler
+        if in_order_free_dir:
             forbidden_prefixes = ("app.brokers", "app.engine.execution", "app.scheduler")
             if (
                 isinstance(node, ast.ImportFrom)
@@ -127,13 +187,13 @@ def check_python_file(root: Path, path: Path, violations: list[str]) -> None:
                 and node.module.startswith(forbidden_prefixes)
             ):
                 violations.append(
-                    f"[B.1] {rel}:{node.lineno}: copilot module must not import trading/execution module ({node.module})"
+                    f"[B.1] {rel}:{node.lineno}: {rel.parts[2]} module must not import trading/execution module ({node.module})"
                 )
             elif isinstance(node, ast.Import):
                 for alias in node.names:
                     if alias.name.startswith(forbidden_prefixes):
                         violations.append(
-                            f"[B.1] {rel}:{node.lineno}: copilot module must not import trading/execution module ({alias.name})"
+                            f"[B.1] {rel}:{node.lineno}: {rel.parts[2]} module must not import trading/execution module ({alias.name})"
                         )
         # B.1: Direct broker order calls outside ExecutionEngine
         if (

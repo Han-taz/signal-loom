@@ -1,4 +1,4 @@
-"""Standalone FastAPI router for Strategy DNA compilation, refinement, and 120-day robustness verification."""
+"""Standalone FastAPI router for Strategy DNA compilation and 120-day robustness verification."""
 
 from __future__ import annotations
 
@@ -11,14 +11,19 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.routes import AppContainer, get_container
 from app.backtest.models import BacktestConfig
-from app.backtest.robustness import RobustnessReport, evaluate_strategy_robustness
+from app.backtest.robustness import (
+    EVALUATED_BARS,
+    RobustnessReport,
+    evaluate_strategy_robustness,
+    settled_warmup,
+)
+from app.copilot.rephrase import rephrase
 from app.domain.models import Currency, Symbol
-from app.workflow.compiler import compute_required_warmup
 from app.workflow.dna_parser import (
     StrategyDnaCompileRequest,
     StrategyDnaCompileResponse,
-    StrategyDnaRefineRequest,
-    StrategyDNAService,
+    StrategyDnaPresetSuggestion,
+    compile_sentence,
 )
 from app.workflow.models import OHLCVBar
 from app.workflow.strategy_spec import StrategySpec
@@ -96,35 +101,21 @@ async def compile_strategy_dna(
     body: StrategyDnaCompileRequest,
     container: AppContainer = Depends(get_container),  # noqa: B008
 ) -> StrategyDnaCompileResponse:
-    service = StrategyDNAService(
-        llm=container.llm,
-        default_model=container.llm_default_model,
-    )
+    """Build the sentence with the rules. For one they do not read whole, a model proposes others."""
     try:
-        return await service.compile(body)
+        built = compile_sentence(body.prompt)
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=str(exc),
-        ) from exc
-
-
-@router.post("/refine", response_model=StrategyDnaCompileResponse)
-async def refine_strategy_dna(
-    body: StrategyDnaRefineRequest,
-    container: AppContainer = Depends(get_container),  # noqa: B008
-) -> StrategyDnaCompileResponse:
-    service = StrategyDNAService(
-        llm=container.llm,
-        default_model=container.llm_default_model,
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+    if built.understanding is None or (built.graph is not None and not built.understanding.not_understood):
+        return built
+    found = await rephrase(
+        container.llm, body.prompt, base=None, model=body.model or container.llm_default_model or None, ko=True
     )
-    try:
-        return await service.refine(body)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=str(exc),
-        ) from exc
+    if found is None or not found.sentences:
+        return built
+    label = {"same": "이렇게 이해했습니다", "close": "뜻이 가까운 문장", "choice": "예시"}[found.kind]
+    sentences = tuple(StrategyDnaPresetSuggestion(label_ko=label, prompt=s) for s in found.sentences)
+    return built.model_copy(update={"suggestions": sentences})
 
 
 @router.post("/verify", response_model=RobustnessReport)
@@ -133,8 +124,7 @@ async def verify_strategy_dna(
     container: AppContainer = Depends(get_container),  # noqa: B008
 ) -> RobustnessReport:
     spec = body.spec
-    warmup = compute_required_warmup(spec)
-    fetch_limit = min(365, 120 + warmup)
+    fetch_limit = min(365, EVALUATED_BARS + settled_warmup(spec))
 
     bars_by_symbol: dict[Symbol, list[OHLCVBar]] = {}
     resolved_source: Literal["broker", "cache", "sample"] = body.data_source or "broker"

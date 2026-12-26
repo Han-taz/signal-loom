@@ -38,6 +38,8 @@ from app.workflow import (
 from app.workflow.llm import LLMDecision
 from app.workflow.models import MAX_WORKFLOW_NODES
 from app.workflow.nodes import (
+    ConditionFilterConfig,
+    ConditionFilterNode,
     compute_ema_series,
     compute_momentum_series,
     compute_rsi_series,
@@ -261,6 +263,7 @@ async def test_sma_crossover_workflow_emits_exact_buy_order_intent() -> None:
                     "signal_node_id": "signal",
                     "sizing_mode": "percent_of_equity",
                     "equity_fraction": "0.50",
+                    "own_shares_only": False,
                 },
             ),
             WorkflowNodeSpec(
@@ -354,6 +357,7 @@ async def test_rebalance_allocator_emits_sell_before_buy_and_rejects_overweight_
                 config={
                     "target_weights": {"NASDAQ:AAPL": "0.50", "NASDAQ:MSFT": "0.50"},
                     "drift_threshold": "0.05",
+                    "own_shares_only": False,
                 },
             ),
         ),
@@ -534,6 +538,7 @@ async def test_ai_signal_node_deterministic_in_backtest_and_fail_closed_in_paper
                     "signal_node_id": "ai",
                     "sizing_mode": "fixed_qty",
                     "fixed_quantity": "2",
+                    "own_shares_only": False,
                 },
             ),
             WorkflowNodeSpec(
@@ -823,7 +828,7 @@ async def test_turtle_donchian_breakout_and_bollinger_dag_execution() -> None:
                     "else_direction": "bearish",
                 },
             ),
-            WorkflowNodeSpec(id="sizer", type="position_sizer", config={"signal_node_id": "signal", "sizing_mode": "fixed_qty", "fixed_quantity": "3"}),
+            WorkflowNodeSpec(id="sizer", type="position_sizer", config={"signal_node_id": "signal", "sizing_mode": "fixed_qty", "fixed_quantity": "3", "own_shares_only": False}),
             WorkflowNodeSpec(id="intent", type="order_intent", config={"source_node_id": "sizer", "order_kind": "limit"}),
         ),
         edges=(
@@ -847,3 +852,35 @@ async def test_turtle_donchian_breakout_and_bollinger_dag_execution() -> None:
     assert len(res.intents) == 1
     assert res.intents[0].symbol == sym
     assert res.intents[0].quantity == Decimal("3")
+
+
+@pytest.mark.parametrize(
+    ("note", "said"),
+    [
+        ("", "sma(3) 120 gt 100"),
+        ("entry[0]: sma(200) gt", "sma(3) 120 gt 100"),
+        ("exit: rsi(14) gte", "sma(3) 120 gt 100"),
+        ("my own note", "my own note"),
+    ],
+)
+async def test_a_signal_says_what_it_compared_and_never_an_old_period(note: str, said: str) -> None:
+    node = ConditionFilterNode(
+        ConditionFilterConfig(
+            left_node_id="average", operator="gt", threshold=Decimal("100"), rationale=note
+        )
+    )
+    average = NodeOutput(
+        data={"symbol": "KRX:005930", "latest_close": "121", "indicator": "sma", "period": 3, "value": "120"}
+    )
+    context = NodeContext(
+        node_id="signal",
+        run_id="run",
+        workflow_id="workflow",
+        mode=TradingMode.BACKTEST,
+        as_of_utc=datetime(2026, 1, 5, tzinfo=UTC),
+        inputs={"average": average},
+        market=HistoricalMarketDataProvider({}),
+        portfolio=_StaticPortfolio(AccountSnapshot(balances={})),
+    )
+    output = await node.run(context)
+    assert [signal.rationale for signal in output.signals] == [said]
