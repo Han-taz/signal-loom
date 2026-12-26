@@ -94,13 +94,16 @@ def wish_of(clause: str, fact: Fact, token: Token) -> Wish:
 _HEAD = re.compile(
     r"^\s*(?:지금\s*)?(?P<side>사는|살|매수|진입|파는|팔|매도|청산)\s*(?:조건|규칙|신호|기준)(?:을|를|은|는)?\s*(?P<instead>말고|대신(?:에)?)?\s*(?P<rest>\S.*)$"
 )
+# "C 사는 조건으로 바꿔줘" says the same with the side at the end.
+_TAIL = re.compile(r"^\s*(?P<rest>\S.*?)\s*(?P<side>사는|매수|파는|매도)\s*(?:조건|규칙|신호|기준)(?:으로|로)\s*$")
 _ROLE = re.compile(r"\s*(?:으로|로)?\s*$")
 
 
 def swap_wish(clause: str, spoken: str, traded: Symbol) -> list[Wish]:
     """The new rule of one whole side, or nothing. `spoken` is the clause without its verbs."""
-    head = _HEAD.match(spoken)
-    if head is None or not (head["instead"] or _CHANGES.search(clause)):
+    tail = _TAIL.match(spoken) if _CHANGES.search(clause) else None
+    head = tail or _HEAD.match(spoken)
+    if head is None or not (tail or head["instead"] or _CHANGES.search(clause)):
         return []
     side: Side = "buy" if head["side"] in {"사는", "살", "매수", "진입"} else "sell"
     slot = "entry" if side == "buy" else "signal_exit"

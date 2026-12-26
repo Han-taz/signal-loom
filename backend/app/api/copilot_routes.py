@@ -11,6 +11,7 @@ from collections.abc import AsyncIterator
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 
+from app.copilot.glossary import GlossaryResponse, glossary_for_people
 from app.copilot.service import (
     CopilotActionRequest,
     CopilotActionResponse,
@@ -126,6 +127,12 @@ async def copilot_action(body: CopilotActionRequest, request: Request) -> Copilo
 async def get_copilot_capabilities(request: Request) -> CopilotCapabilitiesResponse:
     svc = _get_service(request)
     return svc.get_capabilities()
+
+
+@copilot_router.get("/glossary", response_model=GlossaryResponse)
+async def get_glossary() -> GlossaryResponse:
+    """The words that the chat understands, as people type them."""
+    return glossary_for_people()
 
 
 @copilot_router.get("/threads", response_model=list[CopilotThreadSummary])

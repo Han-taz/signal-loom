@@ -32,6 +32,9 @@ from app.copilot.changes import (
     read_or_none,
     rule_sentences,
 )
+from app.copilot.everyday import in_digits as _in_digits
+from app.copilot.everyday import wish_in
+from app.copilot.glossary import for_a_model
 from app.copilot.rule_edits import BENCHMARK
 from app.copilot.settle import EditRequest
 from app.domain.models import Symbol
@@ -108,6 +111,8 @@ _EDIT_EXAMPLES = (
     ("매수는 60일선 위에서만, 카카오로 바꾸고 알림만", _said("종가가 60일 이동평균선보다 높을 때만 사는 조건 추가해줘, 카카오 주식으로 바꿔줘, 신호만 보내줘")),
     ("60일선 느린듯 30일선으로, 필터는 s&p말고 코스피로", _said("60일선을 30일선으로 바꿔줘, 코스피200이 200일선 위일 때만 사게 해줘")),
     ("10% 오르면 반만 팔고 손절은 5프로", _said("손절 5%로 바꿔줘", left_out=("10% 오르면 반만 팔고",))),
+    ("요즘 너무 출렁여서 5% 손절엔 맨날 걸리더라구요ㅠ 그거 8%로 넓혀주시고 나머진 그대로 둬주세요", _said("손절 8%로 바꿔줘")),
+    ("20일선 깨지면 파는 거 있잖아요, 너무 자주 팔려서요. 그 조건은 빼고 익절만 남겨주세요", _said("종가가 20일 이동평균선보다 낮을 때 파는 조건 없애줘")),
     ("좀 불안한데 덜 위험하게 안되나", _said("손절 5%로 바꿔줘", "비중을 5%로 바꿔줘", "코스피200이 200일선 위일 때만 사게 해줘", vague=True)),
 )
 _NEW_EXAMPLES = (
@@ -132,7 +137,10 @@ def _system_prompt(*, edits: bool, ko: bool) -> str:
         '{"vague": false, "sentences": ["..."], "left_out": ["..."]}\n'
         "RULES:\n"
         + ("EXAMPLES:\n" + "\n".join(f"- {said} -> {json.dumps(reply, ensure_ascii=False)}" for said, reply in (_EDIT_EXAMPLES if edits else _NEW_EXAMPLES)) + "\n\n")
-        + "- When the message says what it wants: ONE string in `sentences` that means exactly the same, every part of it. "
+        + ("GLOSSARY of everyday words:\n" + for_a_model() + "\n\n" if ko else "")
+        + "- People often give a reason first and ask at the end. Translate only what is asked for. A number or a rule in the reason "
+        "(\"10%는 너무 빡빡해서\") is not a wish, and words such as \"그거\" point to the rule that was named before.\n"
+        "- When the message says what it wants: ONE string in `sentences` that means exactly the same, every part of it. "
         + "Say nothing that the message does not say: no size, stop or target of your own. "
         + ("Join several changes in one string with \", \". " if edits else "")
         + "Give two strings only when the message can be read in two ways.\n"
@@ -152,7 +160,7 @@ _Said = tuple[str, str]  # a number and its unit
 
 
 def _numbers(text: str) -> Counter[_Said]:
-    plain = _THOUSANDS.sub("", in_plain_spelling(text))
+    plain = _THOUSANDS.sub("", in_plain_spelling(_in_digits(text)))
     said = Counter((f"{Decimal(m['n']).normalize():f}", _UNITS.get(m["unit"] or "", m["unit"] or "")) for m in _NUMBER.finditer(plain))
     words = ((n, "") for word, n in _NUMBER_WORDS.items() if re.search(rf"(?<![가-힣]){word}(?=\s|배|번|주|일|만|으로|$)", plain))
     return said + Counter(words)
@@ -206,7 +214,7 @@ def _another_market_or_stock(message: str, sentence: str, base: WorkflowGraph, a
     if asked and not _markets(sentence) <= asked:
         return "the message names another index"
     old, new = read_or_none(base), read_or_none(after)
-    if old is not None and new is not None and old.symbol == new.symbol and stocks_named(message) - {old.symbol}:
+    if old is not None and new is not None and old.symbol == new.symbol and stocks_named(wish_in(message)) - {old.symbol}:
         return "the message names another stock, and the sentence keeps the old one"
     if old is not None and new is not None and old.symbol != new.symbol and new.symbol not in stocks_named(message):
         return "the message does not name this stock"
@@ -227,7 +235,7 @@ def _keeps_the_old(message: str, base: WorkflowGraph, after: WorkflowGraph) -> s
 
 _EITHER = re.compile(r"또는|혹은|거나|이나|때도|에도|면도|도\s*(?:사|매수|팔|매도)|것도|그때도|하나만|하나라도|\bor\b", re.IGNORECASE)
 _DIRECTIONS = re.compile(
-    r"(?P<n>\d+(?:\.\d+)?)[^\d,.]{0,12}?(?:(?P<down>아래|밑|이하|미만|낮|깨|빠지|빠질|떨어|내리|내려|하회|하향|물리|밀리)|(?P<up>위|이상|초과|넘|높|돌파|뚫|오르|올라|상향|먹))"
+    r"(?P<n>\d+(?:\.\d+)?)(?:\s*(?:%|퍼센트|퍼|프로)\s*이상\s*(?=빠|떨|내리|내려|밀리|밀렸|하락)|[^\d,.]{0,12}?)(?:(?P<down>아래|밑|이하|미만|낮|깨|빠지|빠질|떨어|내리|내려|하회|하향|물리|밀리|밀렸|빠졌|하락)|(?P<up>위|이상|초과|넘|높|돌파|뚫|오르|올라|상향|먹))"
 )
 
 
@@ -238,7 +246,7 @@ def _directions(text: str) -> set[tuple[str, bool]]:
 
 def _turned_around(message: str, sentence: str) -> str:
     """A number that the message puts on one side only, and the sentence only on the other."""
-    asked, said = _directions(message), _directions(sentence)
+    asked, said = _directions(message), _directions(_NAMED_NUMBERS.sub(" ", sentence))
     for number in {n for n, _ in asked}:
         mine, theirs = {up for n, up in asked if n == number}, {up for n, up in said if n == number}
         # A number said once can stand for both sides: "above the 120-day line buy, below it sell".
@@ -352,7 +360,7 @@ def _why_not(message: str, sentence: str, base: WorkflowGraph | None, *, vague: 
         return turned
     if not vague and _loses_a_crossing(message, sentence):
         return 'the message speaks of the moment of a crossing; write "위로 뚫을 때" or "아래로 뚫을 때"'
-    if not vague and (added := _added_numbers(message, sentence)):
+    if base is None and not vague and (added := _added_numbers(message, sentence)):
         return f"the user did not say {', '.join(sorted(added))}; leave out every part that the message does not ask for"
     if base is None:
         made = strategy_from_rules(sentence)
@@ -370,6 +378,12 @@ def _why_not(message: str, sentence: str, base: WorkflowGraph | None, *, vague: 
     if not request.is_followed:
         return "; ".join(f"{r.text!r}: {r.reason}" for r in request.refused)
     after = request.settle().graph
+    # Only what changes needs the user's number. "손절만 없애줘, RSI 매도만 남겨줘" may name a level that stays.
+    moved = " ".join(c.new_text for c in changes_between(base, after, ko=True) if not c.derived and c.slot not in {"symbol", "name", "description"})
+    known = _numbers(" ".join(rule_sentences(base, ko=True)))
+    strange = {n for n in _added_numbers(message, sentence) if n not in {f"{number}{unit}" for number, unit in known} | {number for number, _ in known}}
+    if not vague and (added := strange | _added_numbers(message, moved)):
+        return f"the user did not say {', '.join(sorted(added))}; leave out every part that the message does not ask for"
     if (wrong := _another_market_or_stock(message, sentence, base, after)) or (wrong := _keeps_the_old(message, base, after)):
         return wrong
     if not vague and (wrong := _other_sales(message, base, after)):
