@@ -70,7 +70,7 @@ jobs:
           uv sync --frozen
           uv run ruff check .
           uv run mypy --strict app
-          uv run pytest
+          uv run pytest -n auto
 
   verify-frontend:
     name: verify-frontend

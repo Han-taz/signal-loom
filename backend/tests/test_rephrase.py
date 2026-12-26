@@ -22,6 +22,7 @@ from app.copilot.settle import EditRequest
 from app.copilot.truth import with_app_facts, with_the_real_rule
 from app.workflow.dna_parser import strategy_from_rules
 from app.workflow.models import WorkflowGraph
+from app.workflow.prompt_reading import explain_unread
 from tests.rule_corpus import BASES, graph_of
 from tests.test_chat_edits import ScriptedLLM, _assert_no_proposal, _client, _say, _sentences
 
@@ -459,3 +460,22 @@ def test_whether_it_sells_is_answered_by_the_rules_alone(message: str) -> None:
 def test_an_opinion_on_a_stop_may_come_from_the_model() -> None:
     said = with_the_real_rule("변동이 큰 종목이에요.", "손절 7%면 적당해?", CROSS, ko=True)
     assert said.index("AI가 덧붙인 설명") < said.index("변동이 큰 종목이에요.")
+
+
+@pytest.mark.parametrize(
+    ("phrase", "partly"),
+    [
+        ("골든크로스 반대 신호 대신 종가가 20일선 밑이면 팔게", False),
+        ("MACD 반대 신호가 나오면 팔게 해줘", False),
+        ("일반 손절 대신 RSI 80 넘으면 팔아", False),
+        ("반드시 다 팔아", False),
+        ("반만 먼저 팔아", True),
+        ("반 정도 팔아", True),
+        ("절반 팔고 나머지는 들고 가", True),
+        ("10% 오르면 일부 매도", True),
+    ],
+)
+def test_only_a_wish_to_sell_a_part_is_refused_as_one(phrase: str, partly: bool) -> None:
+    """The word for "half" also stands in "반대" and "일반"."""
+    why = explain_unread(phrase)
+    assert (why is not None and why[0].startswith("일부만 파는 규칙은 없어요")) is partly

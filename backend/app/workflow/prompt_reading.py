@@ -398,7 +398,7 @@ def _as_formula(example: str) -> tuple[str, str]:
 
 _WHY_UNREAD: tuple[tuple[re.Pattern[str], str, str], ...] = (
     (
-        re.compile(r"(?:절반|반|일부|조금|나머지)\S*\s.{0,20}(?:팔|매도|정리|들고|보유|남)|\bhalf\b", re.IGNORECASE),
+        re.compile(r"(?<![가-힣])(?:절반|반(?![가-힣])|반(?:만|은|을|씩|정도|쯤)|일부|조금|나머지)\S*\s.{0,20}(?:팔|매도|정리|들고|보유|남)|\bhalf\b", re.IGNORECASE),
         "일부만 파는 규칙은 없어요. 전략은 팔 때 산 주식을 모두 팔아요.",
         "There is no rule that sells only a part. A strategy sells all the shares it bought.",
     ),

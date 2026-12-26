@@ -37,7 +37,7 @@ lefthook install
 
 Once `backend/` and `frontend/` workspaces are initialized, add and run:
 
-- Backend: `uv run ruff check .`, `uv run mypy app`, `uv run pytest`
+- Backend: `uv run ruff check .`, `uv run mypy app`, `uv run pytest` (CI adds `-n auto`, which runs the same tests in parallel)
 - Frontend: `pnpm lint`, `pnpm typecheck`, `pnpm test`
 
 ## Code review and guideline workflow
