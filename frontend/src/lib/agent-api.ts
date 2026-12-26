@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import {
-  ActionOutcomeSchema, AgentStreamRecordSchema, AgentThreadSchema, ChangeSelectionSchema, ChangeSetSchema, SearchStatusSchema,
+  ActionOutcomeSchema, AgentStreamRecordSchema, AgentThreadSchema, ChangeSelectionSchema, ChangeSetSchema, GlossarySchema, SearchStatusSchema,
   SearchTestSchema, WatchListSchema, WatchSchema, type AgentAnswer, type AgentSelection, type AgentStep, type SearchProviderId,
   type WatchRequest,
 } from "@/lib/agent-schemas";
@@ -60,6 +60,10 @@ export const acceptProposal = (client: SignalLoomApiClient, proposalId: string) 
 
 export const discardProposal = (client: SignalLoomApiClient, proposalId: string) =>
   client.request(`/api/v1/agent/proposals/${id(proposalId)}/discard`, NothingSchema, post({}));
+
+/** The words the chat understands. One table on the server serves the reader, the models and this list. */
+export const getGlossary = (client: SignalLoomApiClient, signal?: AbortSignal) =>
+  client.request("/api/v1/copilot/glossary", GlossarySchema, { signal });
 
 export const getSearchStatus = (client: SignalLoomApiClient, signal?: AbortSignal) =>
   client.request("/api/v1/agent/search", SearchStatusSchema, { signal });

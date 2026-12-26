@@ -30,6 +30,7 @@ from app.copilot.changes import (
     selling_rules,
     sells_at_all,
 )
+from app.copilot.everyday import CannotDo, in_plain_words
 from app.copilot.rule_edits import ClauseReading, read_edit_clauses
 from app.copilot.signal_edits import ALREADY
 from app.domain.errors import WorkflowValidationError
@@ -94,6 +95,45 @@ class EditRequest:
         self.base, self.ko = base, ko
         self.steps: list[EditStep] = []
         self.refused: list[NotOffered] = []
+        self._read(message, selected_node_id)
+        if (ko or re.search(r"[가-힣]", message) is not None) and any(r.unread for r in self.refused):
+            self._read_in_everyday_words(message)
+
+    def _read_in_everyday_words(self, message: str) -> None:
+        """What the reader could not follow, through the glossary. Used whole or not at all."""
+        unknown: list[str] = []
+        said = in_plain_words(message, self.base, on_unknown=unknown.append)
+        if isinstance(said, CannotDo):
+            reason = NotOffered(message.strip(), self._say(said.ko, said.en), said.answers)
+            # What the reader did follow stays offered. The reason stands for the rest.
+            self.refused = [*(r for r in self.refused if not r.unread), reason]
+            return
+        if said is None:
+            word = next((w for w in unknown if re.fullmatch(r"[가-힣]{2,}", w)), None)
+            if word is not None:
+                self.refused = [
+                    replace(r, reason=self._say(f"'{word}'라는 말을 아직 몰라요. 앱이 아는 말은 용어사전에 있어요.", f"The app does not know the word {word!r}."))
+                    if r.unread and r.reason == self._say(*_NOT_READ) and word in r.text else r
+                    for r in self.refused
+                ]  # fmt: skip
+            return
+        if not said.sentence:
+            listed = " / ".join(selling_rules(self.base, ko=True) or ["없음"])
+            kept = f"그대로 두라는 말로 읽어서 아무것도 바꾸지 않았어요. 지금 파는 규칙: {listed}."
+            self.steps = []
+            self.refused = [NotOffered(message.strip(), self._say(kept, "Read as a wish to keep the rules, so nothing changes."), already=True)]
+            return
+        again = EditRequest.__new__(EditRequest)
+        again.base, again.ko, again.steps, again.refused = self.base, self.ko, [], []
+        again._read(said.sentence, None)
+        left = selling_rules(apply_steps(self.base, again.steps), ko=True) or []
+        if again.is_followed and set(said.stays) <= set(left):
+            self.steps = again.steps
+            passed = self._say("규칙과 상관없는 설명으로 보고 넘어갔어요.", "Taken as a remark, not as a rule.")
+            self.refused = [NotOffered(remark, passed, already=True) for remark in said.remarks]
+
+    def _read(self, message: str, selected_node_id: str | None) -> None:
+        base, ko = self.base, self.ko
         graph = base
         words = _name_the_lines(in_plain_spelling(plain_characters(message)), base)
         clauses = _clauses(words, base, selected_node_id)

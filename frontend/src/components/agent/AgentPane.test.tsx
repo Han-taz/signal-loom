@@ -569,6 +569,23 @@ describe("cards from the server", () => {
     expect(await screen.findByText(line)).toBeVisible();
   });
 
+  it("finds a word in the glossary and puts an example into the field without sending it", async () => {
+    const { user, questions } = await openPane((path) => path === "/copilot/glossary" ? {
+      frames: [{ form: "A 말고 B", example: "RSI 70 말고 80에서 팔아", means: "A를 빼고 B로 바꿔요." }],
+      groups: [{ title: "파는 규칙", words: [{ name: "손절", means: "내리면 팔아요.", says: ["로스컷", "손절선"], example: "손절 5%로 바꿔줘" }, { name: "익절", means: "오르면 팔아요.", says: ["목표 수익"], example: "" }] }],
+    } : undefined);
+    await user.click(screen.getByRole("button", { name: "용어사전" }));
+    expect(await screen.findByText("로스컷 · 손절선")).toBeVisible();
+    await user.type(screen.getByLabelText("용어 찾기"), "로스 컷");
+    expect(screen.queryByText("익절")).toBeNull();
+    await user.type(screen.getByLabelText("용어 찾기"), "무지개");
+    expect(screen.getByText("찾는 말이 사전에 없습니다")).toBeVisible();
+    await user.clear(screen.getByLabelText("용어 찾기"));
+    await user.click(screen.getByRole("button", { name: "손절 5%로 바꿔줘" }));
+    expect(screen.getByLabelText("AI에게 보낼 말")).toHaveValue("손절 5%로 바꿔줘");
+    expect(questions()).toHaveLength(0);
+  });
+
   it("keeps the result of each offered sentence with its number", () => {
     const { container } = renderApp(<AgentMarkdown content={"1. 손절만 없애줘\n   - 그 뒤 파는 규칙 1개: 익절 20%\n2. 익절만 없애줘\n   - 그 뒤 파는 규칙 1개: 손절 8%"} />, { client: fakeClient().client, frame: "bar" });
     const items = [...container.querySelectorAll("ol > li")].map((li) => li.textContent);

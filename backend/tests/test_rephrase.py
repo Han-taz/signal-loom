@@ -134,7 +134,7 @@ def test_a_model_that_fails_leaves_reasons_and_no_change(tmp_path: Path, reply: 
         (DIP, "카카오로 갈아타자", "애플 주식으로 바꿔줘", "does not name this stock"),
         (HOLD, "150일선 말고 120일선 보자", "종가가 120일 이동평균선보다 높을 때만 사는 조건 추가해줘", "still use 150"),
         (HOLD, "좀 더 안전하게 부탁", "손절만 없애줘", "weakens a selling rule"),
-        (HOLD, "추세 좋을때만 들어가자", "무지개가 뜰 때만 사게 해줘", "could not read"),
+        (HOLD, "추세 좋을때만 들어가자", "무지개가 뜰 때만 사게 해줘", "does not know the word"),
         (None, "카카오 거래량 3배 터지면서 5% 오르면 사는 전략", "카카오 거래량이 직전 20일 평균의 3배 이상일 때 또는 종가가 전날보다 5% 이상 올랐을 때 매수", '"or"'),
         (None, "카카오 rsi 30 밑이면 줍는 전략", "삼성전자 RSI(14)가 30 이하일 때 매수", "another stock"),
         (None, "카카오 rsi 30 밑이면 줍는 전략", "카카오 RSI(14)가 30 이하일 때 매수, RSI(14)가 30 이하일 때 매도", "never buys"),
@@ -416,8 +416,10 @@ def test_the_wait_that_goes_with_the_last_stop_is_named() -> None:
 
 
 def test_a_wish_to_sell_is_not_sent_to_the_buying_block() -> None:
-    (refused, *_) = EditRequest("60일선 말고 가격이 20일선 밑으로 내려가면 팔아", CROSS).refused
-    assert "수식이 맞으면 사기'에" not in refused.reason
+    message = "60일선 말고 가격이 20일선 밑으로 내려가면 팔아"
+    why = explain_unread(message)
+    assert why is None or "수식이 맞으면 사기'에" not in why[0]
+    assert EditRequest(message, CROSS).is_followed, "the glossary reads it now"
 
 
 @pytest.mark.parametrize(
