@@ -317,8 +317,20 @@ class EditRequest:
                     "With all of this no rule sells any more. Shares stay until you sell them yourself.",
                 )
             )
+        warnings += self._lost_wait(graph)
         refused = [replace(r, answers=tuple(dict.fromkeys(t for a in r.answers if (t := self._tried(a))))) for r in self.refused]
         return Settlement(self.steps, graph, refused, tuple(warnings))
+
+    def _lost_wait(self, graph: WorkflowGraph) -> list[str]:
+        """The wait before buying again lives with the stops. It goes with the last of them, and no single card says so."""
+
+        def waits(after: WorkflowGraph) -> list[str]:
+            return [c.old_text for c in changes_between(self.base, after, ko=self.ko) if c.slot == "reentry_cooldown_bars" and c.after is None]
+
+        lost = waits(graph)
+        if not lost or any(waits(_apply(self.base, s.on(self.base))) for s in self.steps):
+            return []
+        return [self._say(f"모두 적용하면 이 규칙도 없어져요: {lost[0]}.", f"With all of this one more rule goes: {lost[0]}.")]
 
     def ideas(self) -> tuple[str, ...]:
         """Sentences on the topics of the unread clauses, made from the strategy's own numbers."""

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 
+from app.copilot.asked_for import names_a_sale
 from app.copilot.changes import read_or_none, rule_sentences
 from app.workflow.dna_parser import read_about
 from app.workflow.models import WorkflowGraph
@@ -112,6 +113,11 @@ _FEATURES: tuple[tuple[re.Pattern[str], str, str], ...] = (
         "Risk limits: order size, the share of one stock, daily loss and drawdown block purchases, not sales. "
         "A closed market or a blocked stock stops sales, too.",
     ),
+    (
+        re.compile(r"손절[^.!?\n]{0,30}(?:최악|보장|확실|이상은?\s*안|무조건|딱)|\bstop\b[^.!?\n]{0,30}\b(?:guarantee|worst|exactly)", re.IGNORECASE),
+        "손절: 전략이 확인하는 순간 가격이 손절선 이하이면 팔아요. 체결 가격은 보장되지 않아서, 밤사이나 급락 때는 정한 비율보다 더 잃을 수 있어요.",
+        "Stop loss: it sells when a check finds the price at or below the stop. The price is not guaranteed, so a gap can cost more than the level.",
+    ),
 )  # fmt: skip
 _BEHAVES = re.compile(
     r"막|차단|적용|제한|영향|허용|작동|동작|나가|나갈|나갑|나간|나옵|팔|살\s*수|실행|거절|거부|멈|정지되|가능|예외|\b(?:blocks?|apply|applies|allows?|affects?|limits?|stops?|works?)\b", re.IGNORECASE
@@ -148,6 +154,15 @@ def with_app_facts(text: str, message: str, *, ko: bool) -> str:
     return "\n\n".join(filter(None, ("\n".join([heading, *(f"- {line}" for line in dict.fromkeys(told))]), _rejoined(kept))))
 
 
+# "It does not sell", "always asks first": a wrong one makes an owner drop a stop. The rule list, the records
+# and the fixed facts say these things.
+_NO_OR_ALWAYS = re.compile(
+    r"(?:팔|매도|손절|익절|주문|지키|보호)[^.!?\n]*(?:않|안\s|없|못|항상|절대|반드시|무조건|방식으로만)"
+    r"|(?:않|안\s|없|못|항상|절대|반드시|무조건)[^.!?\n]*(?:팔|매도|손절|익절|주문|지키|보호)"
+    r"|\b(?:sells?|stops?|orders?|protects?)\b[^.!?\n]*\b(?:not|never|no|always|only)\b|\b(?:not|never|no|always|only)\b[^.!?\n]*\b(?:sells?|stops?|orders?|protects?)\b",
+    re.IGNORECASE,
+)
+
 # Whether a signal is near, whether the strategy runs, and what a repeated signal buys. The records, the
 # graph and the sizing decide those, and models get them wrong next to the right numbers.
 _ONLY_THE_SERVER_KNOWS = re.compile(
@@ -157,11 +172,21 @@ _ONLY_THE_SERVER_KNOWS = re.compile(
 )
 
 
+_WILL_IT_SELL = re.compile(
+    r"언제|맞(?:아|지|나|죠)|거지|거네|거야|버틸|버티|안\s*팔|팔아\s*\?|팔리|파나|팔지|있지|있잖|있어\s*\?|있나|해\s*주(?:겠|나|지)|자동으로|나가(?:나|지)|\b(?:when|will|does|do|is|are)\b",
+    re.IGNORECASE,
+)
+_WANTS_A_VIEW = re.compile(r"적당|추천|좋을까|괜찮|어때|어떨|비교|세금|수수료|뉴스|시세|전망|\b(?:recommend|should|better|tax|fee|news)\b", re.IGNORECASE)
+
+
 def with_the_real_rule(text: str, message: str, graph: WorkflowGraph, *, ko: bool) -> str:
     """An answer about the open strategy, with its rule as the graph states it."""
+    only_the_rule = _WILL_IT_SELL.search(message) is not None and names_a_sale(message) and _WANTS_A_VIEW.search(message) is None
+    if only_the_rule:
+        text = ""  # The rules below are the whole answer. A guess next to them can cost an owner a stop.
     sentences = _sentences(text)
-    kept = [s for s in sentences if not (_states_the_rule(s, graph) or _ONLY_THE_SERVER_KNOWS.search(s))]
-    if len(kept) == len(sentences) and _ABOUT_THE_RULE.search(message) is None:
+    kept = [s for s in sentences if not (_states_the_rule(s, graph) or _ONLY_THE_SERVER_KNOWS.search(s) or _NO_OR_ALWAYS.search(s))]
+    if not only_the_rule and len(kept) == len(sentences) and _ABOUT_THE_RULE.search(message) is None:
         return text
     rule = "\n".join(f"- {line}" for line in rule_sentences(graph, ko=ko))
     heading = "**이 전략의 규칙** (전략에서 직접 읽은 내용이에요)" if ko else "**The rule of this strategy** (read from the strategy itself)"

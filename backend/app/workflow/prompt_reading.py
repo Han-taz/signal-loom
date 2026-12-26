@@ -207,8 +207,8 @@ def describe_fact(fact: Fact, spec: StrategySpec | None) -> tuple[StrategySectio
         return "exit", rule.format(percent_text(value)) if value is not None else f"{name} 없음"
     if fact.slot == "reentry_cooldown_bars":
         if value == 0:
-            return "exit", "손절·익절로 판 뒤에도 신호가 나면 바로 다시 살 수 있어요"
-        return "exit", f"손절·익절로 판 뒤 {value}거래일 동안 다시 사지 않아요"
+            return "exit", "판 뒤에도 신호가 나면 다시 살 수 있어요(손절·익절로 판 날에는 사지 않아요)"
+        return "exit", f"모두 판 뒤 {value}거래일 동안 다시 사지 않아요"
     if fact.slot == "equity_fraction":
         return "size", f"자산의 {percent_text(value)}까지 사요"
     if fact.slot == "tranche_fraction":
@@ -272,7 +272,7 @@ def describe_fact_en(fact: Fact) -> str:
     if fact.slot == "fixed_quantity":
         return f"buy up to {number_text(value)} shares"
     if fact.slot == "reentry_cooldown_bars":
-        return f"no purchase for {value} trading days after a stop"
+        return f"no purchase for {value} trading days after everything was sold"
     if fact.slot == "splits":
         return "buy in several steps" if value else "buy in one step"
     if fact.slot == "ai_guard":
@@ -381,8 +381,8 @@ def names_missing_data(phrase: str) -> bool:
 
 # A reason may say that the app cannot do something only when no block and no formula can. What the
 # sentence reader has no words for is offered as a formula, and a test parses each of these.
-_FORMULA_KO = "문장으로는 만들지 못했어요. 규칙 화면의 '직접 쓴 수식이 맞으면 사기'에 {} 같은 수식을 쓰면 돼요."
-_FORMULA_EN = "Not read from a sentence. Write a formula such as {} under \"Buy when my formula is true\" in the rule."
+_FORMULA_KO = "이 말은 읽지 못했어요. 규칙 화면에서 '직접 쓴 수식이 맞으면 사기'나 '직접 쓴 수식이 맞으면 팔기'에 {} 같은 수식을 쓸 수 있어요."
+_FORMULA_EN = "Not read from a sentence. Write a formula such as {} under \"Buy when my formula is true\" or \"Sell when my formula is true\" in the rule."
 
 
 def formula_example(phrase: str) -> str | None:
@@ -434,7 +434,7 @@ _WHY_UNREAD: tuple[tuple[re.Pattern[str], str, str], ...] = (
         "and uses the price at that time.",
     ),
     (
-        re.compile(r"주가|현재가|가격|시세|\bprice\b", re.IGNORECASE),
+        re.compile(r"^(?!.*\d\s*일?\s*선).*(?:주가|현재가|가격|시세|\bprice\b)", re.IGNORECASE),
         *_as_formula("close < 70000"),
     ),
     (

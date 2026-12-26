@@ -17,6 +17,7 @@ from app.copilot import rephrase as module
 from app.copilot.asked_for import rules_that_stay
 from app.copilot.changes import changes_between, outcome
 from app.copilot.rephrase import Rephrasing, rephrase
+from app.copilot.service import CopilotService, CopilotTurnRequest
 from app.copilot.settle import EditRequest
 from app.copilot.truth import with_app_facts, with_the_real_rule
 from app.workflow.dna_parser import strategy_from_rules
@@ -371,7 +372,7 @@ def test_the_words_about_the_stop_button_match_the_risk_engine() -> None:
     ],
 )
 def test_an_answer_about_the_rule_keeps_no_guess_and_labels_the_rest(claim: str) -> None:
-    said = with_the_real_rule(f"RSI는 47이에요. {claim}", "데드크로스 나면 파는 거 맞아?", CROSS, ko=True)
+    said = with_the_real_rule(f"RSI는 47이에요. {claim}", "이 전략 괜찮아 보여?", CROSS, ko=True)
     assert claim not in said and "아래로 뚫을 때 모두 팔아요" in said
     assert said.index("AI가 덧붙인 설명") < said.index("RSI는 47이에요.")
 
@@ -404,3 +405,57 @@ def test_a_next_step_never_loosens_a_stop_that_nobody_asked_about(tmp_path: Path
     with _client(tmp_path, ScriptedLLM('{"intent": "explain_workflow"}')) as client:
         body = _say(client, "이 전략 설명해줘", _open(base))
     assert "손절 7% 추가해줘" not in body["suggestions"]
+
+
+def test_the_wait_that_goes_with_the_last_stop_is_named() -> None:
+    settled = EditRequest("익절 없애고 손절도 없애줘", CROSS).settle()
+    assert len(settled.steps) == 2
+    assert any("모두 판 뒤 3거래일 동안 다시 사지 않아요" in w for w in settled.warnings)
+    assert EditRequest("익절 없애줘", CROSS).settle().warnings == ()
+
+
+def test_a_wish_to_sell_is_not_sent_to_the_buying_block() -> None:
+    (refused, *_) = EditRequest("60일선 말고 가격이 20일선 밑으로 내려가면 팔아", CROSS).refused
+    assert "수식이 맞으면 사기'에" not in refused.reason
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "다만 손절 규칙을 아예 두지 않으면 가격이 내려가도 전략이 자동으로 팔지 않으므로, 하락분을 떠안게 됩니다.",
+        "항상 승인 후 주문 또는 알림만 방식으로만 움직입니다.",
+    ],
+)
+def test_a_model_never_says_that_nothing_is_sold(claim: str) -> None:
+    said = with_the_real_rule(f"RSI는 47이에요. {claim}", "손실 나면 안 팔고 버틸래", CROSS, ko=True)
+    assert claim not in said and "아래로 뚫을 때 모두 팔아요" in said
+
+
+def test_the_words_of_the_app_are_whole() -> None:
+    """The check of the model's sentences once cut the app's own fact in half."""
+    asked = CopilotTurnRequest(message="이 규칙 괜찮아 보여?", active_workflow=CROSS)
+    said = CopilotService._checked_answer("RSI는 47이에요. 위험 한도는 매도를 막습니다.", asked, ko=True)
+    assert "위험 한도는 매도를 막습니다" not in said and "RSI는 47이에요." in said
+    assert "- 위험 한도: 한 번에 사는 금액" in said and "장이 닫혔거나" in said
+
+
+def test_a_warning_about_an_edit_stands_in_the_answer(tmp_path: Path) -> None:
+    """The pane shows the answer. `extras.warnings` alone never reached a person."""
+    with _client(tmp_path, ScriptedLLM()) as client:
+        both = _say(client, "익절 없애고 손절도 없애줘", _open(CROSS))
+        every = _say(client, "파는 규칙을 모두 없애줘", _open(CROSS))
+        one = _say(client, "손절 5%로 바꿔줘", _open(CROSS))
+    assert "[주의]" in both["reply_text"] and "모두 판 뒤 3거래일" in both["reply_text"]
+    assert "파는 규칙이 하나도 없어요" in every["reply_text"]
+    assert "[주의]" not in one["reply_text"]
+
+
+@pytest.mark.parametrize("message", ["이거 언제 팔아?", "손실 나면 안 팔고 버틸래", "데드크로스 나면 파는 거 맞아?", "손절 이미 있지?"])
+def test_whether_it_sells_is_answered_by_the_rules_alone(message: str) -> None:
+    said = with_the_real_rule("120일선은 약 86,411원이에요. 지금은 여유 있습니다.", message, CROSS, ko=True)
+    assert "산 가격보다 7% 내리면 모두 팔아요" in said and "86,411" not in said and "AI가" not in said
+
+
+def test_an_opinion_on_a_stop_may_come_from_the_model() -> None:
+    said = with_the_real_rule("변동이 큰 종목이에요.", "손절 7%면 적당해?", CROSS, ko=True)
+    assert said.index("AI가 덧붙인 설명") < said.index("변동이 큰 종목이에요.")

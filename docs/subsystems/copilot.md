@@ -136,7 +136,7 @@ A model's free text is checked as well ([`truth.py`](../../backend/app/copilot/t
 | `not_asked` | Only for a new strategy: the graph does this and nobody asked |
 
 - `not_understood` holds every `differs` and `not_checked` entry.
-- `extras.warnings` names a strategy that can never buy, an indicator with too few bars, an AI node that does not wait for the rules before it, and a change that leaves no selling rule. `/strategy-dna/compile` puts the first three in `warnings`.
+- The warnings also stand in the reply text, which is what the pane shows. `extras.warnings` names a strategy that can never buy, an indicator with too few bars, an AI node that does not wait for the rules before it, and a change that leaves no selling rule. `/strategy-dna/compile` puts the first three in `warnings`.
 - A number without an indicator ("30 이하면 사고") builds nothing. The reply proposes the sentence with RSI in it.
 - Without a model, an edit is offered only when every clause was read.
 

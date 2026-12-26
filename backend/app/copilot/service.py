@@ -1185,6 +1185,14 @@ class CopilotService:
         await self._persist_turn(turn_id, thread_id, req, response, title=title)
         return response
 
+    @staticmethod
+    def _checked_answer(text: str, req: CopilotTurnRequest, *, ko: bool) -> str:
+        """A model's answer, with the rule from the graph and the app's own words where it speaks of either."""
+        if req.active_workflow is not None:
+            # First, so that this never edits the app's own words.
+            text = with_the_real_rule(text, req.message, req.active_workflow, ko=ko)
+        return with_app_facts(text, req.message, ko=ko)
+
     async def _without_missing_buttons(self, said: str, response: CopilotTurnResponse) -> tuple[str, list[str]]:
         """A model's advice without buttons that the screens do not show in the state of the records."""
         if not any(names_a_missing_button(text, None) for text in (said, *response.suggestions)):
@@ -1780,7 +1788,7 @@ class CopilotService:
         response = await self._propose_edit(turn_id, ko, base=base, steps=cards.steps, checks=checks)
         change_set = response.extras.change_set
         return response.model_copy(
-            update={"reply_text": response.reply_text + offers, "suggestions": answers, "extras": extras.model_copy(update={"change_set": change_set})}
+            update={"reply_text": "\n".join([response.reply_text + ("\n" if cards.warnings else ""), *_check_lines((), cards.warnings, ko)]) + offers, "suggestions": answers, "extras": extras.model_copy(update={"change_set": change_set})}
         )
 
     async def _propose_edit(
@@ -2281,15 +2289,10 @@ class CopilotService:
             turn.staged.clear()
         if agent_result is not None and agent_result.markdown:
             eff_model = model_used or self._resolve_model_used(req.model, llm_used=True)
-            answer = with_app_facts(agent_result.markdown, req.message, ko=ko)
             return CopilotTurnResponse(
                 turn_id=turn_id,
                 intent="general_help",
-                reply_text=(
-                    with_the_real_rule(answer, req.message, req.active_workflow, ko=ko)
-                    if req.active_workflow is not None
-                    else answer
-                ),
+                reply_text=self._checked_answer(agent_result.markdown, req, ko=ko),
                 # A suggestion becomes the user's own message on a click, so web text must not write it.
                 suggestions=[] if turn.has_web_text else agent_result.suggestions or suggestions,
                 tool_calls=agent_result.tool_calls,
@@ -2302,9 +2305,7 @@ class CopilotService:
         llm_reply = await self._try_llm_chat_reply(req, ko=ko)
         if llm_reply:
             eff_model = model_used or self._resolve_model_used(req.model, llm_used=True)
-            llm_reply = with_app_facts(llm_reply, req.message, ko=ko)
-            if req.active_workflow is not None:
-                llm_reply = with_the_real_rule(llm_reply, req.message, req.active_workflow, ko=ko)
+            llm_reply = self._checked_answer(llm_reply, req, ko=ko)
             return CopilotTurnResponse(
                 turn_id=turn_id,
                 intent="general_help",
