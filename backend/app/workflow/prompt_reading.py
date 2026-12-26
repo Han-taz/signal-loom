@@ -183,7 +183,7 @@ _GUARD_NAMES = {
 
 
 def _describe_regime(regime: RegimeFilterSpec) -> str:
-    action = "새로 사지 않아요" if regime.on_fail == "pause_buys" else "모두 팔아요"
+    action = "새로 사지 않아요" if regime.on_fail == "pause_buys" else "모두 팔고, 새로 사지도 않아요"
     line = "지수이동평균선" if regime.indicator == "ema" else "일선"
     return f"{with_josa(lookup_catalog_meta(regime.benchmark_symbol).name_ko, '이', '가')} {regime.period}{line} 아래면 {action}"
 
@@ -259,7 +259,7 @@ def describe_fact_en(fact: Fact) -> str:
     if isinstance(value, IndicatorConditionSpec):
         return f"{'sell' if fact.slot == 'signal_exit' else 'buy'} when {describe_condition_en(value)}"
     if isinstance(value, RegimeFilterSpec):
-        action = "buy nothing" if value.on_fail == "pause_buys" else "sell everything"
+        action = "buy nothing" if value.on_fail == "pause_buys" else "sell everything and buy nothing"
         return f"{action} while {value.benchmark_symbol.canonical} is below its {value.period}-day {value.indicator.upper()}"
     if isinstance(value, Symbol):
         return value.canonical

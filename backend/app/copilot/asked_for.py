@@ -108,6 +108,38 @@ def asks_for_something(clause: str) -> bool:
     return bool(keywords(clause)) or _REMOVES.search(clause) is not None
 
 
+_GUARD_NAMES = re.compile(r"(?P<trailing_stop_pct>추적\s*손절|트레일링(?:\s*스탑)?)|(?P<stop_loss_pct>손절)|(?P<take_profit_pct>익절)", re.IGNORECASE)
+_STAYS = re.compile(
+    r"그대로|냅|놔|놓|두고|둬|두되|유지|남기|남겨|건드리지|살려"
+    r"|(?:없애|없어지|빼|지우|지워|삭제|제거)\S*\s*(?:안\s*(?:돼|되|됨)|(?:말|마)(?![가-힣]*\s*고\s*(?:없애|빼))|마라|말아|싫)"
+)
+
+
+_EVERY_SALE = re.compile(r"다\s*(?:빼|없애|지워|지우|삭제|제거)|모두|전부|나머지|나머진|딴\s*거|다른\s*(?:거|건|것)|싹|만\s*(?:남|두고|놔|팔|파는|매도)|팔지\s*(?:마|말)|\ball\b|\bonly\b|\bnever\b", re.IGNORECASE)
+
+
+def may_lose_the_stop(text: str, slot: str) -> bool:
+    """A stop goes only when the message names it or speaks of every sale. "신호 매도만 빼" does neither."""
+    return slot in {s for words, slots in _TOPICS[:3] if words.search(text) for s in slots} or _EVERY_SALE.search(text) is not None
+
+
+def rules_that_stay(text: str) -> frozenset[str]:
+    """The stops that a message wants to keep: "익절 그대로 두고 손절 빼", "손절 없애면 안 돼"."""
+    names = list(_GUARD_NAMES.finditer(text))
+    kept: set[str] = set()
+    group: list[str] = []
+    for index, name in enumerate(names):
+        end = names[index + 1].start() if index + 1 < len(names) else len(text)
+        said = re.split(r"[,.!?\n]", text[name.end() : end], maxsplit=1)[0]
+        group.append(name.lastgroup or "")
+        if re.fullmatch(r"\s*(?:이랑|랑|하고|과|와|이나|나|및|·|/)?\s*", said) and index + 1 < len(names):
+            continue  # "손절이랑 익절은 그대로": the words behind the last one are about all of them.
+        if _STAYS.search(said):
+            kept |= set(group)
+        group = []
+    return frozenset(kept)
+
+
 def asks_to_remove(clause: str) -> bool:
     return _REMOVES.search(clause) is not None
 

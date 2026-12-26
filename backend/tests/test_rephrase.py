@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from app.copilot import rephrase as module
+from app.copilot.asked_for import rules_that_stay
 from app.copilot.changes import changes_between, outcome
 from app.copilot.rephrase import Rephrasing, rephrase
 from app.copilot.settle import EditRequest
@@ -141,6 +142,10 @@ def test_a_model_that_fails_leaves_reasons_and_no_change(tmp_path: Path, reply: 
         (HOLD, "만약 한 달 안에 안 오르면 팔아", "손절만 없애줘", "number of days"),
         (None, "네이버 rsi 30 이하면 사고 5일 뒤에 팔아", "네이버 RSI(14)가 30 이하일 때 매수, 종가가 5일 이동평균선보다 낮을 때 매도", "number of days"),
         (HOLD, "매도는 손절만 남겨", "익절만 없애줘", "exactly one selling rule stays"),
+        (CROSS, "익절은 놔두고 신호 매도만 빼", "신호로 파는 조건만 없애줘, 손절만 없애줘", "weakens a selling rule"),
+        (CROSS, "손절 없애면 안 돼", "손절만 없애줘", "wants to keep"),
+        (CROSS, "익절 그대로 두고 손절이랑 데크 매도 둘 다 빼", "익절만 없애줘", "wants to keep"),
+        (CROSS, "손절이랑 익절은 유지하고 데크만 어케 좀", "익절만 없애줘", "wants to keep"),
         (HOLD, "익절 빼고 다 없애", "익절만 없애줘", "exactly one selling rule stays"),
         (HOLD, "손절만 남기고 파는 조건 다 빼", "파는 조건을 모두 없애줘", "exactly one selling rule stays"),
         (TRAIL, "트레일링 말고 그냥 손절 10%", "손절 10%로 바꿔줘", "does not want"),
@@ -301,3 +306,32 @@ def test_an_order_draft_is_never_for_a_stock_that_nobody_named(tmp_path: Path) -
     with _client(tmp_path, ScriptedLLM(intent="prepare_order")) as client:
         body = _say(client, "지정가로 1주 주문 준비해줘", None)
     assert "어느 종목" in body["reply_text"] and not body["surfaces"]
+
+
+@pytest.mark.parametrize(
+    ("message", "stays"),
+    [
+        ("손절 없애면 안 돼", {"stop_loss_pct"}),
+        ("트레일링은 지우지 마라", {"trailing_stop_pct"}),
+        ("익절 그대로 두고 손절 빼", {"take_profit_pct"}),
+        ("손절 빼고 익절은 유지", {"take_profit_pct"}),
+        ("손절이랑 익절은 그대로", {"stop_loss_pct", "take_profit_pct"}),
+        ("손절은 없애고, RSI 매도는 그대로 둬", set()),
+        ("익절 없애줘", set()),
+        ("손절 빼고 트레일링 8 넣고 상단 매도는 유지", {"trailing_stop_pct"}),
+    ],
+)
+def test_the_stops_that_a_message_keeps(message: str, stays: set[str]) -> None:
+    assert rules_that_stay(message) == stays
+
+
+@pytest.mark.parametrize("message", ["손절 없애지 마", "손절 없애면 안 돼", "손절은 빼지 말아줘", "익절 지우면 안됨"])
+def test_the_reader_never_removes_what_should_stay(message: str) -> None:
+    assert EditRequest(message, CROSS).steps == []
+
+
+def test_a_market_that_sells_also_says_that_it_stops_buying(tmp_path: Path) -> None:
+    with _client(tmp_path, ScriptedLLM()) as client:
+        body = _say(client, "S&P500이 200일선 아래면 다 팔고 사지도 마", _open(RSI))
+    (card,) = body["extras"]["change_set"]["changes"]
+    assert "모두 팔고, 새로 사지도 않아요" in card["title_ko"] and body["extras"]["not_understood"] == []

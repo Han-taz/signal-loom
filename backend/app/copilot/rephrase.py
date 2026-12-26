@@ -17,7 +17,13 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.copilot.agent import extract_json_object
-from app.copilot.asked_for import names_a_sale, topics_of, weakens_protection
+from app.copilot.asked_for import (
+    may_lose_the_stop,
+    names_a_sale,
+    rules_that_stay,
+    topics_of,
+    weakens_protection,
+)
 from app.copilot.changes import (
     GUARD_SLOTS,
     changes_between,
@@ -370,6 +376,9 @@ def _why_not(message: str, sentence: str, base: WorkflowGraph | None, *, vague: 
         return wrong
     if (kept := _the_only_sale_left(message)) is not None and _sales_of(after) != {kept} & _sales_of(base):
         return "exactly one selling rule stays; every other selling rule goes, also the ones by a condition, and the named one is kept"
+    stays = rules_that_stay(in_plain_spelling(message))
+    if any(c.slot in stays and weakens_protection(c) for c in changes_between(base, after, ko=False)):
+        return "the message wants to keep this stop, and the sentence takes it away or loosens it"
     topics = topics_of(message) if names_a_sale(message) else frozenset()
     timed = sells_after_some_time(message)
     for change in changes_between(base, after, ko=False):
@@ -378,6 +387,9 @@ def _why_not(message: str, sentence: str, base: WorkflowGraph | None, *, vague: 
             return "selling after a number of days is not possible; put it in left_out and change no selling rule"
         # The end of buying takes the sale that only repeats it along.
         if weakens_protection(change) and not change.derived and change.slot not in topics:
+            return f"it weakens a selling rule that the message does not mention: {change.say(ko=False)}"
+    for change in changes_between(base, after, ko=False):
+        if change.slot in GUARD_SLOTS and change.after is None and not may_lose_the_stop(in_plain_spelling(message), change.slot):
             return f"it weakens a selling rule that the message does not mention: {change.say(ko=False)}"
     return ""
 

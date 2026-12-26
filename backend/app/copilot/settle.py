@@ -16,6 +16,7 @@ from app.copilot.asked_for import (
     asks_for_something,
     asks_to_remove,
     names_a_sale,
+    rules_that_stay,
     topics_of,
     weakens_protection,
 )
@@ -115,6 +116,7 @@ class EditRequest:
         if not (self.steps or self.refused):
             self.refused = [NotOffered(message.strip(), self._say(*_NOT_READ), unread=True)]
         self._drop_contradictions()
+        self._drop_what_the_market_does()
         self._keep_the_sales_while_unread()
         self._name_the_other_sales()
 
@@ -151,6 +153,9 @@ class EditRequest:
     def _unasked_loss(self, text: str, found: Iterable[Change]) -> NotOffered | None:
         """Refuse a request that also takes away a sale or a stop that it does not name."""
         topics = topics_of(text)
+        stays = rules_that_stay(text)
+        if any(c.slot in stays and weakens_protection(c) for c in found):
+            return NotOffered(text, self._say(*_NOT_READ), unread=True)
         if _ONLY_THAT.search(text):
             return None  # "익절 20%만 남겨" names what stays.
         for change in found:
@@ -183,6 +188,12 @@ class EditRequest:
             )
             self.refused.append(NotOffered(step.request, reason))
         self.steps = kept
+
+    def _drop_what_the_market_does(self) -> None:
+        """"S&P500이 200일선 아래면 다 팔고 사지도 마": a market filter stops buying, so the second half is done."""
+        reading = read_or_none(apply_steps(self.base, self.steps))
+        if reading is not None and any(f.slot == "regime" for f in plain_facts(reading)):
+            self.refused = [r for r in self.refused if _BUYS_NOTHING.fullmatch(r.text.strip()) is None]
 
     def _name_the_other_sales(self) -> None:
         """"데드크로스에만 팔아" is not done already while a stop sells, too."""
@@ -346,6 +357,7 @@ class EditRequest:
 _GUARD_WORDS = (("stop_loss_pct", "손절"), ("take_profit_pct", "익절"), ("trailing_stop_pct", "추적 손절"))
 # "...에만 팔아", "손절은 하지 말고 ... 팔아": nothing else may sell.
 _ONLY_SALE = re.compile(r"만\s*(?:[^\s,]+\s+){0,2}(?:팔|파는|매도|정리|청산)|(?:하지\s*)?말고|빼고|\bonly\b|\binstead\b", re.IGNORECASE)
+_BUYS_NOTHING = re.compile(r"(?:새로\s*|더\s*)?(?:사지|매수하지)(?:도|는)?\s*(?:마|말)\S*(?:\s*(?:줘|주세요))?")
 _ONLY_THAT = re.compile(r"만\s*(?:남|두고|둬|있으면)")
 _NOT_READ = ("이 말을 앱의 규칙으로 읽지 못했어요.", "The app could not read this as a rule.")
 
