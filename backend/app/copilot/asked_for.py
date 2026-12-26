@@ -108,6 +108,10 @@ def asks_for_something(clause: str) -> bool:
     return bool(keywords(clause)) or _REMOVES.search(clause) is not None
 
 
+def asks_to_remove(clause: str) -> bool:
+    return _REMOVES.search(clause) is not None
+
+
 def asks_for_more_room(clause: str) -> bool:
     """"손절이 너무 빡빡해": the stop should be further away."""
     return _LOOSENS.search(clause) is not None and _LESS.search(clause) is None

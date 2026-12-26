@@ -361,7 +361,7 @@ def selling_rules(graph: WorkflowGraph, *, ko: bool) -> list[str] | None:
 def outcome(base: WorkflowGraph, graph: WorkflowGraph, *, ko: bool) -> str:
     """What an offered sentence would do, read from the two graphs, with every rule that would sell."""
     change = describe_change(base, graph, ko=ko)
-    text = f"{'바뀌는 것' if ko else 'Changes'}: {change.title}" if change is not None else ""
+    text = f"{'바뀌는 것' if ko else 'Changes'}: {' · '.join([change.title, *change.also])}" if change is not None else ""
     sales = selling_rules(graph, ko=ko)
     if sales is None:
         return text

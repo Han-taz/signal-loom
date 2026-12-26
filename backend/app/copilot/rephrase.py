@@ -200,6 +200,8 @@ def _another_market_or_stock(message: str, sentence: str, base: WorkflowGraph, a
     if asked and not _markets(sentence) <= asked:
         return "the message names another index"
     old, new = read_or_none(base), read_or_none(after)
+    if old is not None and new is not None and old.symbol == new.symbol and stocks_named(message) - {old.symbol}:
+        return "the message names another stock, and the sentence keeps the old one"
     if old is not None and new is not None and old.symbol != new.symbol and new.symbol not in stocks_named(message):
         return "the message does not name this stock"
     return ""

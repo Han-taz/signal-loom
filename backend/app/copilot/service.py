@@ -42,7 +42,7 @@ from app.copilot.change_set import (
     NotUnderstood,
     apply_steps,
 )
-from app.copilot.changes import outcome, rule_sentences
+from app.copilot.changes import outcome, read_or_none, rule_sentences, selling_rules
 from app.copilot.news_answer import asks_only_for_news, fact_tables
 from app.copilot.plain_words import plain_words, word_for
 from app.copilot.proposals import ProposalRecord, WorkflowPatchProposalStore
@@ -355,6 +355,19 @@ def _extract_budget(message: str) -> tuple[Decimal, Literal["KRW", "USD"]] | Non
 
 
 def _detect_symbol_from_text(message: str, fallback_canonical: str | None = None) -> tuple[Symbol, str]:
+    if (named := _symbol_in_text(message)) is not None:
+        return named
+    if fallback_canonical and ":" in fallback_canonical:
+        ex, tk = fallback_canonical.split(":", 1)
+        try:
+            sym = Symbol(exchange=Exchange(ex.strip().upper()), ticker=tk.strip().upper())
+            return (sym, sym.ticker)
+        except Exception:
+            pass
+    return (Symbol(exchange=Exchange.KRX, ticker="005930"), "삼성전자")
+
+
+def _symbol_in_text(message: str) -> tuple[Symbol, str] | None:
     tokens = re.findall(r"[A-Za-z0-9가-힣]{2,}", message)
     for tok in tokens:
         if tok.lower() in {
@@ -386,14 +399,7 @@ def _detect_symbol_from_text(message: str, fallback_canonical: str | None = None
         if items:
             top = items[0]
             return (top.symbol, top.name_ko)
-    if fallback_canonical and ":" in fallback_canonical:
-        ex, tk = fallback_canonical.split(":", 1)
-        try:
-            sym = Symbol(exchange=Exchange(ex.strip().upper()), ticker=tk.strip().upper())
-            return (sym, sym.ticker)
-        except Exception:
-            pass
-    return (Symbol(exchange=Exchange.KRX, ticker="005930"), "삼성전자")
+    return None
 
 
 _WORKFLOW_INTENTS: frozenset[CopilotIntentKind] = frozenset(
@@ -1544,7 +1550,7 @@ class CopilotService:
             ),
             surfaces=_surface_bundle(surface_id, components, data_model),
             suggestions=(
-                ["여기에 손절 -5% 가드 붙여줘", "비중을 15%로 바꿔줘"]
+                ["비중을 15%로 바꿔줘"] if any(rule.startswith("손절") for rule in selling_rules(graph, ko=True) or ()) else ["손절 5% 추가해줘", "비중을 15%로 바꿔줘"]
                 if ko
                 else ["Add a -5% stop loss guard", "Set allocation to 15%"]
             ),
@@ -1652,9 +1658,9 @@ class CopilotService:
             )
         elif found.kind == "choice":
             text = (
-                f"숫자와 조건을 말하지 않아서 고르지 않았어요. 이런 식으로 할 수 있어요:\n\n{listed}\n\n숫자는 예시예요. 하나를 누르면 그대로 바꿀 내용을 보여 드려요."
+                f"말한 그대로 옮길 수 있는 규칙을 찾지 못했어요. 말한 것과 다를 수 있는 예시예요:\n\n{listed}\n\n숫자는 예시예요. 하나를 누르면 그대로 바꿀 내용을 보여 드려요."
                 if ko
-                else f"No rule and no number was named. These would work:\n\n{listed}\n\nThe numbers are examples. Press one to see the change."
+                else f"No rule was found for these words. These are examples and may differ from what you said:\n\n{listed}\n\nThe numbers are examples. Press one to see the change."
             )
         else:
             text = (
@@ -1711,7 +1717,12 @@ class CopilotService:
             rephrased = replace(rephrased, sentences=tuple(dict.fromkeys((*rephrased.sentences, *edit.ideas())))[:3])
         response = self._offer_sentences(turn_id, "edit_workflow", ko, rephrased, reasons, req.active_workflow)
         answers = [a for r in cards.refused for a in r.answers]
-        return response.model_copy(update={"suggestions": list(dict.fromkeys([*response.suggestions, *answers]))[:4]})
+        shown = list(dict.fromkeys([*response.suggestions, *answers]))[:4]
+        text = response.reply_text
+        if added := [a for a in shown if a not in response.suggestions]:
+            title = "다른 선택과, 지금 전략에 적용한 결과예요" if ko else "Other choices, with the result for the strategy as it is now"
+            text += f"\n\n{title}:\n\n{_with_outcomes(added, req.active_workflow, ko=ko)}"
+        return response.model_copy(update={"reply_text": text, "suggestions": shown})
 
     async def _edit_reply(
         self, turn_id: str, ko: bool, base: WorkflowGraph, cards: Settlement, *, more: Sequence[str] = ()
@@ -1722,9 +1733,9 @@ class CopilotService:
         checks = [RequestCheck(text=s.request, status="done") for s in cards.steps] + [RequestCheck(text=r.text, status="not_checked", reason=r.reason) for r in cards.refused]
         extras = CopilotAgentExtras(not_understood=left_out, checks=checks, warnings=list(cards.warnings))
         offers = ""
-        if more:
-            rest = "이런 뜻인가요? 지금 전략에 적용한 결과예요" if ko else "Is this what the rest means? The results are for the strategy as it is now"
-            offers = f"\n\n{rest}:\n\n{_with_outcomes(more, base, ko=ko)}"
+        if answers:
+            rest = "고를 수 있는 문장과, 지금 전략에 적용한 결과예요" if ko else "Sentences to choose from, with the result for the strategy as it is now"
+            offers = f"\n\n{rest}:\n\n{_with_outcomes(answers, base, ko=ko)}"
         if not cards.steps:
             return CopilotTurnResponse(
                 turn_id=turn_id,
@@ -1983,7 +1994,17 @@ class CopilotService:
         llm_used: bool,
         model_used: str | None,
     ) -> CopilotTurnResponse:
-        sym, display_name = _detect_symbol_from_text(req.message, req.active_symbol)
+        # An order draft is only for a stock that the user named or has open.
+        reading = read_or_none(req.active_workflow) if req.active_workflow is not None else None
+        fallback = req.active_symbol or (reading.symbol.canonical if reading is not None else None)
+        if fallback is None and _symbol_in_text(req.message) is None:
+            return CopilotTurnResponse(
+                turn_id=turn_id,
+                intent="prepare_order",
+                reply_text="어느 종목을 주문할지 말하지 않았어요. 종목 이름을 넣어 다시 말해 주세요." if ko else "Which stock? Say it again with its name.",
+                suggestions=[],
+            )
+        sym, display_name = _detect_symbol_from_text(req.message, fallback)
         side: Literal["buy", "sell"] = "sell" if any(k in req.message for k in ("팔", "매도", "sell")) else "buy"
         budget = _extract_budget(req.message)
         currency: Literal["KRW", "USD"] = "KRW" if sym.exchange == Exchange.KRX else "USD"

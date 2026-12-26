@@ -428,7 +428,7 @@ _WHY_UNREAD: tuple[tuple[re.Pattern[str], str, str], ...] = (
         *_as_formula("close * volume > 2 * sma(close * volume, 20)[1]"),
     ),
     (
-        re.compile(r"종가|closing\s+price|\bclose\b", re.IGNORECASE),
+        re.compile(r"종가\s*(?:에|로|에서)(?![가-힣])|\bat\s+(?:the\s+)?clos(?:e|ing)\b", re.IGNORECASE),
         "종가에 맞춘 주문은 없어요. 전략은 장중에 정해진 간격으로 돌고, 그때의 현재가로 판단해 주문해요.",
         "There is no order at the close. A strategy runs at a set interval while the market is open "
         "and uses the price at that time.",
@@ -438,8 +438,8 @@ _WHY_UNREAD: tuple[tuple[re.Pattern[str], str, str], ...] = (
         *_as_formula("close < 70000"),
     ),
     (
-        re.compile(rf"{_NUMBER}\s*(?:이하|이상|미만|초과|아래|위|넘|under|over|below|above)", re.IGNORECASE),
-        "어떤 지표의 숫자인지 말하지 않았어요. RSI라면 'RSI 30 이하'처럼 말해 주세요.",
+        re.compile(rf"^(?!.*(?:rsi|macd|atr|볼린저|평균|일\s*선|거래량|모멘텀|고점|저점|최고|최저|종가|수익|%|퍼)).*{_NUMBER}\s*(?:이하|이상|미만|초과|아래|위|넘|under|over|below|above)", re.IGNORECASE),
+        "이 부분에서는 어떤 지표의 숫자인지 알 수 없었어요. RSI라면 'RSI 30 이하'처럼 말해 주세요.",
         "It does not say which indicator the number belongs to. For RSI, write \"RSI below 30\".",
     ),
     (

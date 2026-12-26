@@ -734,7 +734,7 @@ def read_edit_clauses(
                 break
             found.append(ClauseReading(part, ops, redo=_checked(redo)))
         if index in refused and not refused[index].answers:
-            read = _read_as_sentence(clause, graph)
+            read = _named_removal(clause, graph) if verbs[index] == "remove" else _read_as_sentence(clause, graph)
             if isinstance(read, RuleRefusal):
                 refused[index] = read
             elif read:
@@ -1019,6 +1019,15 @@ def _is_rule(named: IndicatorConditionSpec, rule: IndicatorConditionSpec) -> boo
     return same_condition(named) == rule
 
 
+def _is_what_goes(named: IndicatorConditionSpec, rule: IndicatorConditionSpec) -> bool:
+    """The same rule. Being below a line and crossing below it are one name when a rule goes."""
+    if _is_rule(named, rule):
+        return True
+    lines = [(c.indicator, c.kind, c.period, c.secondary_indicator, c.secondary_period, c.threshold) for c in (named, rule)]
+    rising = [c.operator in {"gt", "gte", "crosses_above"} for c in (named, rule)]
+    return named.threshold is None and lines[0] == lines[1] and rising[0] == rising[1]
+
+
 def _is_named(kinds: tuple[str, ...], period: int | None, rule: IndicatorConditionSpec) -> bool:
     named = rule.indicator in kinds or rule.secondary_indicator in kinds
     return named and (period is None or period in {rule.period, rule.secondary_period})
@@ -1126,6 +1135,19 @@ def _translate(
         )
     _check_direction(clause, graph, ops)
     return _with_bars(graph, ops)
+
+
+def _named_removal(clause: str, graph: WorkflowGraph) -> list[ClauseReading] | RuleRefusal:
+    """"데드크로스 매도 빼줘" names the rule that goes. Read as a sentence it would be added instead."""
+    try:
+        rules = _sentence_rules(clause, graph)
+    except Refused as exc:
+        return _refusal_of(clause, exc)
+    if len(rules) != 1 or rules[0][1].slot not in {"entry", "signal_exit"}:
+        return []
+    fact = rules[0][1]
+    [read] = _read_one(clause, graph, partial(_drop_named, partial(_is_what_goes, fact.value), "buy" if fact.slot == "entry" else "sell"))
+    return read.refusal or [read]
 
 
 def _read_as_sentence(clause: str, graph: WorkflowGraph) -> list[ClauseReading] | RuleRefusal:

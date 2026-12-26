@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from app.copilot import rephrase as module
-from app.copilot.changes import changes_between
+from app.copilot.changes import changes_between, outcome
 from app.copilot.rephrase import Rephrasing, rephrase
 from app.copilot.settle import EditRequest
 from app.workflow.dna_parser import strategy_from_rules
@@ -89,7 +89,7 @@ def test_a_vague_wish_gives_choices_and_no_change(tmp_path: Path) -> None:
         for choice in body["suggestions"]:
             assert _say(client, choice, _open(HOLD))["extras"]["change_set"] is not None
     _assert_no_proposal(body)
-    assert body["suggestions"] == list(choices) and "숫자는 예시예요" in body["reply_text"]
+    assert body["suggestions"] == list(choices) and "다를 수 있는 예시예요" in body["reply_text"]
 
 
 def test_a_part_that_was_read_is_offered_and_the_other_is_named(tmp_path: Path) -> None:
@@ -126,6 +126,7 @@ def test_a_model_that_fails_leaves_reasons_and_no_change(tmp_path: Path, reply: 
         (RSI, "rsi 25밑에서만 사는걸로", "RSI(14)가 25보다 높을 때만 사게 해줘", "other side"),
         (HOLD, "120일선 깨지면 파는걸로 갈아타자", "파는 조건을 종가가 120일 이동평균선보다 높을 때로 바꿔줘", "other side"),
         (DIP, "나스닥 200일선 위에서만 사는걸로", "코스피200이 200일선 위일 때만 사게 해줘", "another index"),
+        (DIP, "TSLA 말고 MSFT로 비중은 3%", "비중을 3%로 바꿔줘", "keeps the old one"),
         (DIP, "카카오로 갈아타자", "애플 주식으로 바꿔줘", "does not name this stock"),
         (HOLD, "150일선 말고 120일선 보자", "종가가 120일 이동평균선보다 높을 때만 사는 조건 추가해줘", "still use 150"),
         (HOLD, "좀 더 안전하게 부탁", "손절만 없애줘", "weakens a selling rule"),
@@ -273,3 +274,30 @@ def test_a_sale_at_a_time_gets_a_reason_and_no_other_sale(tmp_path: Path, messag
         body = _say(client, message, _open(CROSS))
     _assert_no_proposal(body)
     assert body["suggestions"] == [] and body["extras"]["not_understood"]
+
+
+@pytest.mark.parametrize(
+    "message", ["데드크로스 매도는 없애줘", "20일선 60일선 데드크로스 매도 빼줘", "20일선이 60일선을 아래로 뚫을 때 파는 조건 없애줘"]
+)
+def test_a_named_sale_goes_and_is_never_called_done_already(tmp_path: Path, message: str) -> None:
+    """The reader took the condition for one to add, found it there, and said "이미 그렇게 되어 있어요"."""
+    with _client(tmp_path, ScriptedLLM()) as client:
+        body = _say(client, message, _open(CROSS))
+    (card,) = body["extras"]["change_set"]["changes"]
+    assert card["title_ko"].startswith("파는 조건 없애기: 20일 이동평균선이 60일") and body["extras"]["not_understood"] == []
+
+
+def test_a_sale_that_is_not_there_is_not_added_by_its_removal() -> None:
+    edit = EditRequest("5일선 20일선 데드크로스 매도 빼줘", CROSS)
+    assert edit.steps == [] and "이미" not in edit.refused[0].reason
+
+
+def test_the_result_names_what_goes_along() -> None:
+    after = EditRequest("종가가 20일 이동평균선보다 낮을 때도 사게 해줘", RSI).settle().graph
+    assert "하나만 맞아도" in outcome(RSI, after, ko=True)
+
+
+def test_an_order_draft_is_never_for_a_stock_that_nobody_named(tmp_path: Path) -> None:
+    with _client(tmp_path, ScriptedLLM(intent="prepare_order")) as client:
+        body = _say(client, "지정가로 1주 주문 준비해줘", None)
+    assert "어느 종목" in body["reply_text"] and not body["surfaces"]

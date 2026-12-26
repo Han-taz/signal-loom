@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 from app.copilot.asked_for import (
     asks_for_more_room,
     asks_for_something,
+    asks_to_remove,
     names_a_sale,
     topics_of,
     weakens_protection,
@@ -132,7 +133,7 @@ class EditRequest:
     def _not_offered(self, clause: ClauseReading) -> NotOffered:
         refusal = clause.refusal
         assert refusal is not None
-        if refusal.reason_ko == ALREADY[0]:
+        if refusal.reason_ko == ALREADY[0] and not asks_to_remove(clause.text):
             return NotOffered(clause.text, self._say(*ALREADY), already=True)
         if clause.impossible is not None or refusal.answers:
             return NotOffered(clause.text, self._say(refusal.reason_ko, refusal.reason_en), refusal.answers)
@@ -141,9 +142,10 @@ class EditRequest:
         if (named := with_rsi_named(clause.text)) is not None:
             return NotOffered(clause.text, self._say(*(explain_unread(clause.text) or _NOT_READ)), (named,))
         # The reader's own reason says more than a guess about the words, except when it only says "not read".
-        says_little = refusal.reason_ko.startswith((_NOT_READ[0], "이해하지 못한 표현"))
+        # A rule that should go and is still there is never "already so".
+        says_little = refusal.reason_ko.startswith((_NOT_READ[0], ALREADY[0], "이해하지 못한 표현"))
         known = explain_unread(clause.text) if says_little else None
-        reason = known if known is not None else (refusal.reason_ko, refusal.reason_en)
+        reason = known if known is not None else _NOT_READ if refusal.reason_ko == ALREADY[0] else (refusal.reason_ko, refusal.reason_en)
         return NotOffered(clause.text, self._say(*reason), unread=True)
 
     def _unasked_loss(self, text: str, found: Iterable[Change]) -> NotOffered | None:
