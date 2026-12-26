@@ -563,6 +563,12 @@ describe("cards from the server", () => {
     expect(server.calls.some(({ method }) => method === "DELETE")).toBe(false);
   });
 
+  it.each([[{ llm_used: true }, "AI가 쓴 답이라 틀릴 수 있음 · qwen"], [{ llm_used: false, model_used: null }, "앱의 규칙으로 바로 답함"]])("says who wrote the answer: %o", async (patch, line) => {
+    const { user } = await openPane((path) => path === "/copilot/stream" ? stream(answer(patch)) : undefined);
+    await say(user, "안녕");
+    expect(await screen.findByText(line)).toBeVisible();
+  });
+
   it("keeps the result of each offered sentence with its number", () => {
     const { container } = renderApp(<AgentMarkdown content={"1. 손절만 없애줘\n   - 그 뒤 파는 규칙 1개: 익절 20%\n2. 익절만 없애줘\n   - 그 뒤 파는 규칙 1개: 손절 8%"} />, { client: fakeClient().client, frame: "bar" });
     const items = [...container.querySelectorAll("ol > li")].map((li) => li.textContent);

@@ -69,7 +69,7 @@ export function AgentAnswer({ message, last, replaced, busy, onAsk, onAlertsChan
         key: index, ko: step.label_ko, en: step.label_en, state: step.ok ? "done" : "failed", summary: plainChanges([step.summary], locale === "ko")[0] ?? "",
       }))} />
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
-        <span className="truncate">{message.by?.kind === "rules" ? t("앱의 규칙으로 바로 답함", "Answered by the app's own rules") : message.by?.name?.split("/").pop()}</span>
+        <span className="truncate">{message.by?.kind === "rules" ? t("앱의 규칙으로 바로 답함", "Answered by the app's own rules") : message.by && <>{t("AI가 쓴 답이라 틀릴 수 있음", "Written by an AI, may be wrong")}{message.by.name && ` · ${message.by.name.split("/").pop()}`}</>}</span>
         <button type="button" aria-label={t("답변 복사", "Copy answer")} onClick={() => void copy()} className="ml-auto inline-flex h-6 items-center gap-1 rounded-sm px-1 hover:text-foreground">
           {copied ? <><Check size={12} aria-hidden />{t("복사됨", "Copied")}</> : <Copy size={12} aria-hidden />}
         </button>

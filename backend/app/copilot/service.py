@@ -34,7 +34,12 @@ from app.copilot.a2ui import (
     UpdateDataModelBody,
 )
 from app.copilot.agent import PLAIN_REPLY_RULES, run_copilot_agent
-from app.copilot.asked_for import is_a_wish_about_the_rule, names_a_sale, topics_of
+from app.copilot.asked_for import (
+    is_a_wish_about_the_rule,
+    names_a_sale,
+    topics_of,
+    weakens_protection,
+)
 from app.copilot.change_set import (
     ChangeSetStore,
     ChangeSetView,
@@ -42,7 +47,14 @@ from app.copilot.change_set import (
     NotUnderstood,
     apply_steps,
 )
-from app.copilot.changes import outcome, read_or_none, rule_sentences, selling_rules
+from app.copilot.changes import (
+    GUARD_SLOTS,
+    changes_between,
+    outcome,
+    read_or_none,
+    rule_sentences,
+    selling_rules,
+)
 from app.copilot.news_answer import asks_only_for_news, fact_tables
 from app.copilot.plain_words import plain_words, word_for
 from app.copilot.proposals import ProposalRecord, WorkflowPatchProposalStore
@@ -50,6 +62,7 @@ from app.copilot.read_back import RequestCheck, check_new, unmet
 from app.copilot.rejection_reasons import describe_rejection
 from app.copilot.rephrase import Rephrasing, rephrase, sells_after_some_time
 from app.copilot.rule_edits import (
+    BENCHMARK,
     asks_to_delete_workflow,
     check_create_request,
     find_workflow_to_delete,
@@ -71,7 +84,13 @@ from app.copilot.tools import (
     CopilotToolExecutor,
     ToolCallTrace,
 )
-from app.copilot.truth import asks_whether_done, with_the_real_rule, without_claims
+from app.copilot.truth import (
+    asks_whether_done,
+    feature_answer,
+    with_app_facts,
+    with_the_real_rule,
+    without_claims,
+)
 from app.copilot.turn import (
     ActionOutcome,
     ActionProposal,
@@ -443,9 +462,9 @@ def _asks_for_strategy(message: str, has_workflow: bool) -> bool:
     lower = message.lower()
     if has_workflow and any(verb in lower for verb in _EDIT_VERBS):
         return False
-    return _ASKS_FOR_STRATEGY.search(lower) is not None or reads_as_strategy(
-        message, needs_stock=has_workflow
-    )
+    # "코스피가 120일선 위일 때만 사게 해줘" about an open strategy names the market, not a stock to buy.
+    said = BENCHMARK.sub(" ", message) if has_workflow else message
+    return _ASKS_FOR_STRATEGY.search(lower) is not None or reads_as_strategy(said, needs_stock=has_workflow)
 
 
 def _ask_for_a_rule_that_buys(turn_id: str, stock: Symbol, reason: str, ko: bool) -> CopilotTurnResponse:
@@ -956,7 +975,8 @@ class CopilotService:
         )
         asks_state = not edit_is_read and asks_whether_done(effective_req.message)
         shares_question = None if read_whole or asks_state else asks_about_shares(effective_req.message)
-        from_records = asks_state or shares_question is not None
+        about_the_app = None if read_whole or asks_state or shares_question is not None else feature_answer(effective_req.message, ko=ko)
+        from_records = asks_state or shares_question is not None or about_the_app is not None
         # What the message is about is clear, so a model is only asked for the sentences.
         is_wish = (
             edit is not None
@@ -1028,7 +1048,7 @@ class CopilotService:
             intent == "create_strategy"
             and effective_req.active_workflow is not None
             and not is_strategy
-            and by_rules is None
+            and (by_rules is None or not stocks_named(BENCHMARK.sub(" ", effective_req.message)))
         ):
             # A rule without a stock, said about an open strategy, is a change to it.
             intent = "edit_workflow"
@@ -1048,8 +1068,13 @@ class CopilotService:
             response = await self._answer_state(turn_id, effective_req, stored, ko)
         elif shares_question is not None:
             response = await self._answer_shares(turn_id, effective_req, shares_question, ko)
+        elif about_the_app is not None:
+            response = CopilotTurnResponse(turn_id=turn_id, intent="general_help", reply_text=about_the_app, suggestions=[])
         elif intent == "create_strategy" and rephrased is not None:
             response = self._offer_sentences(turn_id, "create_strategy", ko, rephrased, self._left_out(effective_req.message, by_rules, ko))
+            if effective_req.active_workflow is not None and response.suggestions:
+                note = "이 문장은 새 전략을 만들어요. 열어 둔 전략은 바꾸지 않아요." if ko else "This makes a new strategy. The open one does not change."
+                response = response.model_copy(update={"reply_text": f"{response.reply_text}\n\n{note}"})
         elif intent == "create_strategy":
             response = await self._handle_create_strategy(
                 turn_id, effective_req, ko, llm_used, model_used
@@ -1177,8 +1202,10 @@ class CopilotService:
         def works(sentence: str) -> bool:
             if asks_whether_done(sentence) or asks_about_shares(sentence) is not None:
                 return True
-            if canvas is not None and EditRequest(sentence, canvas, ko=ko).is_followed:
-                return True
+            if canvas is not None and (edit := EditRequest(sentence, canvas, ko=ko)).is_followed:
+                # A next step that nobody asked for never moves a stop further away.
+                looser = any(c.slot in GUARD_SLOTS and weakens_protection(c) for c in changes_between(canvas, edit.settle().graph, ko=ko))
+                return response.intent == "edit_workflow" or not looser
             intent = _classify_intent_deterministic(sentence, canvas is not None)
             made = strategy_from_rules(sentence)
             if made is not None:
@@ -2254,13 +2281,14 @@ class CopilotService:
             turn.staged.clear()
         if agent_result is not None and agent_result.markdown:
             eff_model = model_used or self._resolve_model_used(req.model, llm_used=True)
+            answer = with_app_facts(agent_result.markdown, req.message, ko=ko)
             return CopilotTurnResponse(
                 turn_id=turn_id,
                 intent="general_help",
                 reply_text=(
-                    with_the_real_rule(agent_result.markdown, req.message, req.active_workflow, ko=ko)
+                    with_the_real_rule(answer, req.message, req.active_workflow, ko=ko)
                     if req.active_workflow is not None
-                    else agent_result.markdown
+                    else answer
                 ),
                 # A suggestion becomes the user's own message on a click, so web text must not write it.
                 suggestions=[] if turn.has_web_text else agent_result.suggestions or suggestions,
@@ -2274,6 +2302,9 @@ class CopilotService:
         llm_reply = await self._try_llm_chat_reply(req, ko=ko)
         if llm_reply:
             eff_model = model_used or self._resolve_model_used(req.model, llm_used=True)
+            llm_reply = with_app_facts(llm_reply, req.message, ko=ko)
+            if req.active_workflow is not None:
+                llm_reply = with_the_real_rule(llm_reply, req.message, req.active_workflow, ko=ko)
             return CopilotTurnResponse(
                 turn_id=turn_id,
                 intent="general_help",

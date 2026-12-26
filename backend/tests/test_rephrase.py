@@ -18,6 +18,7 @@ from app.copilot.asked_for import rules_that_stay
 from app.copilot.changes import changes_between, outcome
 from app.copilot.rephrase import Rephrasing, rephrase
 from app.copilot.settle import EditRequest
+from app.copilot.truth import with_app_facts, with_the_real_rule
 from app.workflow.dna_parser import strategy_from_rules
 from app.workflow.models import WorkflowGraph
 from tests.rule_corpus import BASES, graph_of
@@ -335,3 +336,71 @@ def test_a_market_that_sells_also_says_that_it_stops_buying(tmp_path: Path) -> N
         body = _say(client, "S&P500이 200일선 아래면 다 팔고 사지도 마", _open(RSI))
     (card,) = body["extras"]["change_set"]["changes"]
     assert "모두 팔고, 새로 사지도 않아요" in card["title_ko"] and body["extras"]["not_understood"] == []
+
+
+# -- what a model writes about the app ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "전체 정지, 야간 보호, 위험 한도는 매수를 제한할 수 있지만 매도에는 적용되지 않습니다.",
+        "전체 정지를 눌러도 손절은 그대로 나갑니다.",
+        "킬 스위치는 매수만 막아요.",
+    ],
+)
+def test_the_app_says_itself_that_the_stop_button_blocks_stops(claim: str) -> None:
+    """The real model wrote the first one although its prompt says the opposite."""
+    said = with_app_facts(f"RSI는 과매도 지표예요. {claim}", "위험해?", ko=True)
+    assert claim not in said and "RSI는 과매도 지표예요." in said
+    assert "손절도 나가지 않아요" in said
+
+
+def test_the_words_about_the_stop_button_match_the_risk_engine() -> None:
+    source = (Path(__file__).parents[1] / "app/engine/risk.py").read_text()
+    kill = source[source.index("# 1. Global Kill Switch") : source.index("# 2. Symbol")]
+    assert "OrderSide" not in kill, "the stop button now tells purchases and sales apart; change truth.py"
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "20일선이 60일선을 아래로 뚫는 데드크로스가 발생하려면 추가 하락이 필요합니다.",
+        "여러 번 신호가 나오면 누적 비중이 커질 수 있습니다.",
+        "현재 운용 중인 전략의 규칙입니다.",
+    ],
+)
+def test_an_answer_about_the_rule_keeps_no_guess_and_labels_the_rest(claim: str) -> None:
+    said = with_the_real_rule(f"RSI는 47이에요. {claim}", "데드크로스 나면 파는 거 맞아?", CROSS, ko=True)
+    assert claim not in said and "아래로 뚫을 때 모두 팔아요" in said
+    assert said.index("AI가 덧붙인 설명") < said.index("RSI는 47이에요.")
+
+
+def test_an_index_in_a_wish_about_the_open_strategy_is_a_market_and_not_a_stock(tmp_path: Path) -> None:
+    offered = _sentences("코스피 종가가 120일 이동평균선보다 높을 때만 매수")
+    with _client(tmp_path, ScriptedLLM(offered, offered, intent="create_strategy")) as client:
+        body = _say(client, "코스피가 120일선 위일 때만 사게 해줘. 파는 건 상관없이", _open(CROSS))
+    (card,) = body["extras"]["change_set"]["changes"]
+    assert body["intent"] == "edit_workflow" and card["title_ko"].startswith("시장 조건 추가: KODEX 200이 120일선 아래면")
+    assert "전체 정지" not in body["reply_text"] and not any("매수" in s for s in body["suggestions"])
+
+
+@pytest.mark.parametrize(
+    ("message", "fact"),
+    [
+        ("전체 정지 누르면 손절은 나가지?", "손절도 나가지 않아요"),
+        ("야간 보호 켜면 손절도 안 돼?", "파는 주문은 막지 않아요"),
+        ("위험 한도 걸리면 못 팔아?", "이 한도들은 파는 주문을 막지 않아요"),
+    ],
+)
+def test_a_question_about_a_feature_needs_no_model(tmp_path: Path, message: str, fact: str) -> None:
+    with _client(tmp_path, ScriptedLLM()) as client:
+        body = _say(client, message, _open(CROSS))
+    assert fact in body["reply_text"] and body["llm_used"] is False and body["extras"]["change_set"] is None
+
+
+def test_a_next_step_never_loosens_a_stop_that_nobody_asked_about(tmp_path: Path) -> None:
+    base = _built("삼성전자 RSI(14)가 30 이하일 때 매수, 손절 5%")
+    with _client(tmp_path, ScriptedLLM('{"intent": "explain_workflow"}')) as client:
+        body = _say(client, "이 전략 설명해줘", _open(base))
+    assert "손절 7% 추가해줘" not in body["suggestions"]

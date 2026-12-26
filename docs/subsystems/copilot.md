@@ -124,6 +124,8 @@ Only the app's reader changes a strategy. Each request becomes a card in `extras
 
 Every suggestion of every reply passes `_that_work`, which follows it once, so a button never leads to a refusal. Without a model the reasons and the reader's own ideas remain.
 
+A model's free text is checked as well ([`truth.py`](../../backend/app/copilot/truth.py)). Sentences about 전체 정지, 야간 보호 and 위험 한도 are replaced by fixed text of the app, because a model with these facts in its prompt still wrote that the stop button lets sales through. On a question about the open strategy, its rules come first, read from the graph. Sentences about whether it runs, how near a crossing is and what a repeated signal buys are taken out, and what remains stands under "AI가 덧붙인 설명 (틀릴 수 있어요)".
+
 `extras.checks` holds one row for each part. For a new strategy the server reads the finished graph and compares it with every phrase ([`read_back.py`](../../backend/app/copilot/read_back.py)).
 
 | `status` | Meaning |
