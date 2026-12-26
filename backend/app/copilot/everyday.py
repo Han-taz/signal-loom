@@ -973,5 +973,3 @@ def in_plain_words(message: str, graph: WorkflowGraph, *, on_unknown: Callable[[
     except _Unsure as exc:
         on_unknown(str(exc))
         return None
-
-
