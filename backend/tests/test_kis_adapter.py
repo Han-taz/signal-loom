@@ -362,12 +362,13 @@ async def test_account_snapshot_combines_kr_and_us_balances_and_positions(
                     "output1": [
                         {
                             "pdno": "005930",
+                            "prdt_name": "삼성전자 ",
                             "hldg_qty": "10",
                             "pchs_avg_pric": "68000",
                             "prpr": "70000",
                         }
                     ],
-                    "output2": [{"dnca_tot_amt": "3000000", "tot_evlu_amt": "3700000"}],
+                    "output2": [{"prvs_rcdl_excc_amt": "3000000", "tot_evlu_amt": "3700000"}],
                 },
             )
         )
@@ -385,8 +386,14 @@ async def test_account_snapshot_combines_kr_and_us_balances_and_positions(
                             "now_pric2": "210.00",
                         }
                     ],
-                    "output2": {"frcr_dncl_amt_2": "1500.00"},
+                    "output2": {"frcr_pchs_amt1": "380.00000"},
                 },
+            )
+        )
+        respx.get(f"{KIS_PAPER_BASE_URL}/uapi/overseas-stock/v1/trading/inquire-psamount").mock(
+            return_value=httpx.Response(
+                200,
+                json={"rt_cd": "0", "output": {"tr_crcy_cd": "USD", "ovrs_ord_psbl_amt": "1500.00"}},
             )
         )
 
@@ -402,6 +409,10 @@ async def test_account_snapshot_combines_kr_and_us_balances_and_positions(
             aapl = snap.position_for(Symbol(exchange=Exchange.NASDAQ, ticker="AAPL"))
             assert aapl is not None
             assert aapl.unrealized_pnl == Decimal("40.00")
+            # The broker's name is kept for the check on searches and stays out of API replies.
+            samsung = snap.position_for(Symbol(exchange=Exchange.KRX, ticker="005930"))
+            assert samsung is not None and samsung.name == "삼성전자" and aapl.name == ""
+            assert "name" not in samsung.model_dump(mode="json")
         finally:
             await adapter.close()
     finally:
@@ -493,7 +504,7 @@ async def test_account_snapshot_caches_within_ttl_and_invalidates_after_order(
                     json={
                         "rt_cd": "0",
                         "output1": [],
-                        "output2": [{"dnca_tot_amt": "10000000", "tot_evlu_amt": "10000000"}],
+                        "output2": [{"prvs_rcdl_excc_amt": "10000000", "tot_evlu_amt": "10000000"}],
                     },
                 ),
                 httpx.Response(
@@ -501,7 +512,7 @@ async def test_account_snapshot_caches_within_ttl_and_invalidates_after_order(
                     json={
                         "rt_cd": "0",
                         "output1": [],
-                        "output2": [{"dnca_tot_amt": "9800000", "tot_evlu_amt": "10000000"}],
+                        "output2": [{"prvs_rcdl_excc_amt": "9800000", "tot_evlu_amt": "10000000"}],
                     },
                 ),
             ]
@@ -511,8 +522,11 @@ async def test_account_snapshot_caches_within_ttl_and_invalidates_after_order(
         ).mock(
             return_value=httpx.Response(
                 200,
-                json={"rt_cd": "0", "output1": [], "output2": {"frcr_dncl_amt_2": "0"}},
+                json={"rt_cd": "0", "output1": [], "output2": {}},
             )
+        )
+        respx.get(f"{KIS_PAPER_BASE_URL}/uapi/overseas-stock/v1/trading/inquire-psamount").mock(
+            return_value=httpx.Response(200, json={"rt_cd": "0"})
         )
         respx.post(f"{KIS_PAPER_BASE_URL}/uapi/domestic-stock/v1/trading/order-cash").mock(
             return_value=httpx.Response(

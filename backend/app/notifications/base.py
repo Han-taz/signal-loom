@@ -7,6 +7,7 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Protocol, TypeVar, runtime_checkable
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -17,6 +18,14 @@ class AlertSeverity(StrEnum):
     INFO = "info"
     WARNING = "warning"
     CRITICAL = "critical"
+
+
+_SEVERITY_WORD = {
+    AlertSeverity.INFO: "알림",
+    AlertSeverity.WARNING: "확인 필요",
+    AlertSeverity.CRITICAL: "긴급",
+}
+_SEOUL = ZoneInfo("Asia/Seoul")
 
 
 class AlertEvent(BaseModel):
@@ -39,12 +48,9 @@ class AlertEvent(BaseModel):
         return v.astimezone(UTC)
 
     def format_text(self) -> str:
-        header = f"[{self.severity.value.upper()}] {self.title}"
-        lines = [header, self.message]
-        for key, value in self.details.items():
-            lines.append(f"- {key}: {value}")
-        lines.append(f"time_utc: {self.occurred_at_utc.isoformat()}")
-        return "\n".join(lines)
+        """What the owner reads on the phone. `details` holds keys for the log and is left out."""
+        at = self.occurred_at_utc.astimezone(_SEOUL)
+        return f"[{_SEVERITY_WORD[self.severity]}] {self.title}\n{self.message}\n{at:%m-%d %H:%M} 한국 시각"
 
 
 @runtime_checkable

@@ -11,9 +11,12 @@ import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
 import { useEffect, useState } from "react";
 
+import { MESSAGES } from "@/design-system/i18n";
 import type { FetchLike } from "@/lib/api";
-import { compactDecimal, formatMoney, percent, roundDecimal } from "@/lib/format";
+import { compactDecimal, formatAmount, percent, roundDecimal } from "@/lib/format";
+import { describeFailure } from "@/lib/plain-error";
 import {
+  conditionLabel,
   formatConditionSummary,
   formatOutcomeLabel,
   formatReceiptHeadline,
@@ -22,6 +25,7 @@ import {
 } from "@/lib/plain-receipt";
 import { getReceiptDetail, listReceipts } from "@/lib/receipt-api";
 import type {
+  AIEvaluation,
   DecisionReceiptView,
   EvidenceSnapshot,
   OutcomeGroup,
@@ -42,9 +46,14 @@ export interface DecisionReceiptDrawerProps {
   initialItems?: readonly DecisionReceiptView[];
 }
 
-function formatUtcShort(iso: string): string {
-  return iso.replace("T", " ").slice(0, 16) + " UTC";
-}
+const GUARD_OUTCOMES: Record<AIEvaluation["guard_outcome"], Record<"ko" | "en", string>> = {
+  confirmed: { ko: "동의", en: "Agreed" },
+  vetoed_low_confidence: { ko: "확신도가 낮아 보류", en: "Held: low confidence" },
+  vetoed_non_inverting: { ko: "반대 의견이라 보류", en: "Held: disagreed" },
+  vetoed_fail_closed: { ko: "답이 없어 보류", en: "Held: no answer" },
+  skipped_upstream: { ko: "조건이 안 맞아 묻지 않음", en: "Not asked" },
+  backtest_deterministic: { ko: "과거 시험이라 통과로 봄", en: "Counted as agreed in a test" },
+};
 
 function EvidencePipeline({
   view,
@@ -61,23 +70,23 @@ function EvidencePipeline({
   const copy =
     locale === "ko"
       ? {
-          step1: "1. 지표",
-          step2: "2. AI",
-          step3: "3. 수량·정책",
-          step4: "4. 리스크 체크",
+          step1: "1. 지표와 조건",
+          step2: "2. AI 검토",
+          step3: "3. 수량과 권한",
+          step4: "4. 위험 한도",
           noIndicators: "기록된 기술 지표가 없습니다.",
-          noAi: "이 전략에는 AI 검증 단계가 없습니다.",
+          noAi: "이 전략에는 AI 검토가 없습니다.",
           aiConfidence: "확신도",
-          policy: "실행 방식",
+          policy: "주문 권한",
           qty: "수량",
           refPrice: "기준가",
           cash: "주문 가능 현금",
-          noRisk: "주문 생성 전 단계에서 종료되어 리스크 게이트를 호출하지 않았습니다.",
-          techTitle: "기술 감사 정보 (영수증 ID · 해시)",
+          noRisk: "주문을 만들기 전에 끝나 위험 한도를 볼 일이 없었습니다.",
+          techTitle: "기록 번호 (문의하거나 로그에서 찾을 때 씁니다)",
         }
       : {
           step1: "1. Indicators",
-          step2: "2. AI",
+          step2: "2. AI 검토",
           step3: "3. Sizing & Policy",
           step4: "4. Risk Checks",
           noIndicators: "No indicator readings recorded.",
@@ -105,7 +114,7 @@ function EvidencePipeline({
                   className="sl-tabular flex items-center justify-between gap-2 rounded-md bg-surface-elevated px-2.5 py-1.5"
                 >
                   <span className="font-medium text-foreground">
-                    {ind.indicator.toUpperCase()}({ind.period})
+                    {conditionLabel(`${ind.indicator.toUpperCase()}(${ind.period})`, locale)}
                   </span>
                   <span className="text-muted-foreground">
                     {ind.value !== null ? roundDecimal(ind.value, 4) : "—"}
@@ -143,7 +152,7 @@ function EvidencePipeline({
             <div className="space-y-1.5 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-medium text-foreground">
-                  {evidence.ai_evaluation.model || "AI Signal"}
+                  <span data-original>{evidence.ai_evaluation.model || (locale === "ko" ? "AI 검토" : "AI review")}</span>
                 </span>
                 <Badge
                   variant={
@@ -153,7 +162,7 @@ function EvidencePipeline({
                         ? "warning"
                         : "neutral"
                   }
-                  label={evidence.ai_evaluation.guard_outcome}
+                  label={GUARD_OUTCOMES[evidence.ai_evaluation.guard_outcome][locale]}
                 />
               </div>
               <div className="sl-tabular text-muted-foreground">
@@ -161,7 +170,7 @@ function EvidencePipeline({
                 {percent(evidence.ai_evaluation.min_confidence, 2)}
               </div>
               {evidence.ai_evaluation.rationale && (
-                <p className="rounded-md bg-surface-elevated p-2 text-foreground">
+                <p data-original className="rounded-md bg-surface-elevated p-2 text-foreground">
                   {evidence.ai_evaluation.rationale}
                 </p>
               )}
@@ -182,14 +191,14 @@ function EvidencePipeline({
             <div className="rounded-md bg-surface-elevated p-2">
               <div className="text-muted-foreground">{copy.policy}</div>
               <div className="mt-0.5 font-semibold text-foreground">
-                {receipt.execution_policy ?? receipt.channel}
+                {receipt.execution_policy ? MESSAGES[locale].autopilot.policies[receipt.execution_policy] : locale === "ko" ? "직접 낸 주문" : "Placed by you"}
               </div>
             </div>
             <div className="rounded-md bg-surface-elevated p-2">
               <div className="text-muted-foreground">{copy.qty}</div>
               <div className="mt-0.5 font-semibold text-foreground">
                 {receipt.quantity !== null
-                  ? `${compactDecimal(receipt.quantity)} (${receipt.side ?? "—"})`
+                  ? `${compactDecimal(receipt.quantity)} (${receipt.side ? MESSAGES[locale].orderSide[receipt.side] : "—"})`
                   : evidence?.sizing_target_qty !== null && evidence?.sizing_target_qty !== undefined
                     ? `${compactDecimal(evidence.sizing_target_qty)}`
                     : "—"}
@@ -199,7 +208,7 @@ function EvidencePipeline({
               <div className="text-muted-foreground">{copy.refPrice}</div>
               <div className="mt-0.5 font-semibold text-foreground">
                 {receipt.reference_price !== null
-                  ? formatMoney(receipt.reference_price, currency)
+                  ? formatAmount(receipt.reference_price, currency, locale)
                   : "—"}
               </div>
             </div>
@@ -207,10 +216,7 @@ function EvidencePipeline({
               <div className="text-muted-foreground">{copy.cash}</div>
               <div className="mt-0.5 font-semibold text-foreground">
                 {evidence?.portfolio_state
-                  ? formatMoney(
-                      evidence.portfolio_state.cash_available,
-                      evidence.portfolio_state.currency,
-                    )
+                  ? formatAmount(evidence.portfolio_state.cash_available, evidence.portfolio_state.currency, locale)
                   : "—"}
               </div>
             </div>
@@ -267,7 +273,7 @@ function EvidencePipeline({
         data-testid="receipt-technical-footer"
       >
         <summary className="font-medium text-foreground">{copy.techTitle}</summary>
-        <dl className="sl-tabular mt-2 grid grid-cols-1 gap-1 font-mono">
+        <dl data-code className="sl-tabular mt-2 grid grid-cols-1 gap-1 font-mono">
           <div>receipt_id: {receipt.receipt_id}</div>
           {receipt.run_id && <div>run_id: {receipt.run_id}</div>}
           {receipt.evidence_hash && <div>evidence_hash: {receipt.evidence_hash}</div>}
@@ -347,7 +353,7 @@ export function DecisionReceiptDrawer({
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted) return;
-        setError(err instanceof Error ? err.message : "Failed to load receipts");
+        setError(describeFailure(err));
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);
@@ -400,17 +406,17 @@ export function DecisionReceiptDrawer({
     : null;
 
   const drawerTitle =
-    title ?? (locale === "ko" ? "의사결정 영수증" : "Decision Receipts");
+    title ?? (locale === "ko" ? "판단 기록" : "Decision Receipts");
   const filterLabels =
     locale === "ko"
       ? {
-          aria: "의사결정 영수증 필터",
+          aria: "판단 기록 거르기",
           all: "전체",
           non_trade: "안 산 이유",
           trade: "주문·체결",
           intervention: "내 개입",
-          empty: "조건에 맞는 의사결정 기록이 아직 없습니다.",
-          loading: "의사결정 영수증을 불러오는 중...",
+          empty: "이 조건에 맞는 기록이 없습니다.",
+          loading: "판단 기록을 불러오는 중",
         }
       : {
           aria: "Decision receipt outcome filter",
@@ -436,7 +442,7 @@ export function DecisionReceiptDrawer({
             title={drawerTitle}
             subtitle={
               locale === "ko"
-                ? "매매한 이유와 안 산 이유까지 근거와 함께 확인합니다."
+                ? "산 이유와 사지 않은 이유를 근거와 함께 봅니다."
                 : "Inspect why every trade happened — and why non-trades were skipped."
             }
             onOpenChange={onOpenChange}
@@ -482,7 +488,7 @@ export function DecisionReceiptDrawer({
                 <div className="space-y-2" data-testid="receipt-list">
                   {items.map((item) => {
                     const { receipt, evidence } = item;
-                    const outcomeInfo = formatOutcomeLabel(receipt.outcome, locale);
+                    const outcomeInfo = formatOutcomeLabel(receipt.outcome, locale, receipt.primary_reason_code);
                     const headline = formatReceiptHeadline(receipt, evidence, locale);
                     const isSelected = resolvedView?.receipt.receipt_id === receipt.receipt_id;
                     return (
@@ -519,7 +525,7 @@ export function DecisionReceiptDrawer({
                             )}
                           </HStack>
                           <span className="sl-tabular text-xs text-muted-foreground">
-                            {formatUtcShort(receipt.last_observed_at_utc)}
+                            {new Date(receipt.last_observed_at_utc).toLocaleString(locale, { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}
                           </span>
                         </HStack>
                         <p className="mt-1.5 text-sm font-medium text-foreground">{headline}</p>

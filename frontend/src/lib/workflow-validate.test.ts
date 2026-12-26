@@ -23,7 +23,7 @@ describe("live strategy checks", () => {
     ["signal", { left_node_id: "data" }, /끊겨/, /missing/],
     ["signal", { left_field: "confidence" }, /‘confidence’/, /“confidence”/],
     ["ai_gate", { min_confidence: "1.01" }, /1 이하/, /at most 1/],
-    ["sizer", { equity_fraction: "10" }, /10%는 0.10/, /10% as 0.10/],
+    ["sizer", { equity_fraction: "10" }, /0%보다 크고 100% 이하/, /above 0% and at most 100%/],
     ["sizer", { equity_fraction: undefined }, /자산 비중/, /equity/i],
     ["sizer", { sizing_mode: "tranche_of_equity", tranche_fraction: "0.4", max_equity_fraction: "0.30" }, /최대 비중보다/, /cannot exceed/],
     ["intent", { limit_offset_bps: "501" }, /500 이하/, /at most 500/],

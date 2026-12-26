@@ -26,6 +26,7 @@ from app.ai.models import (
     AIProviderId,
     ProviderModelInfo,
 )
+from app.workflow.completion import CompletionSender
 from app.workflow.llm import is_selectable_chat_model
 
 CODEX_CLIENT_VERSION = "0.171.0"
@@ -169,6 +170,7 @@ class OpenAICompatibleAdapter:
         self._base_url = normalized
         self._owns_client = http_client is None
         self._client = http_client or httpx.AsyncClient(timeout=max(2.0, timeout_seconds))
+        self._sender = CompletionSender(self._client)
 
     @property
     def provider_id(self) -> AIProviderId:
@@ -252,17 +254,27 @@ class OpenAICompatibleAdapter:
             ],
             "max_tokens": max_tokens,
         }
-        # Reasoning models (o1/o3/o4) reject temperature=0 on OpenAI; omit temperature for them
-        if not model.lower().startswith(("o1", "o3", "o4")):
-            body["temperature"] = 0
         if json_mode:
             body["response_format"] = {"type": "json_object"}
 
+        content = (await self.chat_message(body)).get("content")
+        if isinstance(content, list):
+            parts = [str(p.get("text", "")) for p in content if isinstance(p, dict) and p.get("type") == "text"]
+            content = "".join(parts)
+        if not isinstance(content, str) or not content.strip():
+            raise AIProviderError("provider_error", f"{self._provider_id}: Empty completion response.", status_code=502)
+        return content
+
+    async def chat_message(
+        self, body: dict[str, Any], *, timeout_seconds: float | None = None
+    ) -> dict[str, Any]:
+        """Send one chat completion and return the first message as the provider wrote it."""
         try:
-            resp = await self._client.post(
+            resp = await self._sender.post(
                 self._endpoint("/chat/completions"),
                 headers=self._headers(),
-                json=body,
+                body=body,
+                timeout=httpx.USE_CLIENT_DEFAULT if timeout_seconds is None else timeout_seconds,
             )
         except httpx.TimeoutException as exc:
             raise AIProviderError("provider_error", f"{self._provider_id}: Request timed out.", status_code=504) from exc
@@ -281,13 +293,7 @@ class OpenAICompatibleAdapter:
         if not isinstance(choices, list) or not choices:
             raise AIProviderError("provider_error", f"{self._provider_id}: Response missing choices.", status_code=502)
         message = choices[0].get("message") if isinstance(choices[0], dict) else None
-        content = message.get("content") if isinstance(message, dict) else None
-        if isinstance(content, list):
-            parts = [str(p.get("text", "")) for p in content if isinstance(p, dict) and p.get("type") == "text"]
-            content = "".join(parts)
-        if not isinstance(content, str) or not content.strip():
-            raise AIProviderError("provider_error", f"{self._provider_id}: Empty completion response.", status_code=502)
-        return content
+        return message if isinstance(message, dict) else {}
 
 
 class OllamaAdapter:
@@ -587,6 +593,7 @@ class AnthropicAdapter:
         self._base_url = normalized
         self._owns_client = http_client is None
         self._client = http_client or httpx.AsyncClient(timeout=max(2.0, timeout_seconds))
+        self._sender = CompletionSender(self._client)
 
     @property
     def provider_id(self) -> AIProviderId:
@@ -654,15 +661,12 @@ class AnthropicAdapter:
         body: dict[str, Any] = {
             "model": model,
             "max_tokens": max_tokens,
-            "temperature": 0,
             "system": effective_system,
             "messages": [{"role": "user", "content": user_prompt}],
         }
         try:
-            resp = await self._client.post(
-                f"{self._base_url}/messages",
-                headers=self._headers(),
-                json=body,
+            resp = await self._sender.post(
+                f"{self._base_url}/messages", headers=self._headers(), body=body
             )
         except httpx.TimeoutException as exc:
             raise AIProviderError("provider_error", "anthropic: Request timed out.", status_code=504) from exc

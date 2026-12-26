@@ -31,6 +31,8 @@ export interface EditorDoc {
   readonly edges: readonly StrategyFlowEdge[];
   /** Travels with every edit and undo step, so a save is checked against the version it edits. */
   readonly stored?: StoredVersion;
+  /** The user placed the blocks. Otherwise the editor lays them out and leaves stored positions alone. */
+  readonly arranged?: boolean;
 }
 
 export interface Link {
@@ -42,7 +44,7 @@ export interface Link {
 export const MAX_NODES = 64;
 const MAX_GATE_SOURCES = 8;
 const COLUMN = 280;
-const ROW = 170;
+const ROW = 150;
 
 export function docFromGraph(graph: WorkflowGraph): EditorDoc {
   const { id, name, description, execution_policy } = graph;
@@ -280,10 +282,28 @@ export function connectionProblem(doc: EditorDoc, catalog: BlockCatalog, link: L
   if (input.many && current.length >= MAX_GATE_SOURCES) {
     return { ko: `신호는 ${MAX_GATE_SOURCES}개까지 묶을 수 있어요.`, en: `You can combine up to ${MAX_GATE_SOURCES} signals.` };
   }
+  if (!input.many && from?.category === "signal" && target.data.nodeType !== "condition_filter") {
+    const buys = (id: string) => directionsOf(doc, catalog, id).has("bullish");
+    if (current.some(buys) && !buys(source.id)) {
+      return {
+        ko: "이 조건은 팔기만 해서, 여기에 연결하면 지금의 사는 조건이 빠져요. 문장 보기의 ‘팔 때’에서 ‘파는 조건’으로 더해 주세요.",
+        en: "This condition only sells, so connecting it here would drop the buying rule. Add it under “Exit” in the sentence view.",
+      };
+    }
+  }
   if (reaches(doc, target.id, source.id)) {
     return { ko: "연결이 되돌아와 끝없이 돌게 돼요.", en: "That would make the blocks loop forever." };
   }
   return null;
+}
+
+/** A block that waits for a buy and a sell on the same day, so that it never buys. */
+export function blockedGate(doc: EditorDoc, catalog: BlockCatalog): string | null {
+  return doc.nodes.find((node) => {
+    if (node.data.nodeType !== "logic_gate" || directionsOf(doc, catalog, node.id).has("bullish")) return false;
+    const sources = sourcesOf(doc, node, catalog.get(node.data.nodeType), "source_node_ids");
+    return sources.some((id) => directionsOf(doc, catalog, id).has("bullish"));
+  })?.id ?? null;
 }
 
 /** Connects a valid link. Single inputs switch to the new source; an invalid link changes nothing. */
@@ -435,21 +455,15 @@ export function removeCanvasEdges(doc: EditorDoc, catalog: BlockCatalog, removed
 }
 
 function freeSpot(doc: EditorDoc, wanted: { x: number; y: number }) {
-  let { y } = wanted;
+  let { x } = wanted;
   const taken = () => doc.nodes.some(({ position }) =>
-    Math.abs(position.x - wanted.x) < COLUMN - 30 && Math.abs(position.y - y) < ROW - 20);
-  while (taken()) y += 10;
-  return { x: wanted.x, y };
+    Math.abs(position.y - wanted.y) < ROW - 20 && Math.abs(position.x - x) < COLUMN - 20);
+  while (taken()) x += 10;
+  return { x, y: wanted.y };
 }
 
 function descendants(doc: EditorDoc, id: string): Set<string> {
   return new Set(doc.nodes.filter((node) => node.id !== id && reaches(doc, id, node.id)).map((node) => node.id));
-}
-
-function ancestorSymbol(doc: EditorDoc, id: string) {
-  const data = doc.nodes.find((node) => node.data.nodeType === "ohlcv_data" && reaches(doc, node.id, id));
-  const symbol = SymbolSchema.safeParse(data?.data.config.symbol);
-  return symbol.success ? symbol.data : null;
 }
 
 /** A sensible first comparison for each indicator (or AI confidence). Price-like ones compare against the close instead. */
@@ -484,13 +498,16 @@ export interface InsertRequest {
   readonly after?: string | null;
   /** Also sit between `after` and the blocks that read it, when both ends fit. */
   readonly splice?: boolean;
+  /** Sit on exactly this line. `after` must be its source. */
+  readonly between?: Link;
+  readonly position?: { readonly x: number; readonly y: number };
 }
 
 /** Adds a block, connects it and gives it settings that already validate where that is possible. */
 export function insertBlock(
   doc: EditorDoc,
   catalog: BlockCatalog,
-  { type, after, splice = true }: InsertRequest,
+  { type, after, splice = true, between, position }: InsertRequest,
 ): { doc: EditorDoc; id: string } {
   const id = newId(type.replace(/[^a-z0-9_]/gi, "_").slice(0, 50), doc.nodes.map((node) => node.id));
   const block = catalog.get(type);
@@ -498,25 +515,25 @@ export function insertBlock(
   const input = source && block?.inputs.find(({ accepts }) => accepts.includes(source.data.nodeType));
   const sourceBlock = source && catalog.get(source.data.nodeType);
   // A condition reads a number, so putting it in a signal path would discard the signal's direction.
-  const readers = source && input && splice && type !== "condition_filter" && block?.category === "signal" && sourceBlock?.category === "signal"
+  const readers = between ? [between] : source && input && splice && type !== "condition_filter" && block?.category === "signal" && sourceBlock?.category === "signal"
     ? doc.nodes.flatMap((node) => linksInto(doc, node, catalog)).filter((link) => link.source === source.id
       && catalog.get(nodeOf(doc, link.target)?.data.nodeType ?? "")?.inputs
         .find(({ port }) => port === link.port)?.accepts.includes(type))
     : [];
 
-  const rightmost = Math.max(...doc.nodes.map(({ position }) => position.x), 40 - COLUMN);
-  const wanted = source
-    ? { x: source.position.x + COLUMN, y: source.position.y }
-    : { x: block?.inputs.length ? rightmost + COLUMN : 40, y: 80 };
+  const lowest = Math.max(...doc.nodes.map((node) => node.position.y), 40 - ROW);
+  const wanted = position ?? (source
+    ? { x: source.position.x, y: source.position.y + ROW }
+    : { x: 40, y: block?.inputs.length ? lowest + ROW : 40 });
   let next = doc;
   if (readers.length && source) {
     const behind = descendants(doc, source.id);
-    const shift = readers.some(({ target }) => (nodeOf(doc, target)?.position.x ?? 0) < wanted.x + COLUMN);
+    const shift = readers.some(({ target }) => (nodeOf(doc, target)?.position.y ?? 0) < wanted.y + ROW);
     if (shift) {
       next = {
         ...next,
         nodes: next.nodes.map((node) => behind.has(node.id)
-          ? { ...node, position: { ...node.position, x: node.position.x + COLUMN } } : node),
+          ? { ...node, position: { ...node.position, y: node.position.y + ROW } } : node),
       };
     }
   }
@@ -552,13 +569,6 @@ export function insertBlock(
   if (type === "ai_signal" && sourceBlock?.category !== "signal") {
     next = updateConfig(next, id, { require_upstream_bullish: false });
   }
-  if (type === "order_intent") {
-    const symbol = ancestorSymbol(next, id);
-    // Overseas orders need a limit price.
-    if (symbol && symbol.exchange !== "KRX" && symbol.exchange !== "NXT") {
-      next = updateConfig(next, id, { order_kind: "limit" });
-    }
-  }
   return { doc: next, id };
 }
 
@@ -584,7 +594,7 @@ export function duplicateNode(doc: EditorDoc, catalog: BlockCatalog, sourceId: s
   const copy: StrategyFlowNode = {
     id,
     type: "strategyNode",
-    position: freeSpot(doc, { x: original.position.x, y: original.position.y + ROW }),
+    position: freeSpot(doc, { x: original.position.x + COLUMN, y: original.position.y }),
     data: { ...original.data, label: id, config: structuredClone(original.data.config) },
   };
   const edges = [...doc.edges];
@@ -598,49 +608,64 @@ export function duplicateNode(doc: EditorDoc, catalog: BlockCatalog, sourceId: s
   return { doc: { ...doc, nodes: [...doc.nodes, copy], edges }, id };
 }
 
-/** How many steps from the start each node is, along its longest path. */
-function layersOf(doc: EditorDoc): Map<string, number> {
-  const inputs = new Map(doc.nodes.map(({ id }) => [id, incoming(doc, id)]));
-  const layer = new Map<string, number>();
-  for (let pass = 0; pass < doc.nodes.length; pass += 1) {
-    for (const { id } of doc.nodes) {
-      const depth = Math.max(-1, ...(inputs.get(id) ?? []).map((source) => layer.get(source) ?? 0)) + 1;
-      layer.set(id, Math.min(depth, doc.nodes.length));
-    }
-  }
-  return layer;
+/** Copied blocks and the connections into them. */
+export interface BlockClip {
+  readonly nodes: readonly StrategyFlowNode[];
+  readonly links: readonly Link[];
 }
 
-/** Nodes in the order data flows through them, for the step list. */
-export function flowOrder(doc: EditorDoc): StrategyFlowNode[] {
-  const layer = layersOf(doc);
-  return [...doc.nodes].sort((a, b) => (layer.get(a.id) ?? 0) - (layer.get(b.id) ?? 0));
+export function copyBlocks(doc: EditorDoc, catalog: BlockCatalog, ids: readonly string[]): BlockClip | null {
+  const nodes = doc.nodes.filter(({ id }) => ids.includes(id));
+  if (!nodes.length) return null;
+  return structuredClone({ nodes, links: nodes.flatMap((node) => linksInto(doc, node, catalog)) });
 }
 
-/** Left-to-right layers, each ordered by its inputs' average height. */
-export function autoLayout(doc: EditorDoc): EditorDoc {
-  const inputs = new Map(doc.nodes.map(({ id }) => [id, incoming(doc, id)]));
-  const layer = layersOf(doc);
-  const layers = new Map<number, string[]>();
-  for (const { id } of doc.nodes) {
-    const depth = layer.get(id) ?? 0;
-    layers.set(depth, [...(layers.get(depth) ?? []), id]);
+/**
+ * Adds copies with new names. Connections among the copied blocks are kept, and so are connections
+ * from blocks that are still here. Anything else is left open for the user to connect.
+ */
+export function pasteBlocks(doc: EditorDoc, catalog: BlockCatalog, clip: BlockClip): { doc: EditorDoc; ids: string[] } | null {
+  if (!clip.nodes.length || doc.nodes.length + clip.nodes.length > MAX_NODES) return null;
+  const renamed = new Map<string, string>();
+  let next = doc;
+  for (const original of clip.nodes) {
+    const id = newId(original.data.nodeType.slice(0, 50), next.nodes.map((node) => node.id));
+    renamed.set(original.id, id);
+    const ports = new Set(catalog.get(original.data.nodeType)?.inputs.map(({ port }) => port));
+    const config = Object.fromEntries(Object.entries(structuredClone(original.data.config)).filter(([key]) => !ports.has(key)));
+    const { x, y } = original.position;
+    next = { ...next, nodes: [...next.nodes, { ...original, id, selected: false, position: freeSpot(next, { x: x + 30, y: y + 30 }), data: { ...original.data, label: id, config } }] };
   }
-  const tallest = Math.max(1, ...[...layers.values()].map((ids) => ids.length));
-  const placed = new Map<string, { x: number; y: number }>();
-  for (const depth of [...layers.keys()].sort((a, b) => a - b)) {
-    const pull = (id: string) => {
-      const heights = (inputs.get(id) ?? []).flatMap((source) => placed.get(source)?.y ?? []);
-      return heights.length ? heights.reduce((sum, y) => sum + y, 0) / heights.length : 0;
-    };
-    const ids = (layers.get(depth) ?? []).map((id) => ({ id, pull: pull(id) })).sort((a, b) => a.pull - b.pull);
-    const top = 40 + Math.round(((tallest - ids.length) * ROW) / 2);
-    ids.forEach(({ id }, index) => placed.set(id, { x: 40 + depth * COLUMN, y: top + index * ROW }));
+  for (const { source, target, port } of clip.links) {
+    const to = renamed.get(target);
+    const from = renamed.get(source) ?? source;
+    const node = to === undefined ? undefined : nodeOf(next, to);
+    if (!to || !node || connectionProblem(next, catalog, { source: from, target: to, port })) continue;
+    const { config } = node.data;
+    next = connect(next, catalog, { source: from, target: to, port });
+    // Reconnecting picks fresh fields; the copied settings win.
+    const primary = config.primary_node_id;
+    next = updateConfig(next, to, {
+      ...Object.fromEntries(["left_field", "right_field"].filter((key) => config[key] !== undefined).map((key) => [key, config[key]])),
+      ...(typeof primary === "string" ? { primary_node_id: renamed.get(primary) ?? primary } : {}),
+    });
   }
-  return {
-    ...doc,
-    nodes: doc.nodes.map((node) => ({ ...node, position: placed.get(node.id) ?? node.position })),
-  };
+  return { doc: next, ids: [...renamed.values()] };
+}
+
+/** Moves the end of one line to another block. An invalid move changes nothing. */
+export function rewire(doc: EditorDoc, catalog: BlockCatalog, from: CanvasEdge, to: Link): EditorDoc {
+  const detached = removeCanvasEdges(doc, catalog, [from]);
+  return connectionProblem(detached, catalog, to) ? doc : connect(detached, catalog, to);
+}
+
+/** The first input of `target` that takes `source`, preferring an empty one. */
+export function openPort(doc: EditorDoc, catalog: BlockCatalog, source: string, target: string): Link | null {
+  const node = nodeOf(doc, target);
+  const block = node && catalog.get(node.data.nodeType);
+  if (!node || !block) return null;
+  const links = block.inputs.map(({ port }) => ({ source, target, port })).filter((link) => !connectionProblem(doc, catalog, link));
+  return links.find(({ port }) => !sourcesOf(doc, node, block, port).length) ?? links[0] ?? null;
 }
 
 export interface PortState extends NodeInput {

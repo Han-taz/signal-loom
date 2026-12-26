@@ -16,7 +16,9 @@ import {
 } from "@/components/ui";
 import { useI18n } from "@/design-system/i18n";
 import { ApiRequestError, type SignalLoomApiClient } from "@/lib/api";
+import { describeFailure } from "@/lib/plain-error";
 import type { OrderRecord } from "@/lib/schemas";
+import { symbolCode } from "@/lib/symbols";
 
 const NONE = "none";
 
@@ -58,7 +60,7 @@ export function ResolveOrderDialog({ order, client, onClose, onResolved }: {
         setCandidates(listed);
         setChoice("");
       }
-      setError(describeFailure(failure, ko));
+      setError(whyUnsettled(failure, ko));
     } finally {
       setPending(false);
     }
@@ -95,8 +97,8 @@ export function ResolveOrderDialog({ order, client, onClose, onResolved }: {
           </AlertDialogTitle>
           <AlertDialogDescription>
             {ko
-              ? `${order.symbol.exchange}:${order.symbol.ticker} ${order.quantity}주 주문이 증권사에 접수됐는지 알 수 없어요. 증권사 앱의 주문 내역에서 확인한 뒤 접수되지 않은 주문으로 정리하세요. 주문을 다시 보내지는 않아요.`
-              : `We do not know whether the broker received ${order.quantity} × ${order.symbol.exchange}:${order.symbol.ticker}. Check the order history in your broker's app, then close it here as not placed. Nothing is sent again.`}
+              ? `${symbolCode(order.symbol, "ko")} ${order.quantity}주 주문이 증권사에 접수됐는지 알 수 없어요. 증권사 앱의 주문 내역에서 확인한 뒤 접수되지 않은 주문으로 정리하세요. 주문을 다시 보내지는 않아요.`
+              : `We do not know whether the broker received ${order.quantity} × ${symbolCode(order.symbol, "en")}. Check the order history in your broker's app, then close it here as not placed. Nothing is sent again.`}
           </AlertDialogDescription>
         </AlertDialogHeader>
 
@@ -140,21 +142,10 @@ export function ResolveOrderDialog({ order, client, onClose, onResolved }: {
   );
 }
 
-function describeFailure(failure: unknown, ko: boolean): string {
-  switch (failure instanceof ApiRequestError ? failure.code : "") {
-    case "order_may_exist_at_broker":
-      return ko ? "증권사에 같은 주문일 수 있는 내역이 있어요. 아래에서 골라 주세요."
-        : "The broker lists an order that may be this one. Choose below.";
-    case "order_outcome_too_recent":
-      return ko ? "방금 보낸 주문이라 아직 증권사에 나타날 수 있어요. 2분 뒤 다시 시도하세요."
-        : "This order is so recent that the broker may still list it. Try again in two minutes.";
-    case "order_not_awaiting_resolution":
-      return ko ? "이미 상태가 확인된 주문이에요. 화면을 새로고침해 주세요."
-        : "This order is already settled. Refresh the page.";
-    default: {
-      const detail = failure instanceof Error ? failure.message : String(failure);
-      return ko ? `증권사에서 확인하지 못해 주문을 그대로 뒀어요. (${detail})`
-        : `The order was left unchanged because the check failed. (${detail})`;
-    }
-  }
+const EXPLAINED = new Set(["order_may_exist_at_broker", "order_outcome_too_recent", "order_not_awaiting_resolution"]);
+
+function whyUnsettled(failure: unknown, ko: boolean): string {
+  const detail = describeFailure(failure, ko ? "ko" : "en");
+  if (failure instanceof ApiRequestError && EXPLAINED.has(failure.code)) return detail;
+  return ko ? `증권사에서 확인하지 못해 주문을 그대로 뒀습니다. ${detail}` : `The order was left unchanged because the check failed. ${detail}`;
 }

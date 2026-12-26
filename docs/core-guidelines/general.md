@@ -209,7 +209,7 @@ Technical indicator libraries (NumPy/Pandas) or chart coordinates may use `float
 
 ### Enforcement
 
-Review and static typing: flag `float` annotations on fields representing currency, price, quantity, fee, tax, PnL, or portfolio weight in `domain/`, `engine/`, `brokers/`, and `db/`.
+`python3 scripts/verify_invariants.py` rejects `float` annotations on financial names, singular or plural, in every directory it lists as financial. In `backend/app/quant/` it allows `float` only in the computation files, and it rejects imports of `app.quant` from `workflow/`, `engine/`, `scheduler/`, `shadow/`, and `brokers/`. See [quant analysis](../subsystems/quant-analysis.md).
 
 <a id="g7"></a>
 ## G.7: Do not implement broker-specific or strategy-specific branches inside core infrastructure

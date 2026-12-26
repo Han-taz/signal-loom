@@ -63,6 +63,8 @@ export const PositionSchema = z.object({
   avg_cost: DecimalStringSchema,
   last_price: DecimalStringSchema,
   currency: CurrencySchema,
+  /** Highest price since the purchase. Brokers that do not report it leave it out. */
+  high_watermark: DecimalStringSchema.nullish(),
 });
 export type Position = z.infer<typeof PositionSchema>;
 
@@ -101,6 +103,9 @@ export const OrderRecordSchema = z.object({
   rationale: z.string(),
   created_at_utc: z.string().datetime({ offset: true }),
   updated_at_utc: z.string().datetime({ offset: true }),
+  /** Who cancelled it. Null when it was cancelled elsewhere, and absent on older servers. */
+  cancel_requested_by: z.enum(["engine", "user"]).nullish(),
+  cancelled_at_utc: z.string().datetime({ offset: true }).nullish(),
 });
 export type OrderRecord = z.infer<typeof OrderRecordSchema>;
 
@@ -190,8 +195,12 @@ export const OrderIntentRequestSchema = z.object({
 });
 export type OrderIntentRequest = z.infer<typeof OrderIntentRequestSchema>;
 
-export const ApiErrorBodySchema = z.object({
-  code: z.string(),
-  message: z.string(),
-  detail: z.union([z.array(z.string()), z.string(), z.null()]).optional(),
-});
+/** Orders of the last 30 days on one stock that this app did not send. */
+export const OutsideTradingSchema = z.object({ symbol: z.string(), orders: z.number().int(), last_order_at_utc: z.string() });
+export type OutsideTrading = z.infer<typeof OutsideTradingSchema>;
+
+const TextDetailSchema = z.union([z.array(z.string()), z.string()]);
+/** `detail` holds texts, or the stocks that are traded outside the app (`outside_trading_unconfirmed`). */
+export const ApiErrorBodySchema = z.object({ code: z.string(), message: z.string(), detail: z.unknown() }).transform(({ code, message, detail }) => ({
+  code, message, detail: TextDetailSchema.safeParse(detail).data ?? null, outsideStocks: z.array(OutsideTradingSchema).safeParse(detail).data ?? [],
+}));

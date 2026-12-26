@@ -35,6 +35,7 @@ from app.engine.risk import RiskManager
 from app.scheduler.models import StrategySchedule
 from app.workflow.llm import LLMDecision
 from app.workflow.models import OHLCVBar, SignalDirection, WorkflowGraph
+from app.workflow.requirements import referenced_symbols
 from app.workflow.runner import WorkflowRunner
 
 ZERO = Decimal("0")
@@ -222,24 +223,6 @@ class RecordedVerdictLLMClient:
         return None
 
 
-def _extract_graph_symbols(graph: WorkflowGraph) -> tuple[Symbol, ...]:
-    found: dict[str, Symbol] = {}
-    for node in graph.nodes:
-        raw_sym = node.config.get("symbol")
-        if isinstance(raw_sym, dict):
-            with contextlib.suppress(Exception):
-                sym = Symbol.model_validate(raw_sym)
-                found[sym.canonical] = sym
-        raw_weights = node.config.get("target_weights")
-        if isinstance(raw_weights, dict):
-            for key in raw_weights:
-                if isinstance(key, str):
-                    with contextlib.suppress(Exception):
-                        sym = Symbol.parse(key)
-                        found[sym.canonical] = sym
-    return tuple(found[k] for k in sorted(found))
-
-
 def _row_to_ohlcv(symbol: Symbol, row: dict[str, str | int]) -> OHLCVBar:
     return OHLCVBar(
         symbol=symbol,
@@ -368,7 +351,7 @@ class CounterfactualEngine:
             window_end,
         )
 
-        symbols = _extract_graph_symbols(graph)
+        symbols = referenced_symbols(graph)
         primary_currency = symbols[0].exchange.currency if symbols else Currency.KRW
         bar_limit = max(bounded_days + 250, 400)
 

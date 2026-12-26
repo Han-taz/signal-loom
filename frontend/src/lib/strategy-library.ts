@@ -125,7 +125,7 @@ function signalGraph(id: string, name: string, description: string, rules: Signa
     last = gate;
   }
   if (rules.guard) {
-    const guard = add("guard", "position_guard", { source_node_id: last, ...rules.guard }, column++);
+    const guard = add("guard", "position_guard", { source_node_id: last, reentry_cooldown_bars: 3, ...rules.guard }, column++);
     link(last, guard);
     last = guard;
   }
@@ -133,12 +133,10 @@ function signalGraph(id: string, name: string, description: string, rules: Signa
     signal_node_id: last,
     ...(rules.sizing ?? { sizing_mode: "percent_of_equity", equity_fraction: "0.05" }),
     exit_on_bearish: true,
+    own_shares_only: true,
   }, column++);
   link(last, "sizer");
-  // US market orders are not supported.
-  add("intent", "order_intent", {
-    source_node_id: "sizer", order_kind: rules.symbol.startsWith("KRX:") ? "market" : "limit",
-  }, column);
+  add("intent", "order_intent", { source_node_id: "sizer", order_kind: "market" }, column);
   link("sizer", "intent");
 
   return WorkflowGraphSchema.parse({
@@ -154,7 +152,7 @@ function allocationGraph(id: string, name: string, description: string, weights:
       type: "rebalance_allocator",
       config: {
         target_weights: weights, drift_threshold: drift,
-        order_kind: Object.keys(weights)[0]!.startsWith("KRX:") ? "market" : "limit",
+        order_kind: "market", own_shares_only: true,
       },
       ui_position: { x: 320, y: 120 },
     }],

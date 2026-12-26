@@ -1,10 +1,11 @@
-"""FastAPI routes for SignalLoom A2UI v1.0 Copilot turns, JSONL streaming, and scoped actions."""
+"""FastAPI routes for SignalLoom A2UI v1.0 Copilot turns, streamed progress, and scoped actions."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import json
+import logging
 from collections.abc import AsyncIterator
 
 from fastapi import APIRouter, HTTPException, Request
@@ -20,6 +21,9 @@ from app.copilot.service import (
     CopilotTurnRequest,
     CopilotTurnResponse,
 )
+from app.copilot.turn import TurnStep
+
+logger = logging.getLogger(__name__)
 
 copilot_router = APIRouter(prefix="/api/v1/copilot", tags=["a2ui-copilot"])
 
@@ -65,59 +69,51 @@ async def copilot_turn(
     return result if result is not None else _client_closed_request()
 
 
-@copilot_router.post("/stream")
-async def copilot_stream(body: CopilotTurnRequest, request: Request) -> Response:
-    """Stream validated A2UI v1.0 JSONL messages (`application/x-ndjson`)."""
-    result = await _run_turn_while_connected(request, body)
-    if result is None:
-        return _client_closed_request()
+def _line(record: dict[str, object]) -> str:
+    return json.dumps(record, ensure_ascii=False) + "\n"
 
-    async def generate() -> AsyncIterator[str]:
-        yield (
-            json.dumps(
-                {
-                    "type": "meta",
-                    "turn_id": result.turn_id,
-                    "thread_id": result.thread_id,
-                    "intent": result.intent,
-                    "reply_text": result.reply_text,
-                    "proposal_id": result.proposal_id,
-                    "proposal_signature": result.proposal_signature,
-                    "llm_used": result.llm_used,
-                },
-                ensure_ascii=False,
-            )
-            + "\n"
-        )
+
+async def _stream_turn(request: Request, body: CopilotTurnRequest) -> AsyncIterator[str]:
+    """Yield a record per tool step while the turn runs, then the answer."""
+    steps: asyncio.Queue[TurnStep] = asyncio.Queue()
+    turn = asyncio.create_task(_get_service(request).handle_turn(body, on_step=steps.put_nowait))
+    gone = asyncio.create_task(_wait_for_disconnect(request))
+    step = asyncio.create_task(steps.get())
+    try:
+        while not turn.done() or step.done() or not steps.empty():
+            await asyncio.wait({turn, gone, step}, return_when=asyncio.FIRST_COMPLETED)
+            if step.done():
+                yield _line({"type": "step", **step.result().model_dump(mode="json")})
+                step = asyncio.create_task(steps.get())
+            elif gone.done():
+                return
+            await asyncio.sleep(0)
+        try:
+            result = await turn
+        except Exception:
+            # The status line is already sent, so the failure has to be a record.
+            logger.exception("Chat turn failed")
+            message = "The turn failed. See the server log."
+            yield _line({"type": "error", "code": "turn_failed", "message": message})
+            return
+        answer = result.model_dump(mode="json")
+        meta = ("turn_id", "thread_id", "intent", "reply_text")
+        yield _line({"type": "meta", **{key: answer[key] for key in meta}})
         for env in result.surfaces:
             yield env.model_dump_json(exclude_none=True) + "\n"
-        yield (
-            json.dumps(
-                {
-                    "type": "done",
-                    "turn_id": result.turn_id,
-                    "candidate_graph": (
-                        result.candidate_graph.model_dump(mode="json")
-                        if result.candidate_graph is not None
-                        else None
-                    ),
-                    "diff": (
-                        result.diff.model_dump(mode="json")
-                        if result.diff is not None
-                        else None
-                    ),
-                    "order_draft": (
-                        result.order_draft.model_dump(mode="json")
-                        if result.order_draft is not None
-                        else None
-                    ),
-                },
-                ensure_ascii=False,
-            )
-            + "\n"
-        )
+        yield _line({"type": "done", **answer})
+    finally:
+        for task in (turn, gone, step):
+            if not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
 
-    return StreamingResponse(generate(), media_type="application/x-ndjson")
+
+@copilot_router.post("/stream")
+async def copilot_stream(body: CopilotTurnRequest, request: Request) -> StreamingResponse:
+    """Stream one turn as JSON lines. The last record is `done` or `error`."""
+    return StreamingResponse(_stream_turn(request, body), media_type="application/x-ndjson")
 
 
 @copilot_router.post("/action", response_model=CopilotActionResponse)

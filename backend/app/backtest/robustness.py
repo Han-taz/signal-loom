@@ -17,9 +17,12 @@ from app.workflow.compiler import (
     perturb_strategy_spec,
 )
 from app.workflow.models import OHLCVBar
+from app.workflow.requirements import history_bars
 from app.workflow.strategy_spec import StrategySpec
 
 RobustnessGrade = Literal["robust", "caution", "overfit_risk"]
+
+EVALUATED_BARS = 120
 
 _ZERO = Decimal("0")
 _ONE = Decimal("1")
@@ -263,6 +266,12 @@ def _build_suggested_refinements(
     return tuple(suggestions[:4])
 
 
+def settled_warmup(spec: StrategySpec) -> int:
+    """Bars before the evaluation, so that its indicators equal those of a live run."""
+    graph = compile_strategy_spec(spec)
+    return max(compute_required_warmup(spec), *history_bars(graph).values(), 0)
+
+
 async def evaluate_strategy_robustness(
     spec: StrategySpec,
     bars_by_symbol: dict[Symbol, list[OHLCVBar]],
@@ -309,8 +318,16 @@ async def evaluate_strategy_robustness(
             evaluated_at_utc=now_utc,
         )
 
-    # Reserve warmup bars when history is long enough; otherwise evaluate from bar 0
-    eval_start_idx = warmup if len(primary_bars) > warmup + 10 else 0
+    engine = BacktestEngine()
+    base_graph = compile_strategy_spec(spec)
+
+    # Trade only on settled indicators, as a live run does. With less history start after the
+    # minimum warmup, and with hardly any at bar 0.
+    settled = settled_warmup(spec)
+    if len(primary_bars) >= settled + EVALUATED_BARS:
+        eval_start_idx = settled
+    else:
+        eval_start_idx = warmup if len(primary_bars) > warmup + 10 else 0
 
     eval_slice = primary_bars[eval_start_idx:]
     eval_start_utc = eval_slice[0].timestamp_utc
@@ -318,8 +335,6 @@ async def evaluate_strategy_robustness(
     is_cutoff_utc = eval_slice[split_idx - 1].timestamp_utc
     oos_start_utc = eval_slice[split_idx].timestamp_utc
 
-    engine = BacktestEngine()
-    base_graph = compile_strategy_spec(spec)
     full_cfg = base_cfg.model_copy(update={"evaluation_start_utc": eval_start_utc})
 
     # 1. Full evaluation window

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import time
 import uuid
@@ -48,6 +49,8 @@ from app.domain.models import Symbol
 from app.market.symbols import SymbolSearchItem, parse_ai_symbol_candidates
 from app.workflow.llm import LLMDecision, parse_llm_decision
 
+logger = logging.getLogger(__name__)
+
 
 class _StoredProviderEntry(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -64,7 +67,7 @@ class _StoredHubFile(BaseModel):
     providers: dict[str, _StoredProviderEntry] = {}
 
 
-def _atomic_write_0600(path: Path, data: dict[str, Any]) -> None:
+def atomic_write_0600(path: Path, data: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.parent / f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
     encoded = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
@@ -158,7 +161,7 @@ class MultiProviderLLMHub:
             return _StoredHubFile()
 
     def _save_state(self, next_state: _StoredHubFile) -> None:
-        _atomic_write_0600(self._creds_file, next_state.model_dump(mode="json"))
+        atomic_write_0600(self._creds_file, next_state.model_dump(mode="json"))
         self._state = next_state
 
     def _on_codex_signin_changed(self) -> None:
@@ -437,6 +440,15 @@ class MultiProviderLLMHub:
             self._models_cache[pid] = (now, [], err)
             return ([], err)
 
+    def search_gateway(self) -> OpenAICompatibleAdapter | None:
+        """The connected gateway that can search the web, if any."""
+        adapter = self._adapters.get("litellm")
+        return adapter if isinstance(adapter, OpenAICompatibleAdapter) else None
+
+    async def gateway_model_names(self) -> list[str]:
+        models, _ = await self._list_provider_models("litellm")
+        return [info.model for info in models]
+
     async def get_provider_status(
         self,
         pid: AIProviderId,
@@ -618,13 +630,18 @@ class MultiProviderLLMHub:
     ) -> str:
         """Run a JSON-oriented chat completion through whichever AI provider owns `model`."""
         adapter, active_model = self._resolve_adapter_and_model(model)
-        return await adapter.complete_text(
-            model=active_model,
-            system_prompt=system_prompt,
-            user_prompt=user_prompt,
-            json_mode=True,
-            max_tokens=max_tokens,
-        )
+        try:
+            return await adapter.complete_text(
+                model=active_model,
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                json_mode=True,
+                max_tokens=max_tokens,
+            )
+        except AIProviderError as exc:
+            # Callers fall back to rules, so this log is the only trace of the cause.
+            logger.warning("AI model %s did not answer: %s", active_model, exc.message)
+            raise
 
     async def complete_text(
         self,
@@ -636,13 +653,18 @@ class MultiProviderLLMHub:
     ) -> str:
         """Run a natural Markdown chat completion through whichever AI provider owns `model`."""
         adapter, active_model = self._resolve_adapter_and_model(model)
-        return await adapter.complete_text(
-            model=active_model,
-            system_prompt=system_prompt,
-            user_prompt=user_prompt,
-            json_mode=False,
-            max_tokens=max_tokens,
-        )
+        try:
+            return await adapter.complete_text(
+                model=active_model,
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                json_mode=False,
+                max_tokens=max_tokens,
+            )
+        except AIProviderError as exc:
+            # Callers fall back to rules, so this log is the only trace of the cause.
+            logger.warning("AI model %s did not answer: %s", active_model, exc.message)
+            raise
 
     def resolve_effective_model_ref(self, requested_model: str | None) -> str | None:
         """Return the canonical `<provider>/<model>` ref that will handle `requested_model`."""

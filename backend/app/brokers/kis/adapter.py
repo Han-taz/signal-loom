@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -15,23 +16,27 @@ import httpx
 
 from app.brokers.base import register_broker
 from app.brokers.kis.auth import KISTokenManager
+from app.brokers.kis.closing_prices import ClosingPrices
 from app.brokers.kis.rate_limit import AsyncTokenBucket
 from app.brokers.kis.schemas import (
     KisDomesticBalanceResponse,
     KisDomesticDailyChartResponse,
     KisDomesticFillsResponse,
     KisDomesticQuoteResponse,
+    KisDomesticSummaryItem,
     KisEnvelope,
     KisOrderResponse,
     KisOverseasBalanceResponse,
     KisOverseasDailyChartResponse,
     KisOverseasFillsResponse,
+    KisOverseasOrderCapacityResponse,
     KisOverseasQuoteResponse,
 )
 from app.brokers.kis.symbols import (
     from_kis_overseas_exchange,
     get_balance_tr_id,
     get_cancel_tr_id,
+    get_order_capacity_tr_id,
     get_order_fills_tr_id,
     get_order_tr_id,
     to_kis_order_exchange,
@@ -45,6 +50,7 @@ from app.domain.errors import (
     BrokerUnavailableError,
     KillSwitchActiveError,
     LiveTradingDisabledError,
+    OrderListTooLongError,
 )
 from app.domain.models import (
     AccountSnapshot,
@@ -62,6 +68,7 @@ from app.domain.models import (
     Symbol,
     TradingMode,
 )
+from app.engine.market_hours import session_close_utc
 from app.workflow.models import OHLCVBar
 
 KIS_PAPER_BASE_URL = "https://openapivts.koreainvestment.com:29443"
@@ -71,11 +78,12 @@ KIS_ERR_TOKEN_EXPIRED = "EGW00123"
 KIS_ERR_RATE_LIMIT = "EGW00201"
 KIS_ERR_RATE_LIMIT_CODES = frozenset({"EGW00201", "EGW00215"})
 
+logger = logging.getLogger(__name__)
+
 _KR_TZ = ZoneInfo("Asia/Seoul")
 _US_TZ = ZoneInfo("America/New_York")
-_KR_CLOSE_TIME = dt_time(15, 30)
-_US_CLOSE_TIME = dt_time(16, 0)
 _MAX_DAILY_BAR_PAGES = 5
+_REQUEST_SECONDS = 15.0
 
 
 def _parse_yyyymmdd(raw: str) -> date | None:
@@ -142,12 +150,6 @@ def _parse_nonneg_int(raw: str) -> int:
         return 0
 
 
-def _exchange_close_utc(exchange: Exchange, trading_day: date) -> datetime:
-    if exchange.is_domestic_kr:
-        return datetime.combine(trading_day, _KR_CLOSE_TIME, tzinfo=_KR_TZ).astimezone(UTC)
-    return datetime.combine(trading_day, _US_CLOSE_TIME, tzinfo=_US_TZ).astimezone(UTC)
-
-
 def _build_bar(
     symbol: Symbol,
     trading_day: date,
@@ -167,7 +169,7 @@ def _build_bar(
     low_p = _parse_positive_decimal(low_raw) or min(open_p, close_p)
     high_p = max(high_p, open_p, close_p)
     low_p = min(low_p, open_p, close_p)
-    bar_ts = _exchange_close_utc(symbol.exchange, trading_day)
+    bar_ts = session_close_utc(symbol.exchange, trading_day)
     if max_timestamp_utc is not None and bar_ts > max_timestamp_utc:
         bar_ts = max_timestamp_utc
     return OHLCVBar(
@@ -179,6 +181,43 @@ def _build_bar(
         close=close_p,
         volume=_parse_nonneg_int(vol_raw),
     )
+
+
+def _parse_decimal(raw: str) -> Decimal | None:
+    try:
+        value = Decimal(raw.strip())
+    except InvalidOperation:
+        return None
+    return value if value.is_finite() else None
+
+
+def _kr_cash_after_settlement(summary: KisDomesticSummaryItem) -> Decimal:
+    """Cash left for new orders once every trade already made has settled.
+
+    KIS states it (D+2) and its parts allow the same sum. The smaller of the two counts, so a
+    stale or unfilled field cannot hide a purchase. With neither, no cash is assumed.
+    """
+    stated = _parse_decimal(summary.prvs_rcdl_excc_amt)
+    parts = [
+        _parse_decimal(raw)
+        for raw in (
+            summary.dnca_tot_amt,
+            summary.bfdy_sll_amt,
+            summary.thdt_sll_amt,
+            summary.bfdy_buy_amt,
+            summary.thdt_buy_amt,
+            summary.bfdy_tlex_amt,
+            summary.thdt_tlex_amt,
+        )
+    ]
+    known = [part for part in parts if part is not None]
+    readings = [] if stated is None else [stated]
+    if len(known) == len(parts):
+        deposit, sold_before, sold_today, *spent = known
+        summed = deposit + sold_before + sold_today - sum(spent, Decimal("0"))
+        # Users report paper accounts on which KIS leaves the stated amount at 0.
+        readings = [summed] if not stated else [stated, summed]
+    return max(Decimal("0"), min(readings, default=Decimal("0")))
 
 
 @dataclass(frozen=True)
@@ -206,6 +245,7 @@ class KISAdapter:
         rate_limit_tps: float | None = None,
         backoff_base_seconds: float = 0.6,
         account_cache_ttl_seconds: float = 5.0,
+        value_at_close: bool = False,
     ) -> None:
         if mode not in {TradingMode.PAPER, TradingMode.LIVE}:
             raise ValueError(f"KISAdapter requires PAPER or LIVE mode, got {mode!r}")
@@ -237,6 +277,7 @@ class KISAdapter:
         self._account_cache_ttl = max(0.0, account_cache_ttl_seconds)
         self._account_cache: tuple[float, AccountSnapshot] | None = None
         self._account_lock = asyncio.Lock()
+        self._closing_prices = ClosingPrices(self.get_quote) if value_at_close else None
         self._last_tr_cont: str = ""
 
     @property
@@ -271,6 +312,8 @@ class KISAdapter:
             parsed = KisDomesticQuoteResponse.model_validate(raw)
             if parsed.output is None:
                 raise BrokerRejectedError("KIS domestic quote response missing output payload.")
+            if parsed.output.stck_prpr <= 0:
+                raise BrokerRejectedError(f"KIS has no price for {symbol.canonical}.")
             return Quote(
                 symbol=symbol,
                 last_price=parsed.output.stck_prpr,
@@ -293,11 +336,14 @@ class KISAdapter:
         parsed_us = KisOverseasQuoteResponse.model_validate(raw)
         if parsed_us.output is None:
             raise BrokerRejectedError("KIS overseas quote response missing output payload.")
+        last_price = _parse_positive_decimal(parsed_us.output.last)
+        if last_price is None:
+            raise BrokerRejectedError(f"KIS has no price for {symbol.canonical}.")
         return Quote(
             symbol=symbol,
-            last_price=parsed_us.output.last,
+            last_price=last_price,
             currency=Currency.USD,
-            volume=parsed_us.output.tvol,
+            volume=_parse_nonneg_int(parsed_us.output.tvol),
             as_of_utc=now,
         )
 
@@ -308,15 +354,19 @@ class KISAdapter:
         limit: int = 120,
         end_date_utc: datetime | None = None,
     ) -> tuple[OHLCVBar, ...]:
-        """Fetch adjusted daily OHLCV bars from KIS (up to 365 trading days, oldest first)."""
-        bounded_limit = max(1, min(limit, 365))
+        """Fetch up to `limit` (1-365) adjusted daily bars ending at end_date_utc, oldest first.
+
+        BarHistoryService pages with this method to build longer histories.
+        """
+        if not 1 <= limit <= 365:
+            raise ValueError(f"KIS daily bar limit must be between 1 and 365, got {limit}.")
         anchor_utc = (end_date_utc or datetime.now(UTC)).astimezone(UTC)
         local_tz = _KR_TZ if symbol.exchange.is_domestic_kr else _US_TZ
         cursor_end = anchor_utc.astimezone(local_tz).date()
         bars_by_date: dict[date, OHLCVBar] = {}
 
         for page in range(_MAX_DAILY_BAR_PAGES):
-            if len(bars_by_date) >= bounded_limit:
+            if len(bars_by_date) >= limit:
                 break
 
             page_dates: list[date] = []
@@ -397,7 +447,7 @@ class KISAdapter:
                 break
             cursor_end = next_end
 
-        ordered_dates = sorted(bars_by_date)[-bounded_limit:]
+        ordered_dates = sorted(bars_by_date)[-limit:]
         return tuple(bars_by_date[d] for d in ordered_dates)
 
     async def get_account_snapshot(self) -> AccountSnapshot:
@@ -407,6 +457,8 @@ class KISAdapter:
                 if time.monotonic() - cached_at < self._account_cache_ttl:
                     return snapshot
             snapshot = await self._fetch_account_snapshot()
+            if self._closing_prices is not None:
+                snapshot = await self._closing_prices.apply(snapshot)
             if self._account_cache_ttl > 0:
                 self._account_cache = (time.monotonic(), snapshot)
             return snapshot
@@ -454,7 +506,6 @@ class KISAdapter:
 
         # Paginate US overseas balance across tr_cont M/F pages (P1-04)
         us_items = []
-        us_summary = None
         us_fk, us_nk = "", ""
         for page in range(max_pages):
             self._last_tr_cont = ""
@@ -475,8 +526,6 @@ class KISAdapter:
             )
             us_parsed = KisOverseasBalanceResponse.model_validate(us_raw)
             us_items.extend(us_parsed.output1)
-            if us_summary is None and us_parsed.output2 is not None:
-                us_summary = us_parsed.output2
             cont = self._last_tr_cont
             next_fk = str(us_raw.get("ctx_area_fk200", "")).strip()
             next_nk = str(us_raw.get("ctx_area_nk200", "")).strip()
@@ -488,7 +537,7 @@ class KISAdapter:
         if kr_summary is not None:
             balances[Currency.KRW] = Balance(
                 currency=Currency.KRW,
-                cash_available=max(Decimal("0"), kr_summary.dnca_tot_amt),
+                cash_available=_kr_cash_after_settlement(kr_summary),
                 total_equity=max(Decimal("0"), kr_summary.tot_evlu_amt),
                 peak_equity=max(Decimal("0"), kr_summary.tot_evlu_amt),
                 as_of_utc=now,
@@ -509,6 +558,7 @@ class KISAdapter:
                         avg_cost=item.pchs_avg_pric,
                         last_price=item.prpr,
                         currency=Currency.KRW,
+                        name=item.prdt_name.strip(),
                     )
                 )
 
@@ -528,12 +578,13 @@ class KISAdapter:
                     avg_cost=us_item.pchs_avg_pric,
                     last_price=us_item.now_pric2,
                     currency=Currency.USD,
+                    name=us_item.ovrs_item_name.strip(),
                 )
                 us_positions_value += pos.market_value
                 positions.append(pos)
 
-        if us_summary is not None:
-            us_cash = max(Decimal("0"), us_summary.frcr_dncl_amt_2)
+        us_cash = await self._fetch_usd_cash()
+        if us_cash is not None:
             us_equity = us_cash + us_positions_value
             balances[Currency.USD] = Balance(
                 currency=Currency.USD,
@@ -544,6 +595,35 @@ class KISAdapter:
             )
 
         return AccountSnapshot(balances=balances, positions=tuple(positions))
+
+    async def _fetch_usd_cash(self) -> Decimal | None:
+        """Dollars free for a purchase, or None when KIS does not state them.
+
+        The balance reply has no cash field, and a guess of 0 would look like a total loss.
+        """
+        try:
+            raw = await self._request(
+                "GET",
+                "/uapi/overseas-stock/v1/trading/inquire-psamount",
+                tr_id=get_order_capacity_tr_id(self._mode),
+                params={
+                    "CANO": self._creds.account_no,
+                    "ACNT_PRDT_CD": self._creds.account_product_code,
+                    "OVRS_EXCG_CD": "NASD",
+                    # KIS needs a stock and a price. They change only the quantities in the reply.
+                    "OVRS_ORD_UNPR": "1",
+                    "ITEM_CD": "AAPL",
+                },
+                idempotent=True,
+            )
+        except BrokerRejectedError as exc:
+            # For example an account without overseas trading. Its KR side must stay readable.
+            logger.warning("No USD balance: %s", exc)
+            return None
+        capacity = KisOverseasOrderCapacityResponse.model_validate(raw).output
+        if capacity is None or capacity.tr_crcy_cd != "USD":
+            return None
+        return max(Decimal("0"), capacity.ovrs_ord_psbl_amt)
 
     async def submit_order(self, order: ApprovedOrder) -> BrokerOrderAck:
         self._account_cache = None
@@ -569,6 +649,9 @@ class KISAdapter:
                     "ORD_DVSN": ord_dvsn,
                     "ORD_QTY": str(int(intent.quantity)),
                     "ORD_UNPR": ord_unpr,
+                    # Paper accounts trade on KRX only, and NXT takes no market orders.
+                    "EXCG_ID_DVSN_CD": "KRX",
+                    "SLL_TYPE": "01" if intent.side is OrderSide.SELL else "",
                 },
                 idempotent=False,
                 check_kill_switch=True,
@@ -589,6 +672,7 @@ class KISAdapter:
                     "PDNO": intent.symbol.ticker,
                     "ORD_QTY": str(int(intent.quantity)),
                     "OVRS_ORD_UNPR": str(intent.spec.limit_price),
+                    "SLL_TYPE": "00" if intent.side is OrderSide.SELL else "",
                     "ORD_SVR_DVSN_CD": "0",
                     "ORD_DVSN": "00",
                 },
@@ -605,12 +689,16 @@ class KISAdapter:
             broker_order_id=parsed.output.ODNO,
             status=OrderStatus.SUBMITTED,
             message=parsed.msg1,
+            branch=parsed.output.KRX_FWDG_ORD_ORGNO,
             submitted_at_utc=datetime.now(UTC),
         )
 
     async def cancel_order(self, symbol: Symbol, broker_order_id: str) -> BrokerOrderAck:
         self._account_cache = None
         tr_id = get_cancel_tr_id(self._mode, symbol.exchange)
+        rest, branch = await self._store.order_to_cancel(
+            symbol, broker_order_id, mode=self._mode
+        ) or (Decimal("0"), "")
         if symbol.exchange.is_domestic_kr:
             raw = await self._request(
                 "POST",
@@ -619,13 +707,14 @@ class KISAdapter:
                 json_body={
                     "CANO": self._creds.account_no,
                     "ACNT_PRDT_CD": self._creds.account_product_code,
-                    "KRX_FWDG_ORD_ORGNO": "",
+                    "KRX_FWDG_ORD_ORGNO": branch,
                     "ORGN_ODNO": broker_order_id,
                     "ORD_DVSN": "00",
                     "RVSE_CNCL_DVSN_CD": "02",
-                    "ORD_QTY": "0",
+                    "ORD_QTY": str(int(rest)),
                     "ORD_UNPR": "0",
                     "QTY_ALL_ORD_YN": "Y",
+                    "EXCG_ID_DVSN_CD": "KRX",
                 },
                 idempotent=False,
             )
@@ -641,8 +730,10 @@ class KISAdapter:
                     "PDNO": symbol.ticker,
                     "ORGN_ODNO": broker_order_id,
                     "RVSE_CNCL_DVSN_CD": "02",
-                    "ORD_QTY": "0",
+                    "ORD_QTY": str(int(rest)),
                     "OVRS_ORD_UNPR": "0",
+                    "MGCO_APTM_ODNO": "",
+                    "ORD_SVR_DVSN_CD": "0",
                 },
                 idempotent=False,
             )
@@ -656,6 +747,10 @@ class KISAdapter:
             submitted_at_utc=datetime.now(UTC),
         )
 
+    def lists_one_stock(self, *, overseas: bool) -> bool:
+        """KIS documents the stock filter for all but the US list of paper accounts."""
+        return not overseas or self._mode is TradingMode.LIVE
+
     async def list_order_fills(
         self,
         *,
@@ -663,8 +758,11 @@ class KISAdapter:
         end_date_utc: datetime,
         overseas: bool = False,
         require_complete: bool = False,
+        symbol: Symbol | None = None,
     ) -> tuple[BrokerOrderFill, ...]:
         """Fetch normalized KR or US order execution/fill statuses for reconciliation."""
+        if symbol is not None and not self.lists_one_stock(overseas=overseas):
+            raise ValueError("KIS paper accounts list US orders of all stocks only.")
         truncated = "KIS order list is longer than the pages that could be read."
         now = datetime.now(UTC)
         tz = _US_TZ if overseas else _KR_TZ
@@ -673,7 +771,8 @@ class KISAdapter:
         tr_id = get_order_fills_tr_id(self._mode, overseas=overseas)
         fills: list[BrokerOrderFill] = []
 
-        max_pages = 10
+        # A caller can ask for fewer days, but not for less than one.
+        max_pages = 10 if require_complete and start_str != end_str else 100
         if not overseas:
             kr_fk, kr_nk = "", ""
             seen_kr: set[tuple[str, ...]] = set()
@@ -690,7 +789,7 @@ class KISAdapter:
                         "INQR_END_DT": end_str,
                         "SLL_BUY_DVSN_CD": "00",
                         "INQR_DVSN": "00",
-                        "PDNO": "",
+                        "PDNO": symbol.ticker if symbol is not None else "",
                         "CCLD_DVSN": "00",
                         "ORD_GNO_BRNO": "",
                         "ODNO": "",
@@ -756,6 +855,7 @@ class KISAdapter:
                             limit_price=_parse_positive_decimal(item.ord_unpr),
                             ordered_at_utc=_parse_order_time_utc(item.ord_dt, item.ord_tmd),
                             is_amendment=_is_amendment(odno, item.orgn_odno),
+                            cancelled_qty=cancelled_qty if cancelled_qty > 0 else None,
                             as_of_utc=now,
                         )
                     )
@@ -766,16 +866,20 @@ class KISAdapter:
                     break
                 if (not next_fk and not next_nk) or (next_fk == kr_fk and next_nk == kr_nk):
                     if require_complete:
-                        raise BrokerUnavailableError(truncated)
+                        raise OrderListTooLongError(truncated, fills)
                     break
                 kr_fk, kr_nk = next_fk, next_nk
             else:
                 if require_complete:
-                    raise BrokerUnavailableError(truncated)
+                    raise OrderListTooLongError(truncated, fills)
             return tuple(fills)
 
         us_fk, us_nk = "", ""
         seen_us: set[tuple[str, ...]] = set()
+        # Paper accounts take blanks only and return everything. Live ones want the wildcard.
+        everything = "" if self._mode is TradingMode.PAPER else "%"
+        # KIS keeps a cancelled US order as it was and adds a row for the cancellation.
+        cancel_rows: set[str] = set()
         for page in range(max_pages):
             self._last_tr_cont = ""
             raw_us = await self._request(
@@ -785,12 +889,12 @@ class KISAdapter:
                 params={
                     "CANO": self._creds.account_no,
                     "ACNT_PRDT_CD": self._creds.account_product_code,
-                    "PDNO": "%",
+                    "PDNO": symbol.ticker if symbol is not None else everything,
                     "ORD_STRT_DT": start_str,
                     "ORD_END_DT": end_str,
                     "SLL_BUY_DVSN": "00",
                     "CCLD_NCCS_DVSN": "00",
-                    "OVRS_EXCG_CD": "",
+                    "OVRS_EXCG_CD": everything,
                     "SORT_SQN": "DS",
                     "ORD_DT": "",
                     "ORD_GNO_BRNO": "",
@@ -824,16 +928,23 @@ class KISAdapter:
                     continue
                 order_qty = _parse_nonneg_decimal(us_item.ft_ord_qty)
                 filled_qty = _parse_nonneg_decimal(us_item.ft_ccld_qty)
-                remaining_qty = _parse_nonneg_decimal(us_item.nccs_qty)
+                remaining_qty = (
+                    _parse_nonneg_decimal(us_item.nccs_qty)
+                    if us_item.nccs_qty.strip()
+                    else max(Decimal("0"), order_qty - filled_qty)
+                )
                 avg_price = _parse_positive_decimal(us_item.ft_ccld_unpr3)
                 stat_name = us_item.prcs_stat_name.strip()
                 rjct = us_item.rjct_rson.strip()
+                amends = _is_amendment(odno, us_item.orgn_odno)
+                if amends and us_item.rvse_cncl_dvsn.strip() == "02" and not (rjct or "거부" in stat_name):
+                    cancel_rows.add(us_item.orgn_odno.strip().lstrip("0"))
                 us_cancelled = "취소" in stat_name and (order_qty == 0 or filled_qty < order_qty)
                 if us_cancelled:
                     st = OrderStatus.CANCELLED
-                elif filled_qty > 0 and (remaining_qty == 0 or (order_qty > 0 and filled_qty >= order_qty)):
+                elif filled_qty > 0 and filled_qty >= order_qty:
                     st = OrderStatus.FILLED
-                elif filled_qty > 0 and remaining_qty > 0:
+                elif filled_qty > 0:
                     st = OrderStatus.PARTIALLY_FILLED
                 elif (rjct or "거부" in stat_name) and filled_qty == 0:
                     st = OrderStatus.REJECTED
@@ -857,7 +968,7 @@ class KISAdapter:
                         ordered_at_utc=_parse_order_time_utc(
                             us_item.dmst_ord_dt, us_item.thco_ord_tmd
                         ),
-                        is_amendment=_is_amendment(odno, us_item.orgn_odno),
+                        is_amendment=amends,
                         as_of_utc=now,
                     )
                 )
@@ -868,13 +979,20 @@ class KISAdapter:
                 break
             if (not next_fk and not next_nk) or (next_fk == us_fk and next_nk == us_nk):
                 if require_complete:
-                    raise BrokerUnavailableError(truncated)
+                    raise OrderListTooLongError(truncated, fills)
                 break
             us_fk, us_nk = next_fk, next_nk
         else:
             if require_complete:
-                raise BrokerUnavailableError(truncated)
-        return tuple(fills)
+                raise OrderListTooLongError(truncated, fills)
+        return tuple(
+            fill.model_copy(update={"status": OrderStatus.CANCELLED})
+            if fill.status in (OrderStatus.SUBMITTED, OrderStatus.PARTIALLY_FILLED)
+            and fill.remaining_qty == 0
+            and fill.broker_order_id.lstrip("0") in cancel_rows
+            else fill
+            for fill in fills
+        )
 
     async def _request(
         self,
@@ -914,10 +1032,12 @@ class KISAdapter:
                 headers["tr_cont"] = tr_cont
             url = f"{self._base_url}{path}"
             try:
-                resp = await self._client.request(
-                    method, url, headers=headers, params=params, json=json_body
-                )
-            except httpx.HTTPError as exc:
+                # The timeouts of the client start again with every byte.
+                async with asyncio.timeout(_REQUEST_SECONDS):
+                    resp = await self._client.request(
+                        method, url, headers=headers, params=params, json=json_body
+                    )
+            except (httpx.HTTPError, TimeoutError) as exc:
                 if idempotent and attempt + 1 < max_attempts:
                     await asyncio.sleep(self._backoff_base * (2**attempt))
                     continue

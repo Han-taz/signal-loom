@@ -332,6 +332,10 @@ async def test_api_workflow_crud_validation_and_backtest_run(tmp_path: Path) -> 
                 del_sched = await client.delete("/api/v1/schedules/sched-api-1")
                 assert del_sched.status_code == 204
 
+                edit_times = (await client.get("/api/v1/workflow-edit-times")).json()
+                assert [row["workflow_id"] for row in edit_times] == ["wf-api-test"]
+                assert datetime.fromisoformat(edit_times[0]["updated_at_utc"]).tzinfo is not None
+
                 # 6. Delete workflow
                 del_resp = await client.delete("/api/v1/workflows/wf-api-test")
                 assert del_resp.status_code == 204

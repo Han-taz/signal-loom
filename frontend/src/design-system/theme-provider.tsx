@@ -8,121 +8,85 @@ import {
   createContext,
   useCallback,
   useContext,
-  useEffect,
+  useLayoutEffect,
   useMemo,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 
+import { STORAGE_PALETTE_KEY, STORAGE_THEME_KEY } from "@/design-system/theme-script";
+
 export type ThemeMode = "dark" | "light";
+/** `system` follows the operating system until the viewer picks one. */
+export type ThemeChoice = ThemeMode | "system";
 export type MarketPalette = "kr" | "global";
 
-const STORAGE_THEME_KEY = "signalloom.theme";
-const STORAGE_PALETTE_KEY = "signalloom.market_palette";
-
 interface ThemeContextValue {
+  /** What is on screen now. */
   theme: ThemeMode;
+  choice: ThemeChoice;
   marketPalette: MarketPalette;
-  setTheme: (next: ThemeMode) => void;
-  toggleTheme: () => void;
+  setTheme: (next: ThemeChoice) => void;
   setMarketPalette: (next: MarketPalette) => void;
-  toggleMarketPalette: () => void;
 }
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
-function applyDomAttributes(theme: ThemeMode, palette: MarketPalette): void {
-  if (typeof document === "undefined") {
-    return;
+function readStored(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
   }
-  document.documentElement.dataset.theme = theme;
-  document.documentElement.dataset.marketPalette = palette;
 }
 
-interface ThemeProviderProps {
-  children: ReactNode;
-  defaultTheme?: ThemeMode;
-  defaultMarketPalette?: MarketPalette;
+function store(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Storage unavailable: the choice lasts until the page closes.
+  }
 }
 
-export function ThemeProvider({
-  children,
-  defaultTheme = "dark",
-  defaultMarketPalette = "kr",
-}: ThemeProviderProps) {
-  const [theme, setThemeState] = useState<ThemeMode>(defaultTheme);
-  const [marketPalette, setMarketPaletteState] =
-    useState<MarketPalette>(defaultMarketPalette);
+const DARK = "(prefers-color-scheme: dark)";
 
-  useEffect(() => {
-    try {
-      const savedTheme = window.localStorage.getItem(STORAGE_THEME_KEY);
-      const savedPalette = window.localStorage.getItem(STORAGE_PALETTE_KEY);
-      const nextTheme: ThemeMode =
-        savedTheme === "light" || savedTheme === "dark"
-          ? savedTheme
-          : defaultTheme;
-      const nextPalette: MarketPalette =
-        savedPalette === "global" || savedPalette === "kr"
-          ? savedPalette
-          : defaultMarketPalette;
-      setThemeState(nextTheme);
-      setMarketPaletteState(nextPalette);
-      applyDomAttributes(nextTheme, nextPalette);
-    } catch {
-      applyDomAttributes(defaultTheme, defaultMarketPalette);
-    }
-  }, [defaultTheme, defaultMarketPalette]);
+function subscribeSystem(notify: () => void): () => void {
+  const media = window.matchMedia?.(DARK);
+  media?.addEventListener("change", notify);
+  return () => media?.removeEventListener("change", notify);
+}
 
-  const setTheme = useCallback((next: ThemeMode) => {
-    setThemeState(next);
-    if (typeof document !== "undefined") {
-      document.documentElement.dataset.theme = next;
-    }
-    try {
-      window.localStorage.setItem(STORAGE_THEME_KEY, next);
-    } catch {
-      // Storage unavailable (private browsing / test sandbox)
-    }
+const systemIsDark = () => window.matchMedia?.(DARK).matches ?? false;
+
+export function ThemeProvider({ children }: { children: ReactNode }) {
+  const [choice, setChoice] = useState<ThemeChoice>("system");
+  const [marketPalette, setPalette] = useState<MarketPalette>("kr");
+  const systemDark = useSyncExternalStore(subscribeSystem, systemIsDark, () => false);
+  const theme: ThemeMode = choice === "system" ? (systemDark ? "dark" : "light") : choice;
+
+  useLayoutEffect(() => {
+    const saved = readStored(STORAGE_THEME_KEY);
+    if (saved === "light" || saved === "dark") setChoice(saved);
+    if (readStored(STORAGE_PALETTE_KEY) === "global") setPalette("global");
   }, []);
+  useLayoutEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.dataset.marketPalette = marketPalette;
+  }, [marketPalette, theme]);
 
-  const toggleTheme = useCallback(() => {
-    setTheme(theme === "dark" ? "light" : "dark");
-  }, [theme, setTheme]);
-
+  const setTheme = useCallback((next: ThemeChoice) => {
+    setChoice(next);
+    store(STORAGE_THEME_KEY, next);
+  }, []);
   const setMarketPalette = useCallback((next: MarketPalette) => {
-    setMarketPaletteState(next);
-    if (typeof document !== "undefined") {
-      document.documentElement.dataset.marketPalette = next;
-    }
-    try {
-      window.localStorage.setItem(STORAGE_PALETTE_KEY, next);
-    } catch {
-      // Storage unavailable
-    }
+    setPalette(next);
+    store(STORAGE_PALETTE_KEY, next);
   }, []);
-
-  const toggleMarketPalette = useCallback(() => {
-    setMarketPalette(marketPalette === "kr" ? "global" : "kr");
-  }, [marketPalette, setMarketPalette]);
 
   const value = useMemo<ThemeContextValue>(
-    () => ({
-      theme,
-      marketPalette,
-      setTheme,
-      toggleTheme,
-      setMarketPalette,
-      toggleMarketPalette,
-    }),
-    [
-      theme,
-      marketPalette,
-      setTheme,
-      toggleTheme,
-      setMarketPalette,
-      toggleMarketPalette,
-    ],
+    () => ({ theme, choice, marketPalette, setTheme, setMarketPalette }),
+    [choice, marketPalette, setMarketPalette, setTheme, theme],
   );
 
   return (

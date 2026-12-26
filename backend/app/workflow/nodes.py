@@ -2,36 +2,82 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
+from dataclasses import dataclass
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
+from itertools import pairwise
 from typing import ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.domain.errors import PriceHistoryUnavailableError
 from app.domain.models import (
+    AccountSnapshot,
     LimitOrderSpec,
     MarketOrderSpec,
     OrderIntent,
     OrderSide,
     OrderSpec,
+    Position,
     Symbol,
     TradingMode,
 )
-from app.workflow.models import NodeOutput, NodeSignal, SignalDirection
-from app.workflow.registry import NodeCategory, NodeContext, NodeInput, register_node
+from app.engine.market_hours import SESSIONS_PER_YEAR, exchange_trading_date, session_close_utc
+from app.workflow.exit_signal import guard_rationale
+from app.workflow.models import (
+    NodeOutput,
+    NodeSignal,
+    OHLCVBar,
+    SignalDirection,
+    note_of_the_owner,
+)
+from app.workflow.registry import (
+    ExitHistory,
+    FinishedBarsOnly,
+    HoldingUnclear,
+    NodeCategory,
+    NodeContext,
+    NodeInput,
+    PeakHistory,
+    PeakUnknown,
+    StrategyHolding,
+    StrategyHoldings,
+    register_node,
+)
+from app.workflow.warmup import macd_periods, settling_bars
+
+logger = logging.getLogger(__name__)
 
 DECIMAL_ZERO = Decimal("0")
 DECIMAL_ONE = Decimal("1")
 DECIMAL_TWO = Decimal("2")
 DECIMAL_HUNDRED = Decimal("100")
 QUANT_8 = Decimal("0.00000001")
+# A volatility-sized holding is topped up only when it is this far below its target size.
+VOLATILITY_TOP_UP = Decimal("0.10")
 
 # Node types that emit a NodeSignal, and node types whose output a condition can compare.
-SIGNAL_NODE_TYPES = ("condition_filter", "logic_gate", "position_guard", "ai_signal")
+CONDITION_NODE_TYPES = ("condition_filter", "formula_condition")
+SIGNAL_NODE_TYPES = (*CONDITION_NODE_TYPES, "logic_gate", "position_guard", "ai_signal")
 NUMERIC_NODE_TYPES = ("ohlcv_data", "indicator", "ai_signal")
+# Node types that decide which shares are sold, with the `own_shares_only` setting.
+SELLING_NODE_TYPES = ("position_sizer", "rebalance_allocator")
+
+
+def _plain(value: Decimal) -> str:
+    return format(value.normalize(), "f")
 
 
 def _q(value: Decimal) -> Decimal:
     return value.quantize(QUANT_8, rounding=ROUND_HALF_UP)
+
+
+def return_deviation(closes: list[Decimal] | tuple[Decimal, ...]) -> Decimal:
+    """Sample deviation (n - 1) of simple returns."""
+    changes = [(b - a) / a for a, b in pairwise(closes)]
+    mean = sum(changes, DECIMAL_ZERO) / len(changes)
+    return (sum(((c - mean) ** 2 for c in changes), DECIMAL_ZERO) / (len(changes) - 1)).sqrt()
 
 
 def compute_sma_series(closes: list[Decimal], period: int) -> list[Decimal]:
@@ -136,8 +182,7 @@ def compute_bollinger_series(
 
 def compute_macd_hist_series(closes: list[Decimal], fast_period: int = 12) -> list[Decimal]:
     """Compute exact Decimal MACD histogram (fast/slow/signal scaled from fast_period; 12->12/26/9)."""
-    slow_period = max(fast_period + 1, (fast_period * 26 + 6) // 12)
-    signal_period = max(2, (fast_period * 9 + 6) // 12)
+    slow_period, signal_period = macd_periods(fast_period)
     if len(closes) < slow_period + signal_period - 1:
         return []
     fast_ema = compute_ema_series(closes, fast_period)
@@ -259,12 +304,26 @@ class OhlcvDataNode:
         self._cfg = config
 
     async def run(self, ctx: NodeContext) -> NodeOutput:
-        bars = await ctx.market.get_bars(
-            self._cfg.symbol,
-            as_of_utc=ctx.as_of_utc,
-            limit=self._cfg.lookback,
-        )
-        closes = [str(bar.close) for bar in bars]
+        try:
+            bars = await ctx.market.get_bars(
+                self._cfg.symbol,
+                as_of_utc=ctx.as_of_utc,
+                limit=max(self._cfg.lookback, ctx.history_bars),
+            )
+        except PriceHistoryUnavailableError as exc:
+            # The live price alone still decides a stop-loss, a take-profit and a fixed price level.
+            return NodeOutput(
+                data={
+                    "symbol": self._cfg.symbol.canonical,
+                    "latest_close": str(exc.last_price),
+                },
+                missing=str(exc),
+            )
+        read = bars
+        settling_closes = [str(bar.close) for bar in bars]
+        bars = bars[-self._cfg.lookback :]
+        opens = [str(bar.open) for bar in bars]
+        closes = settling_closes[-self._cfg.lookback :]
         highs = [str(bar.high) for bar in bars]
         lows = [str(bar.low) for bar in bars]
         volumes = [bar.volume for bar in bars]
@@ -274,15 +333,37 @@ class OhlcvDataNode:
             data={
                 "symbol": self._cfg.symbol.canonical,
                 "bar_count": len(bars),
+                "opens": opens,
                 "closes": closes,
                 "highs": highs,
                 "lows": lows,
                 "volumes": volumes,
                 "latest_close": latest_close,
                 "previous_close": previous_close,
+                **({"last_bar_open": True} if bars and _is_open(ctx, bars[-1]) else {}),
+                **({"settling_closes": settling_closes} if len(read) > len(bars) else {}),
+                **(
+                    {
+                        "settling_opens": [str(bar.open) for bar in read],
+                        "settling_highs": [str(bar.high) for bar in read],
+                        "settling_lows": [str(bar.low) for bar in read],
+                        "settling_volumes": [bar.volume for bar in read],
+                    }
+                    if ctx.settle_all_columns and len(read) > len(bars)
+                    else {}
+                ),
             },
             telemetry={"bars_loaded": str(len(bars))},
         )
+
+
+def _is_open(ctx: NodeContext, bar: OHLCVBar) -> bool:
+    """Whether the session of this bar has not closed yet, so its volume and range still grow."""
+    if isinstance(ctx.market, FinishedBarsOnly):
+        return False
+    exchange = bar.symbol.exchange
+    day = exchange_trading_date(exchange, bar.timestamp_utc)
+    return ctx.as_of_utc < session_close_utc(exchange, day)
 
 
 # ---------------------------------------------------------------------------
@@ -313,6 +394,69 @@ class IndicatorConfig(BaseModel):
     source_node_id: str | None = Field(default=None, min_length=1, max_length=64)
     indicator: IndicatorKind
     period: int = Field(ge=1, le=500)
+
+
+# How many bars beyond `period` decide the last two values of each indicator that has a finite
+# window. EMA, RSI, and MACD depend on every bar of the lookback and are not listed.
+_BARS_BEYOND_PERIOD: dict[str, int] = {
+    "sma": 1,
+    "momentum_pct": 2,
+    "bollinger_upper": 1,
+    "bollinger_lower": 1,
+    "bollinger_pct_b": 1,
+    "donchian_high": 2,
+    "donchian_low": 2,
+    "drawdown_pct": 1,
+    "disparity_pct": 1,
+    "atr_pct": 2,
+}
+
+
+_READS_HIGHS = frozenset({"donchian_high", "drawdown_pct", "atr_pct"})
+_READS_LOWS = frozenset({"donchian_low", "atr_pct"})
+
+
+def compute_latest_two(
+    kind: IndicatorKind,
+    period: int,
+    closes: list[Decimal],
+    highs: list[Decimal],
+    lows: list[Decimal],
+) -> list[Decimal]:
+    """The end of the indicator series over the given bars: its last value or last two values."""
+    if kind == "sma":
+        series = compute_sma_series(closes, period)
+    elif kind == "ema":
+        series = compute_ema_series(closes, period)
+    elif kind == "rsi":
+        series = compute_rsi_series(closes, period)
+    elif kind == "momentum_pct":
+        series = compute_momentum_series(closes, period)
+    elif kind == "bollinger_upper":
+        series, _, _ = compute_bollinger_series(closes, period)
+    elif kind == "bollinger_lower":
+        _, series, _ = compute_bollinger_series(closes, period)
+    elif kind == "bollinger_pct_b":
+        _, _, series = compute_bollinger_series(closes, period)
+    elif kind == "macd_hist":
+        series = compute_macd_hist_series(closes, period)
+    elif kind == "donchian_high":
+        series = compute_donchian_high_series(highs, period)
+    elif kind == "donchian_low":
+        series = compute_donchian_low_series(lows, period)
+    elif kind == "drawdown_pct":
+        series = compute_drawdown_pct_series(closes, highs, period)
+    elif kind == "disparity_pct":
+        series = compute_disparity_pct_series(closes, period)
+    else:  # atr_pct
+        series = compute_atr_pct_series(highs, lows, closes, period)
+    return series[-2:]
+
+
+def needed_bars(kind: IndicatorKind, period: int, available: int) -> int:
+    """How many of the `available` newest bars decide the indicator's last two values."""
+    beyond = _BARS_BEYOND_PERIOD.get(kind)
+    return available if beyond is None else min(available, period + beyond)
 
 
 @register_node("indicator")
@@ -352,48 +496,22 @@ class IndicatorNode:
                 telemetry={"ready": "false"},
             )
 
-        closes = [Decimal(str(v)) for v in raw_closes]
-        raw_highs = upstream.data.get("highs")
-        raw_lows = upstream.data.get("lows")
-        highs = (
-            [Decimal(str(v)) for v in raw_highs]
-            if isinstance(raw_highs, list) and len(raw_highs) == len(closes)
-            else closes
-        )
-        lows = (
-            [Decimal(str(v)) for v in raw_lows]
-            if isinstance(raw_lows, list) and len(raw_lows) == len(closes)
-            else closes
-        )
-
         kind = self._cfg.indicator
-        if kind == "sma":
-            series = compute_sma_series(closes, self._cfg.period)
-        elif kind == "ema":
-            series = compute_ema_series(closes, self._cfg.period)
-        elif kind == "rsi":
-            series = compute_rsi_series(closes, self._cfg.period)
-        elif kind == "momentum_pct":
-            series = compute_momentum_series(closes, self._cfg.period)
-        elif kind == "bollinger_upper":
-            series, _, _ = compute_bollinger_series(closes, self._cfg.period)
-        elif kind == "bollinger_lower":
-            _, series, _ = compute_bollinger_series(closes, self._cfg.period)
-        elif kind == "bollinger_pct_b":
-            _, _, series = compute_bollinger_series(closes, self._cfg.period)
-        elif kind == "macd_hist":
-            series = compute_macd_hist_series(closes, self._cfg.period)
-        elif kind == "donchian_high":
-            series = compute_donchian_high_series(highs, self._cfg.period)
-        elif kind == "donchian_low":
-            series = compute_donchian_low_series(lows, self._cfg.period)
-        elif kind == "drawdown_pct":
-            series = compute_drawdown_pct_series(closes, highs, self._cfg.period)
-        elif kind == "disparity_pct":
-            series = compute_disparity_pct_series(closes, self._cfg.period)
-        else:  # atr_pct
-            series = compute_atr_pct_series(highs, lows, closes, self._cfg.period)
+        settling = upstream.data.get("settling_closes")
+        if isinstance(settling, list) and settling_bars(kind, self._cfg.period):
+            raw_closes = settling
+        needed = needed_bars(kind, self._cfg.period, len(raw_closes))
+        closes = [Decimal(str(v)) for v in raw_closes[-needed:]]
 
+        def column(name: str) -> list[Decimal]:
+            raw = upstream.data.get(name)
+            if not isinstance(raw, list) or len(raw) != len(raw_closes):
+                return closes
+            return [Decimal(str(v)) for v in raw[-needed:]]
+
+        highs = column("highs") if kind in _READS_HIGHS else closes
+        lows = column("lows") if kind in _READS_LOWS else closes
+        series = compute_latest_two(kind, self._cfg.period, closes, highs, lows)
         value = str(series[-1]) if series else None
         prev_value = str(series[-2]) if len(series) >= 2 else None
         return NodeOutput(
@@ -433,6 +551,15 @@ class ConditionFilterConfig(BaseModel):
         if (self.right_node_id is None) == (self.threshold is None):
             raise ValueError("Provide exactly one of right_node_id or threshold.")
         return self
+
+
+def _side_text(field: str, out: NodeOutput, value: Decimal) -> str:
+    """One side of a comparison as it was at this run, for example `sma(120) 73000`."""
+    name = out.data.get("indicator")
+    period = out.data.get("period")
+    if not isinstance(name, str) or field == "latest_close":
+        return f"{field} {_plain(value)}"
+    return f"{name}({period}) {_plain(value)}" if period is not None else f"{name} {_plain(value)}"
 
 
 @register_node("condition_filter")
@@ -481,6 +608,7 @@ class ConditionFilterNode:
         left_prev_raw = left_out.data.get(left_prev_key)
         left_prev = Decimal(str(left_prev_raw)) if left_prev_raw is not None else None
 
+        right_text: str
         if self._cfg.right_node_id is not None:
             right_out = ctx.inputs.get(self._cfg.right_node_id)
             if right_out is None or right_out.data.get(self._cfg.right_field) is None:
@@ -493,6 +621,7 @@ class ConditionFilterNode:
                     }
                 )
             right_val = Decimal(str(right_out.data[self._cfg.right_field]))
+            right_text = _side_text(self._cfg.right_field, right_out, right_val)
             right_prev_key = (
                 "previous_close" if self._cfg.right_field == "latest_close" else "previous_value"
             )
@@ -501,9 +630,20 @@ class ConditionFilterNode:
         else:
             assert self._cfg.threshold is not None
             right_val = self._cfg.threshold
+            right_text = _plain(right_val)
             right_prev = self._cfg.threshold
 
         op = self._cfg.operator
+        if ctx.data_missing and op.startswith("crosses") and None in (left_prev, right_prev):
+            # Not knowing the previous value is no reason to emit else_direction.
+            return NodeOutput(
+                data={
+                    "symbol": symbol_raw,
+                    "latest_close": latest_close,
+                    "passed": False,
+                    "ready": False,
+                }
+            )
         if op == "gt":
             passed = left_val > right_val
         elif op == "gte":
@@ -529,7 +669,9 @@ class ConditionFilterNode:
 
         direction = self._cfg.emit_direction if passed else self._cfg.else_direction
         symbol = Symbol.parse(symbol_raw)
-        rationale = self._cfg.rationale or f"{self._cfg.left_node_id} {op} {right_val}"
+        rationale = note_of_the_owner(self._cfg.rationale) or (
+            f"{_side_text(self._cfg.left_field, left_out, left_val)} {op} {right_text}"
+        )
         signal = NodeSignal(
             symbol=symbol,
             direction=direction,
@@ -553,13 +695,22 @@ class ConditionFilterNode:
 # ---------------------------------------------------------------------------
 
 
+# The store keeps the choice beside the graph and writes it into every graph it returns
+# (`db/own_shares.py`), so that a released version without this setting can still run the strategy.
+_OWN_SHARES_ONLY = Field(
+    default=True,
+    title="이 전략이 산 주식만 판다",
+    description="Count and sell only the shares that this strategy bought. Its stops follow the same rule.",
+)
+
+
 class PositionSizerConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     signal_node_id: str | None = Field(default=None, min_length=1, max_length=64)
-    sizing_mode: Literal["fixed_qty", "percent_of_equity", "tranche_of_equity"] = (
-        "percent_of_equity"
-    )
+    sizing_mode: Literal[
+        "fixed_qty", "percent_of_equity", "tranche_of_equity", "volatility_target"
+    ] = "percent_of_equity"
     fixed_quantity: Decimal | None = Field(default=None, gt=DECIMAL_ZERO)
     equity_fraction: Decimal | None = Field(default=None, gt=DECIMAL_ZERO, le=DECIMAL_ONE)
     tranche_fraction: Decimal | None = Field(default=None, gt=DECIMAL_ZERO, le=Decimal("0.50"))
@@ -567,7 +718,11 @@ class PositionSizerConfig(BaseModel):
     min_drop_from_avg_cost_pct: Decimal = Field(
         default=Decimal("0.05"), ge=DECIMAL_ZERO, le=Decimal("0.50")
     )
+    # Annual volatility the position should add to the account; max_equity_fraction caps its size.
+    target_volatility: Decimal | None = Field(default=None, gt=DECIMAL_ZERO, le=DECIMAL_ONE)
+    volatility_lookback: int = Field(default=60, ge=20, le=252)
     exit_on_bearish: bool = True
+    own_shares_only: bool = _OWN_SHARES_ONLY
 
     @model_validator(mode="after")
     def _validate_sizing_params(self) -> PositionSizerConfig:
@@ -582,7 +737,99 @@ class PositionSizerConfig(BaseModel):
                 )
             if self.tranche_fraction > self.max_equity_fraction:
                 raise ValueError("tranche_fraction must be <= max_equity_fraction.")
+        if self.sizing_mode == "volatility_target" and (
+            self.target_volatility is None or self.max_equity_fraction is None
+        ):
+            raise ValueError(
+                "target_volatility and max_equity_fraction are required when sizing_mode='volatility_target'."
+            )
         return self
+
+
+@dataclass(frozen=True)
+class _Shares:
+    """The shares of one stock that a sizing node decides about."""
+
+    owned: Decimal
+    # Unfilled shares in today's orders and proposals of this strategy, and in sales by others.
+    buying: Decimal = DECIMAL_ZERO
+    selling: Decimal = DECIMAL_ZERO
+    locked: Decimal = DECIMAL_ZERO
+    # Filled today according to the orders, though the account may not show it yet.
+    filled: Decimal = DECIMAL_ZERO
+    avg_cost: Decimal = DECIMAL_ZERO
+    # The part of the position that somebody else bought and this strategy may not sell.
+    foreign: Decimal = DECIMAL_ZERO
+    # Bought by this strategy, and perhaps sold outside the app since. Neither sold nor bought again.
+    disputed: Decimal = DECIMAL_ZERO
+    # The broker's list does not show yet why the account changed, or how an old order ended.
+    account_changed: bool = False
+
+    @property
+    def expected(self) -> Decimal:
+        """What it will be once the open orders have filled."""
+        return max(self.owned, self.filled) + self.disputed + self.buying - self.selling
+
+    @property
+    def sellable(self) -> Decimal:
+        return max(DECIMAL_ZERO, self.owned - self.selling - max(DECIMAL_ZERO, self.locked - self.foreign))
+
+
+async def _own_holding(
+    ctx: NodeContext, symbol: Symbol, account: AccountSnapshot
+) -> StrategyHolding | None:
+    """What the strategy bought itself, or None from a portfolio that does not know."""
+    if not isinstance(ctx.portfolio, StrategyHoldings):
+        return None
+    return (
+        await ctx.portfolio.strategy_holdings(
+            ctx.workflow_id, [symbol], account, as_of_utc=ctx.as_of_utc
+        )
+    )[symbol]
+
+
+async def _shares_in_view(
+    ctx: NodeContext, symbol: Symbol, account: AccountSnapshot, *, own_only: bool
+) -> _Shares:
+    position = account.position_for(symbol)
+    held = position.quantity if position is not None else DECIMAL_ZERO
+    paid = position.avg_cost if position is not None else DECIMAL_ZERO
+    holding = await _own_holding(ctx, symbol, account)
+    if holding is None:
+        if own_only:
+            # Without this the node would sell shares that somebody else bought.
+            raise RuntimeError("own_shares_only needs a portfolio that knows its strategy's shares.")
+        return _Shares(held, avg_cost=paid)
+    owned = min(held, holding.quantity) if own_only else held
+    return _Shares(
+        owned,
+        holding.buying,
+        holding.selling,
+        holding.locked,
+        filled=holding.quantity,
+        avg_cost=(holding.avg_cost or paid) if own_only else paid,
+        foreign=held - owned,
+        disputed=holding.disputed if own_only else DECIMAL_ZERO,
+        account_changed=own_only
+        and (holding.unsettled or holding.unclear is HoldingUnclear.ACCOUNT_CHANGED),
+    )
+
+
+# In the output of a node that wants to sell and has to wait for the broker's list. The scheduler
+# runs the strategy again within a minute.
+SALE_WAITS = "sale_waits"
+
+
+def _hold(symbol: Symbol, reason: str, latest_close: Decimal, held: Decimal) -> NodeOutput:
+    return NodeOutput(
+        data={
+            "action": "hold",
+            "hold_reason": reason,
+            "symbol": symbol.canonical,
+            "latest_close": str(latest_close),
+            "held_qty": str(held),
+        }
+    )
 
 
 @register_node("position_sizer")
@@ -617,10 +864,21 @@ class PositionSizerNode:
             return NodeOutput(data={"action": "hold", "symbol": signal.symbol.canonical})
 
         account = await ctx.portfolio.get_account_snapshot()
-        held_pos = account.position_for(signal.symbol)
-        held_qty = held_pos.quantity if held_pos is not None else DECIMAL_ZERO
+        view = await _shares_in_view(
+            ctx, signal.symbol, account, own_only=self._cfg.own_shares_only
+        )
+        held_qty = view.owned
+        if view.account_changed:
+            held = _hold(signal.symbol, "account_not_explained", latest_close, held_qty)
+            if signal.direction == SignalDirection.BEARISH and self._cfg.exit_on_bearish:
+                held.data[SALE_WAITS] = signal.symbol.canonical
+            return held
 
         if signal.direction == SignalDirection.BULLISH:
+            if view.selling > DECIMAL_ZERO:
+                return _hold(signal.symbol, "sale_in_progress", latest_close, held_qty)
+            # An order or a proposal that has not filled yet counts as bought.
+            held_qty = view.expected
             if self._cfg.sizing_mode == "fixed_qty":
                 assert self._cfg.fixed_quantity is not None
                 target_qty = self._cfg.fixed_quantity
@@ -639,8 +897,8 @@ class PositionSizerNode:
                     )
                 max_notional = bal.total_equity * self._cfg.max_equity_fraction
                 max_qty = (max_notional / latest_close).to_integral_value(rounding=ROUND_DOWN)
-                if held_qty > DECIMAL_ZERO and held_pos is not None and held_pos.avg_cost > DECIMAL_ZERO:
-                    required_price = held_pos.avg_cost * (
+                if held_qty > DECIMAL_ZERO and view.avg_cost > DECIMAL_ZERO:
+                    required_price = view.avg_cost * (
                         DECIMAL_ONE - self._cfg.min_drop_from_avg_cost_pct
                     )
                     if latest_close > required_price:
@@ -659,6 +917,24 @@ class PositionSizerNode:
                 )
                 target_qty = min(max_qty, held_qty + tranche_qty)
                 delta = target_qty - held_qty
+            elif self._cfg.sizing_mode == "volatility_target":
+                bal = account.balances.get(signal.symbol.exchange.currency)
+                fraction = await self._volatility_fraction(ctx, signal.symbol)
+                if fraction is None or bal is None or bal.total_equity <= DECIMAL_ZERO:
+                    reason = "volatility_unknown" if fraction is None else "non_positive_equity"
+                    return NodeOutput(
+                        data={
+                            "action": "hold",
+                            "hold_reason": reason,
+                            "symbol": signal.symbol.canonical,
+                        }
+                    )
+                target_qty = (bal.total_equity * fraction / latest_close).to_integral_value(
+                    rounding=ROUND_DOWN
+                )
+                delta = target_qty - held_qty
+                if delta < VOLATILITY_TOP_UP * target_qty:
+                    delta = DECIMAL_ZERO
             else:
                 assert self._cfg.equity_fraction is not None
                 bal = account.balances.get(signal.symbol.exchange.currency)
@@ -702,23 +978,20 @@ class PositionSizerNode:
 
         if signal.direction == SignalDirection.BEARISH and self._cfg.exit_on_bearish:
             if held_qty <= DECIMAL_ZERO:
-                return NodeOutput(
-                    data={
-                        "action": "hold",
-                        "hold_reason": "no_position_to_sell",
-                        "symbol": signal.symbol.canonical,
-                        "latest_close": str(latest_close),
-                        "held_qty": "0",
-                    }
-                )
+                reason = "shares_disputed" if view.disputed else "no_position_to_sell"
+                return _hold(signal.symbol, reason, latest_close, held_qty)
+            if view.sellable <= DECIMAL_ZERO:
+                # `ExecutionEngine.follow_up_exits` ends an open sale that can no longer fill.
+                reason = "sale_in_progress" if view.selling > DECIMAL_ZERO else "shares_in_other_order"
+                return _hold(signal.symbol, reason, latest_close, held_qty)
             return NodeOutput(
                 data={
                     "action": "order",
                     "symbol": signal.symbol.canonical,
                     "side": OrderSide.SELL.value,
-                    "quantity": str(held_qty),
+                    "quantity": str(view.sellable),
                     "held_qty": str(held_qty),
-                    "target_qty": "0",
+                    "target_qty": str(held_qty - view.sellable),
                     "reference_price": str(latest_close),
                     "rationale": signal.rationale,
                 },
@@ -735,6 +1008,20 @@ class PositionSizerNode:
             }
         )
 
+    async def _volatility_fraction(self, ctx: NodeContext, symbol: Symbol) -> Decimal | None:
+        """min(max_equity_fraction, target / realized), or None while volatility is unknown."""
+        assert self._cfg.target_volatility is not None
+        assert self._cfg.max_equity_fraction is not None
+        needed = self._cfg.volatility_lookback + 1
+        bars = await ctx.market.get_bars(symbol, as_of_utc=ctx.as_of_utc, limit=needed)
+        if len(bars) < needed:
+            return None
+        daily = return_deviation([bar.close for bar in bars])
+        realized = daily * Decimal(SESSIONS_PER_YEAR[symbol.exchange.currency]).sqrt()
+        if realized <= DECIMAL_ZERO:
+            return None
+        return min(self._cfg.max_equity_fraction, self._cfg.target_volatility / realized)
+
 
 # ---------------------------------------------------------------------------
 # 5. Order Intent Terminal Node
@@ -745,6 +1032,7 @@ class OrderIntentNodeConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     source_node_id: str | None = Field(default=None, min_length=1, max_length=64)
+    # For purchases only. Sales are always market orders.
     order_kind: Literal["market", "limit"] = "market"
     limit_offset_bps: Decimal = Field(default=DECIMAL_ZERO, ge=Decimal("-500"), le=Decimal("500"))
 
@@ -780,7 +1068,8 @@ class OrderIntentNode:
         rationale = str(upstream.data.get("rationale", ""))
 
         spec: OrderSpec
-        if self._cfg.order_kind == "limit":
+        # A sale always goes out as a market order: an exit that misses leaves the loss running.
+        if self._cfg.order_kind == "limit" and side is OrderSide.BUY:
             offset_mult = DECIMAL_ONE + (self._cfg.limit_offset_bps / Decimal("10000"))
             limit_price = _q(ref_price * offset_mult)
             spec = LimitOrderSpec(limit_price=limit_price)
@@ -811,7 +1100,9 @@ class RebalanceAllocatorConfig(BaseModel):
 
     target_weights: dict[str, Decimal] = Field(min_length=1)
     drift_threshold: Decimal = Field(default=Decimal("0.02"), ge=DECIMAL_ZERO, le=Decimal("0.5"))
+    # For purchases only. Sales are always market orders.
     order_kind: Literal["market", "limit"] = "market"
+    own_shares_only: bool = _OWN_SHARES_ONLY
 
     @model_validator(mode="after")
     def _validate_weights(self) -> RebalanceAllocatorConfig:
@@ -847,6 +1138,7 @@ class RebalanceAllocatorNode:
         account = await ctx.portfolio.get_account_snapshot()
         sells: list[OrderIntent] = []
         buys: list[OrderIntent] = []
+        waiting: list[str] = []
 
         for raw_sym in sorted(self._cfg.target_weights):
             symbol = Symbol.parse(raw_sym)
@@ -862,8 +1154,13 @@ class RebalanceAllocatorNode:
             if price <= DECIMAL_ZERO:
                 continue
 
-            pos = account.position_for(symbol)
-            held_qty = pos.quantity if pos is not None else DECIMAL_ZERO
+            view = await _shares_in_view(
+                ctx, symbol, account, own_only=self._cfg.own_shares_only
+            )
+            if view.account_changed:
+                waiting.append(symbol.canonical)
+                continue
+            held_qty = view.expected
             current_value = held_qty * price
             current_weight = current_value / bal.total_equity
             drift = target_weight - current_weight
@@ -878,10 +1175,12 @@ class RebalanceAllocatorNode:
                 continue
 
             side = OrderSide.BUY if delta > DECIMAL_ZERO else OrderSide.SELL
-            qty = abs(delta)
+            qty = delta if side is OrderSide.BUY else min(-delta, view.sellable)
+            if qty <= DECIMAL_ZERO:
+                continue
             spec: OrderSpec = (
                 LimitOrderSpec(limit_price=price)
-                if self._cfg.order_kind == "limit"
+                if self._cfg.order_kind == "limit" and side is OrderSide.BUY
                 else MarketOrderSpec()
             )
             intent = OrderIntent(
@@ -902,7 +1201,11 @@ class RebalanceAllocatorNode:
 
         ordered_intents = tuple(sells + buys)
         return NodeOutput(
-            data={"sell_count": len(sells), "buy_count": len(buys)},
+            data={
+                "sell_count": len(sells),
+                "buy_count": len(buys),
+                **({SALE_WAITS: ",".join(waiting)} if waiting else {}),
+            },
             intents=ordered_intents,
         )
 
@@ -969,6 +1272,11 @@ class AISignalNode:
 
         symbol = Symbol.parse(symbol_raw)
         latest_close = upstream.data.get("latest_close")
+        if ctx.data_missing and upstream_signal is None:
+            return NodeOutput(
+                data={"symbol": symbol_raw, "latest_close": latest_close, "ready": False},
+                telemetry={"ai_skipped": "data_missing"},
+            )
 
         # 1. Deterministic replay in BACKTEST mode (never hits live LLM APIs)
         if ctx.mode == TradingMode.BACKTEST:
@@ -1203,9 +1511,9 @@ class LogicGateNode:
 
     async def run(self, ctx: NodeContext) -> NodeOutput:
         primary_out = ctx.inputs.get(self._cfg.primary_node_id)
-        if primary_out is None or not primary_out.signals:
+        if primary_out is None:
             return NodeOutput(data={"ready": False})
-        primary_sig = primary_out.signals[0]
+        symbol_raw = primary_out.data.get("symbol")
         latest_close = primary_out.data.get("latest_close")
 
         directions: list[SignalDirection] = []
@@ -1216,6 +1524,23 @@ class LogicGateNode:
                 all_ready = False
                 continue
             directions.append(up.signals[0].direction)
+
+        if primary_out.signals:
+            primary_sig = primary_out.signals[0]
+        elif (
+            ctx.data_missing
+            and isinstance(symbol_raw, str)
+            and self._cfg.bearish_policy == "any"
+            and SignalDirection.BEARISH in directions
+        ):
+            # Any source may order the exit, so a main signal without data does not hold it up.
+            primary_sig = NodeSignal(
+                symbol=Symbol.parse(symbol_raw), direction=SignalDirection.NEUTRAL
+            )
+        else:
+            return NodeOutput(
+                data={"symbol": symbol_raw, "latest_close": latest_close, "ready": False}
+            )
 
         # Evaluate bearish exit priority first (capital preservation dominates entry)
         is_bearish = False
@@ -1278,7 +1603,9 @@ class PositionGuardConfig(BaseModel):
     stop_loss_pct: Decimal | None = Field(default=None, gt=DECIMAL_ZERO, le=Decimal("0.50"))
     take_profit_pct: Decimal | None = Field(default=None, gt=DECIMAL_ZERO, le=Decimal("5.00"))
     trailing_stop_pct: Decimal | None = Field(default=None, gt=DECIMAL_ZERO, le=Decimal("0.50"))
-    reentry_cooldown_bars: int = Field(default=0, ge=0, le=60)
+    # Bars that must close after the bar of an exit before the symbol may be bought again. With 0,
+    # an exit of this guard still blocks purchases for the rest of its session.
+    reentry_cooldown_bars: int = Field(default=3, ge=0, le=60)
 
     @model_validator(mode="after")
     def _validate_any_guard(self) -> PositionGuardConfig:
@@ -1314,69 +1641,196 @@ class PositionGuardNode:
 
     async def run(self, ctx: NodeContext) -> NodeOutput:
         upstream = _select_upstream(ctx, self._cfg.source_node_id)
-        if not upstream.signals:
-            return NodeOutput(data={"ready": False})
-        upstream_sig = upstream.signals[0]
+        symbol_raw = upstream.data.get("symbol")
         latest_close_raw = upstream.data.get("latest_close")
+        if upstream.signals:
+            upstream_sig = upstream.signals[0]
+        elif isinstance(symbol_raw, str):
+            # The rule before the guard has too little data. A held position still needs its stops.
+            upstream_sig = NodeSignal(
+                symbol=Symbol.parse(symbol_raw), direction=SignalDirection.NEUTRAL
+            )
+        else:
+            return NodeOutput(data={"ready": False})
         if latest_close_raw is None:
             return NodeOutput(data={"ready": False, "symbol": upstream_sig.symbol.canonical})
 
         latest_close = Decimal(str(latest_close_raw))
         account = await ctx.portfolio.get_account_snapshot()
-        held_pos = account.position_for(upstream_sig.symbol)
+        whole = account.position_for(upstream_sig.symbol)
+        held_pos = await self._guarded_part(ctx, whole, account)
+        of_whole = whole.quantity if whole is not None else DECIMAL_ZERO
+        guarded = held_pos.quantity if held_pos is not None else DECIMAL_ZERO
 
         guard_trigger = "none"
+        peak_unknown: PeakUnknown | None = None
+        peak_known = False
         out_sig = upstream_sig
 
         if held_pos is not None and held_pos.quantity > DECIMAL_ZERO and held_pos.avg_cost > DECIMAL_ZERO:
-            pnl_pct = (latest_close - held_pos.avg_cost) / held_pos.avg_cost
-            peak = max(
-                held_pos.avg_cost,
-                held_pos.high_watermark if held_pos.high_watermark is not None else latest_close,
-                latest_close,
+            already_selling = upstream_sig.direction == SignalDirection.BEARISH
+            fired = await self._exit_trigger(
+                ctx, held_pos, whole or held_pos, latest_close, already_selling=already_selling
             )
-            trail_dd = (latest_close - peak) / peak if peak > DECIMAL_ZERO else DECIMAL_ZERO
+            # Only then were the stored records read, and they gave a peak.
+            peak_known = (
+                fired is None
+                and self._cfg.trailing_stop_pct is not None
+                and held_pos.high_watermark is None
+                and not already_selling
+            )
+            if isinstance(fired, PeakUnknown):
+                peak_unknown = fired
+            elif fired is not None:
+                guard_trigger, detail = fired
+                out_sig = NodeSignal(
+                    symbol=upstream_sig.symbol,
+                    direction=SignalDirection.BEARISH,
+                    strength=DECIMAL_ONE,
+                    rationale=guard_rationale(guard_trigger, detail),
+                )
+        if out_sig.direction == SignalDirection.BULLISH:
+            remaining = await self._cooldown_bars_left(
+                ctx, upstream_sig.symbol, holding=held_pos is not None
+            )
+            if remaining > 0:
+                guard_trigger = "cooldown"
+                out_sig = NodeSignal(
+                    symbol=upstream_sig.symbol,
+                    direction=SignalDirection.NEUTRAL,
+                    strength=DECIMAL_ZERO,
+                    rationale=f"position_guard cooldown active ({remaining} more bars after the last exit)",
+                )
 
-            # Capital preservation priority: Stop-Loss > Trailing Stop > Take-Profit
-            if self._cfg.stop_loss_pct is not None and pnl_pct <= -self._cfg.stop_loss_pct:
-                guard_trigger = "stop_loss"
-                out_sig = NodeSignal(
-                    symbol=upstream_sig.symbol,
-                    direction=SignalDirection.BEARISH,
-                    strength=DECIMAL_ONE,
-                    rationale=f"position_guard stop_loss triggered ({_q(pnl_pct)} <= -{_q(self._cfg.stop_loss_pct)})",
-                )
-            elif (
-                self._cfg.trailing_stop_pct is not None
-                and trail_dd <= -self._cfg.trailing_stop_pct
-            ):
-                guard_trigger = "trailing_stop"
-                out_sig = NodeSignal(
-                    symbol=upstream_sig.symbol,
-                    direction=SignalDirection.BEARISH,
-                    strength=DECIMAL_ONE,
-                    rationale=f"position_guard trailing_stop triggered ({_q(trail_dd)} <= -{_q(self._cfg.trailing_stop_pct)})",
-                )
-            elif self._cfg.take_profit_pct is not None and pnl_pct >= self._cfg.take_profit_pct:
-                guard_trigger = "take_profit"
-                out_sig = NodeSignal(
-                    symbol=upstream_sig.symbol,
-                    direction=SignalDirection.BEARISH,
-                    strength=DECIMAL_ONE,
-                    rationale=f"position_guard take_profit triggered ({_q(pnl_pct)} >= {_q(self._cfg.take_profit_pct)})",
-                )
-
+        # Without a signal before it, the guard has nothing to say unless one of its stops fired.
+        ready = bool(upstream.signals) or guard_trigger != "none"
         return NodeOutput(
             data={
                 "symbol": out_sig.symbol.canonical,
                 "latest_close": str(latest_close),
                 "direction": out_sig.direction.value,
                 "guard_trigger": guard_trigger,
-                "ready": True,
+                "ready": ready,
+                **({"peak_unknown": peak_unknown.value} if peak_unknown is not None else {}),
+                **({"peak_known": True} if peak_known else {}),
+                **({"guards_only": str(guarded)} if guarded < of_whole else {}),
             },
-            signals=(out_sig,),
+            signals=(out_sig,) if ready else (),
             telemetry={"guard_trigger": guard_trigger},
         )
+
+    @staticmethod
+    async def _guarded_part(
+        ctx: NodeContext, whole: Position | None, account: AccountSnapshot
+    ) -> Position | None:
+        """The shares the stops protect."""
+        if whole is None or not ctx.own_shares_only:
+            return whole
+        holding = await _own_holding(ctx, whole.symbol, account)
+        if holding is None:
+            raise RuntimeError("own_shares_only needs a portfolio that knows its strategy's shares.")
+        owned = min(whole.quantity, holding.quantity)
+        if owned <= DECIMAL_ZERO:
+            return None
+        return whole.model_copy(
+            update={"quantity": owned, "avg_cost": holding.avg_cost or whole.avg_cost}
+        )
+
+    async def _exit_trigger(
+        self,
+        ctx: NodeContext,
+        held: Position,
+        whole: Position,
+        price: Decimal,
+        *,
+        already_selling: bool,
+    ) -> tuple[str, str] | PeakUnknown | None:
+        """The guard that fires and why. Priority: stop-loss, trailing stop, take-profit.
+
+        `held` is the part to protect, and `whole` the position in the account that contains it.
+
+        PeakUnknown means that no guard fires and that the trailing stop could not be checked.
+        """
+        pnl_pct = (price - held.avg_cost) / held.avg_cost
+        stop, trail, target = (
+            self._cfg.stop_loss_pct, self._cfg.trailing_stop_pct, self._cfg.take_profit_pct
+        )
+        if stop is not None and pnl_pct <= -stop:
+            return "stop_loss", f"{_q(pnl_pct)} <= -{_q(stop)}"
+        target_reached = target is not None and pnl_pct >= target
+        peak_unknown: PeakUnknown | None = None
+        if trail is not None:
+            peak = max(held.avg_cost, price, held.high_watermark or DECIMAL_ZERO)
+            # The stored records matter only while nothing else sells the position.
+            if held.high_watermark is None and not (target_reached or already_selling):
+                recorded = await self._recorded_peak(ctx, whole, price=price, trail=trail)
+                if isinstance(recorded, PeakUnknown):
+                    # A fall below the average cost by this much proves the sale whatever the peak.
+                    peak_unknown = recorded
+                else:
+                    # Without the average cost: brokers restate it days after a rights or bonus
+                    # issue moved the price, and the recorded peak covers every price paid.
+                    peak = max(price, recorded)
+            drop = (price - peak) / peak
+            if drop <= -trail:
+                return "trailing_stop", f"{_q(drop)} <= -{_q(trail)}"
+        if target is not None and target_reached:
+            return "take_profit", f"{_q(pnl_pct)} >= {_q(target)}"
+        return peak_unknown
+
+    @staticmethod
+    async def _recorded_peak(
+        ctx: NodeContext, held: Position, *, price: Decimal, trail: Decimal
+    ) -> Decimal | PeakUnknown:
+        """The peak, read twice when it would sell: a split can restate prices during the day.
+
+        A failure here concerns one stop of one symbol, so it must not halt the others.
+        """
+        if not isinstance(ctx.portfolio, PeakHistory):
+            return PeakUnknown.NO_OPENING_ORDER
+        peak: Decimal | PeakUnknown = PeakUnknown.PRICE_HISTORY_UNAVAILABLE
+        try:
+            # Half the node's time: running out of all of it would halt the workflow.
+            async with asyncio.timeout(float(ctx.timeout_seconds) / 2):
+                owner = ctx.workflow_id if ctx.own_shares_only else None
+                peak = await ctx.portfolio.peak_since_entry(
+                    held, as_of_utc=ctx.as_of_utc, strategy_id=owner
+                )
+                if not isinstance(peak, PeakUnknown) and (price - peak) / peak <= -trail:
+                    peak = await ctx.portfolio.peak_since_entry(
+                        held, as_of_utc=ctx.as_of_utc, refresh=True, strategy_id=owner
+                    )
+        except Exception:
+            # A failed second read leaves the first one, which already proves the sale.
+            logger.exception("The highest price of %s could not be read", held.symbol.canonical)
+        return peak
+
+    async def _cooldown_bars_left(self, ctx: NodeContext, symbol: Symbol, *, holding: bool) -> int:
+        cooldown = self._cfg.reentry_cooldown_bars
+        if isinstance(ctx.portfolio, ExitHistory):
+            stopped = await ctx.portfolio.last_protective_exit_bar_utc(symbol, ctx.workflow_id)
+            if stopped is not None and ctx.as_of_utc < stopped:
+                # Buying back in the session of a stop repeats the loss at every run of a falling day.
+                return max(1, cooldown)
+        if cooldown == 0 or holding:
+            return 0
+        if not isinstance(ctx.portfolio, ExitHistory):
+            # Trading on without the wait would silently ignore a rule the user set.
+            raise RuntimeError("reentry_cooldown_bars needs a portfolio that records exits.")
+        exit_bar = await ctx.portfolio.last_exit_bar_utc(symbol)
+        if exit_bar is None:
+            return 0
+        # One more than the wait, because today's unfinished bar takes a place without counting.
+        bars = await ctx.market.get_bars(symbol, as_of_utc=ctx.as_of_utc, limit=cooldown + 1)
+        exit_day = exchange_trading_date(symbol.exchange, exit_bar)
+        days = [exchange_trading_date(symbol.exchange, bar.timestamp_utc) for bar in bars]
+        finished = [
+            day
+            for day in days
+            if isinstance(ctx.market, FinishedBarsOnly)
+            or session_close_utc(symbol.exchange, day) <= ctx.as_of_utc
+        ]
+        return max(0, cooldown - sum(1 for day in finished if day > exit_day))
 
 
 def _select_upstream(ctx: NodeContext, explicit_node_id: str | None) -> NodeOutput:

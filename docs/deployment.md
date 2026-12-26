@@ -47,6 +47,16 @@ Configure these in **GitHub Repository Settings -> Secrets and variables -> Acti
 | `MACMINI_DEPLOY_DIR` | Secret (optional) | Repo directory on the Mac Mini (default `~/signal-loom`) |
 | `FRONTEND_API_BASE_URL` | Variable (optional) | Public/Tailnet API URL baked into the Next.js frontend image |
 
+## Upgrade
+
+Run these on the Mac Mini, in the repository directory:
+
+1. `./deploy/macmini/backup_and_verify.sh` copies the database and proves that the copy opens. Note its path.
+2. `docker tag ghcr.io/han-taz/signal-loom-backend:sha-<current> ghcr.io/han-taz/signal-loom-backend:pre-<new>`, and the same for `-frontend`, so that the current version stays on this host.
+3. `docker compose stop backend`. A version before the desktop redesign does not know the lease, so both must not run at once.
+4. `git pull --ff-only`, then `./deploy/macmini/deploy.sh sha-<new>`. It returns to the previous images when the health checks fail.
+5. Read 할 일 on 오늘. It lists the strategies whose settings the upgrade changed.
+
 ## Rollback
 
 Every `main` commit publishes an immutable `sha-<7>` image tag (and every release publishes `vX.Y.Z`). Roll back on the Mac Mini in one command:
@@ -54,3 +64,14 @@ Every `main` commit publishes an immutable `sha-<7>` image tag (and every releas
 ```sh
 ./deploy/macmini/deploy.sh sha-<previous-7-chars>
 ```
+
+The first run after an upgrade reads the broker's order list back to each strategy's purchase, up to 89 days. A strategy whose purchase is older, or whose shares were sold outside the app, sells nothing of the doubtful part until the owner [says how many shares are left](subsystems/ownership.md#what-the-owner-is-told).
+
+Older versions open the database of a newer one: new columns and tables are only added. Before you go back to `a1a4ff0` or earlier while strategies are active:
+
+1. Pause every strategy with a `universe_rank` or `formula_condition` node. The old version refuses to run it, so its stops would not run. All others keep running.
+2. Decide about each strategy that trades a stock you or another program also hold. The old version does not know "sell only shares this strategy bought" and sells the whole position. Pause it if that is not wanted.
+3. Let open sales fill or cancel them. The old version does not follow them up.
+4. Stop the running container before the other one starts. Two versions at once can send the same sale twice, because the old one does not know the lease.
+
+`scripts/verify_rollback.py` proves that a strategy saved by the current version still runs and stops on `a1a4ff0`.

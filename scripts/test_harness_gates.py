@@ -17,6 +17,7 @@ from verify_git_conventions import (
     validate_commit_header,
 )
 from verify_invariants import run_checks
+from verify_ui_text import run_checks as run_ui_text_checks
 
 
 def write(root: Path, rel: str, content: str) -> None:
@@ -97,6 +98,69 @@ class TestStaticInvariantGate(unittest.TestCase):
             violations, _, _ = run_checks(root)
             self.assertEqual(violations, [])
 
+    def g6_violations(self, rel: str, content: str) -> list[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            write(Path(tmp), rel, content)
+            violations, _, _ = run_checks(Path(tmp))
+            return [v for v in violations if "[G.6]" in v]
+
+    def test_g6_rejects_plural_financial_names(self) -> None:
+        source = "def f(weights: list[float], prices: list[float]) -> None: ...\n"
+        found = self.g6_violations("backend/app/backtest/plural.py", source)
+        self.assertEqual(len(found), 2, found)
+        exact = source.replace("float", "Decimal")
+        self.assertEqual(
+            self.g6_violations("backend/app/backtest/plural.py", exact), []
+        )
+
+    def test_g6_allows_float_in_quant_only_in_computation_files(self) -> None:
+        source = "HALF = 0.5\n\ndef mean(values: list[float]) -> None: ...\n"
+        for name in ("models.py", "jobs.py", "nested/stats.py"):
+            found = self.g6_violations(f"backend/app/quant/{name}", source)
+            self.assertEqual(len(found), 2, (name, found))
+        for name in ("returns.py", "stats.py", "trust.py", "portfolio.py", "random_picks.py"):
+            self.assertEqual(
+                self.g6_violations(f"backend/app/quant/{name}", source), []
+            )
+
+    def test_g6_rejects_float_money_even_in_quant_computation_files(self) -> None:
+        found = self.g6_violations(
+            "backend/app/quant/stats.py", "def f(costs: list[float]) -> None: ...\n"
+        )
+        self.assertEqual(len(found), 1, found)
+
+    def test_g6_rejects_quant_imports_from_order_code(self) -> None:
+        statements = (
+            "import app.quant.stats\n",
+            "from app.quant.stats import performance\n",
+            "from app import quant\n",
+            "from ..quant import stats\n",
+            "from .. import quant\n",
+            "def late() -> None:\n    from app.quant import trust\n",
+        )
+        for directory in ("workflow", "engine", "scheduler", "shadow", "brokers"):
+            for statement in statements:
+                found = self.g6_violations(
+                    f"backend/app/{directory}/bad.py", statement
+                )
+                self.assertEqual(len(found), 1, (directory, statement, found))
+        nested = self.g6_violations(
+            "backend/app/brokers/kis/bad.py", "from ...quant import stats\n"
+        )
+        self.assertEqual(len(nested), 1, nested)
+        self.assertEqual(
+            self.g6_violations(
+                "backend/app/api/good.py", "from app.quant.stats import performance\n"
+            ),
+            [],
+        )
+        self.assertEqual(
+            self.g6_violations(
+                "backend/app/workflow/good.py", "from app.quantity import parse\n"
+            ),
+            [],
+        )
+
     def test_g8_rejects_bare_suppressions_and_accepts_scoped_codes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -153,17 +217,18 @@ class TestStaticInvariantGate(unittest.TestCase):
             violations, _, _ = run_checks(root)
             self.assertEqual(violations, [])
 
-    def test_b1_rejects_copilot_importing_broker_or_execution(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            write(
-                root,
-                "backend/app/copilot/bad.py",
-                "from app.brokers.kis.adapter import KISAdapter\nfrom app.engine.execution import ExecutionEngine\n",
-            )
-            violations, _, _ = run_checks(root)
-            b1 = [v for v in violations if "[B.1]" in v]
-            self.assertEqual(len(b1), 2, violations)
+    def test_b1_rejects_order_free_modules_importing_broker_or_execution(self) -> None:
+        for package in ("copilot", "search", "watch"):
+            with self.subTest(package=package), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                write(
+                    root,
+                    f"backend/app/{package}/bad.py",
+                    "from app.brokers.kis.adapter import KISAdapter\nfrom app.engine.execution import ExecutionEngine\n",
+                )
+                violations, _, _ = run_checks(root)
+                b1 = [v for v in violations if "[B.1]" in v]
+                self.assertEqual(len(b1), 2, violations)
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -238,6 +303,107 @@ class TestGitConventionGate(unittest.TestCase):
         self.assertEqual(
             extract_first_subject(raw), "fix(api): return 423 on kill switch"
         )
+
+
+class UiTextGateTests(unittest.TestCase):
+    """Each kind of raw code that `verify_ui_text.py` claims to catch, on a small broken tree."""
+
+    BACKEND = {
+        "domain/errors.py": 'class GoneError(Exception):\n    code = "price_history_gone"\n',
+        "api/routes.py": 'REPLY = {"error": {"code": "turn_failed"}}\n',
+        "quant/planning.py": 'raise QuantRequestError("too_many_runs", "Too many.")\n',
+        "engine/risk.py": 'reasons.append(f"symbol_blocked:{key}")\n',
+        "engine/execution.py": 'reject(rejection_reason=f"transport_uncertain: {exc}")\n',
+        "workflow/formula.py": 'class FormulaErrorCode(StrEnum):\n    TOO_LONG = "too_long"\n',
+        "scheduler/models.py": 'ScheduleRunStatus = Literal["dry_run"]\n',
+        "domain/receipts.py": 'class ReasonCode(StrEnum):\n    CONDITION_MET = "CONDITION_MET"\n',
+    }
+    FRONTEND = {
+        "lib/plain-error.ts": "ERROR_TEXT = {\n  price_history_gone: [],\n  turn_failed: [],\n  too_many_runs: [],\n};\n",
+        "lib/risk-reason.ts": 'const REASONS = new Map([\n  ["symbol_blocked", a],\n  ["transport_uncertain", b],\n]);\n',
+        "lib/formula-errors.ts": "FORMULA_ERRORS = {\n  too_long: [],\n};\n",
+        "design-system/i18n.tsx": 'runStates: { dry_run: "신호" },\nrunStates: { dry_run: "Signals" },\n',
+        "lib/receipt-schemas.ts": 'ReasonCodeSchema = z.enum([\n  "CONDITION_MET",\n]);\n',
+    }
+
+    def problems(self, patch: dict[str, str]) -> list[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            for rel, content in self.BACKEND.items():
+                write(Path(tmp), f"backend/app/{rel}", content)
+            for rel, content in (self.FRONTEND | patch).items():
+                write(Path(tmp), f"frontend/src/{rel}", content)
+            return run_ui_text_checks(Path(tmp))
+
+    def test_accepts_a_tree_where_every_code_has_a_sentence(self) -> None:
+        self.assertEqual(self.problems({}), [])
+
+    def test_rejects_each_code_without_a_sentence(self) -> None:
+        for name, code in (
+            ("lib/plain-error.ts", "price_history_gone"),
+            ("lib/plain-error.ts", "turn_failed"),
+            ("lib/plain-error.ts", "too_many_runs"),
+            ("lib/risk-reason.ts", "symbol_blocked"),
+            ("lib/risk-reason.ts", "transport_uncertain"),
+            ("lib/formula-errors.ts", "too_long"),
+            ("lib/receipt-schemas.ts", "CONDITION_MET"),
+        ):
+            found = self.problems({name: self.FRONTEND[name].replace(code, "other")})
+            self.assertEqual(len(found), 1, (code, found))
+            self.assertIn(f"`{code}`", found[0])
+
+    def test_rejects_a_run_status_that_one_language_lacks(self) -> None:
+        name = "design-system/i18n.tsx"
+        ko, en = self.FRONTEND[name].splitlines()
+        for source, language in ((f"runStates: {{}}\n{en}", "Korean"), (f"{ko}\nrunStates: {{}}", "English")):
+            found = self.problems({name: source})
+            self.assertEqual(len(found), 1, found)
+            self.assertIn(language, found[0])
+
+    def test_rejects_a_stored_reason_that_is_a_constant(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            write(Path(tmp), "backend/app/db/store.py", 'GONE = "not_listed_by_broker"\n')
+            write(Path(tmp), "backend/app/scheduler/service.py", "ok = order.rejection_reason != GONE\n")
+            found = run_ui_text_checks(Path(tmp))
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("`not_listed_by_broker`", found[0])
+
+    def test_rejects_a_notice_and_a_waiting_sale_that_no_screen_explains(self) -> None:
+        source = 'SALE_WAITS = "sale_waits"\nfound = [f"{SALE_WAITS}:{symbol}"]\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            write(Path(tmp), "backend/app/scheduler/service.py", source)
+            write(Path(tmp), "backend/app/scheduler/ownership.py", 'raise SaleWaitsError(["account_not_explained"])\n')
+            found = run_ui_text_checks(Path(tmp))
+            self.assertEqual(sorted(line.split("`")[1] for line in found), ["account_not_explained", "sale_waits"])
+            write(Path(tmp), "frontend/src/components/today/attention.ts", 'const NOTICE_CODES = {\n  sale_waits: "x",\n};\n')
+            write(Path(tmp), "frontend/src/lib/risk-reason.ts", 'const REASONS = new Map([\n  ["account_not_explained", x],\n]);\n')
+            self.assertEqual(run_ui_text_checks(Path(tmp)), [])
+            write(Path(tmp), "backend/app/scheduler/ownership.py", 'raise RiskRejectedError(["account_not_explained" if x else "lease_lost"])\n')
+            [found_line] = run_ui_text_checks(Path(tmp))
+            self.assertIn("`lease_lost`", found_line)
+
+    def test_rejects_an_alert_in_english(self) -> None:
+        for text, problems in (
+            ('title=f"Order filled: {key}", message="체결됐습니다."', 1),
+            ('title=f"체결: {key}", message=("It has filled " "today.")', 1),
+            ('title=f"체결: {key}", message=reason', 0),
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                write(Path(tmp), "backend/app/engine/execution.py", f"send(AlertEvent({text}))\n")
+                found = [line for line in run_ui_text_checks(Path(tmp)) if "English" in line]
+                self.assertEqual(len(found), problems, text)
+
+    def test_rejects_raw_failures_and_raw_fallbacks(self) -> None:
+        for line in (
+            "setError(error instanceof Error ? error.message : null);",
+            "setError(String(error));",
+            "<p>{LABELS[row.status] ?? row.status}</p>",
+        ):
+            self.assertEqual(len(self.problems({"components/A.tsx": line})), 1, line)
+        for line in (
+            "setError(describeFailure(error));",
+            "const kept = drafts[id] ?? id.length;",
+        ):
+            self.assertEqual(self.problems({"components/A.tsx": line}), [], line)
 
 
 if __name__ == "__main__":

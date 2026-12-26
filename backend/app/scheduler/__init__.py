@@ -10,7 +10,7 @@ from app.scheduler.models import (
     StrategySchedule,
     WorkflowRunAuditItem,
 )
-from app.scheduler.service import StrategyScheduler, extract_workflow_symbols
+from app.scheduler.service import StrategyScheduler
 
 __all__ = [
     "LiveBrokerMarketDataProvider",
@@ -22,5 +22,4 @@ __all__ = [
     "StrategySchedule",
     "StrategyScheduler",
     "WorkflowRunAuditItem",
-    "extract_workflow_symbols",
 ]

@@ -22,6 +22,7 @@ Run every applicable check before opening a PR or pushing to `main`:
 # Documentation & static harness gates (always required)
 python3 scripts/verify_docs.py
 python3 scripts/verify_invariants.py
+python3 scripts/verify_ui_text.py
 python3 scripts/test_harness_gates.py
 
 # Whitespace & trailing-newline check
@@ -36,7 +37,7 @@ lefthook install
 
 Once `backend/` and `frontend/` workspaces are initialized, add and run:
 
-- Backend: `uv run ruff check .`, `uv run mypy app`, `uv run pytest`
+- Backend: `uv run ruff check .`, `uv run mypy app`, `uv run pytest` (CI adds `-n auto`, which runs the same tests in parallel)
 - Frontend: `pnpm lint`, `pnpm typecheck`, `pnpm test`
 
 ## Code review and guideline workflow

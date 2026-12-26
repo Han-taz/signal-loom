@@ -18,7 +18,7 @@ KIS accepts no client order ID, so a listed order can be matched only by its fie
 
 ## Alternatives considered
 
-- **Close the order automatically when the broker list is empty:** Rejected because an empty answer can come from a delay, a wrong date range, or a partial response. A wrong guess permits a duplicate buy.
+- **Close the order automatically when the broker list is empty:** Rejected for purchases, because an empty answer can come from a delay, a wrong date range, or a partial response, and a wrong guess permits a duplicate buy. A blocked sale leaves a loss running, so sales close by [stronger proof](2026-12-25-one-place-decides-sales.md): two complete lists that the account does not contradict.
 - **Expire the state after a timeout:** Rejected for the same reason. Elapsed time says nothing about the broker.
 - **Let the operator close the order without a broker lookup:** Rejected because the lookup catches the case where the order was placed and the operator missed it.
 - **Refuse whenever a possible match exists:** Rejected because an operator who repeats the order by hand in the broker app would never be able to clear the original.

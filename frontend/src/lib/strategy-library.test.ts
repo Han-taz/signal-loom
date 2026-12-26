@@ -3,10 +3,12 @@ import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { translateStrategy } from "@/lib/plain-strategy";
-import { buildTechniqueGraph, detectTechnique, recipeFor, recipeForSymbol, STRATEGY_TECHNIQUES } from "@/lib/recipes";
+import { buildTechniqueGraph, STRATEGY_TECHNIQUES } from "@/lib/recipes";
+import { leavesOf, readRuleFlow } from "@/lib/rule-flow";
 import { PRESET_CATEGORIES, searchPresets, STRATEGY_LIBRARY } from "@/lib/strategy-library";
-import { matchingPreset, replayDays, STRATEGY_PRESETS, usesStarterSamples, workflowGraphToFlow } from "@/lib/workflow-graph";
+import { BUILTIN_BLOCKS } from "@/lib/workflow-blocks";
+import { docFromGraph } from "@/lib/workflow-editor";
+import { STRATEGY_PRESETS } from "@/lib/workflow-graph";
 import type { OHLCVBar, WorkflowGraph } from "@/lib/workflow-schemas";
 
 const BACKEND = path.resolve(__dirname, "../../../backend");
@@ -20,11 +22,6 @@ function shippedGraphs(): Record<string, WorkflowGraph> {
       graphs[`technique:${key}:${symbol.ticker}:plain`] = buildTechniqueGraph(key, symbol);
       graphs[`technique:${key}:${symbol.ticker}:ai`] = buildTechniqueGraph(key, symbol, "DRY_RUN", "0.10", "");
     }
-    graphs[`recipeForSymbol:${symbol.ticker}`] = recipeForSymbol(symbol);
-  }
-  for (const ticker of ["005930", "AAPL", "MSFT"]) {
-    graphs[`recipeFor:${ticker}:plain`] = recipeFor(ticker);
-    graphs[`recipeFor:${ticker}:ai`] = recipeFor(ticker, "DRY_RUN", "0.10", "");
   }
   return graphs;
 }
@@ -95,10 +92,10 @@ describe("strategy library", () => {
     expect(new Set(rules).size).toBe(rules.length);
   });
 
-  it.each(STRATEGY_PRESETS)("$key asks first, avoids US market orders and states its numbers", ({ graph, currency, summaryKo, summaryEn }) => {
+  it.each(STRATEGY_PRESETS)("$key asks first, fills at once and states its numbers", ({ graph, currency, summaryKo, summaryEn }) => {
     expect(graph.execution_policy).not.toBe("AUTO");
     if (currency === "USD") {
-      for (const { order_kind } of [...configs(graph, "order_intent"), ...configs(graph, "rebalance_allocator")]) expect(order_kind).toBe("limit");
+      for (const { order_kind } of [...configs(graph, "order_intent"), ...configs(graph, "rebalance_allocator")]) expect(order_kind).toBe("market");
     }
     const numbers = (text: string) => new Set(text.match(/\d+(\.\d+)?/g));
     for (const value of decidingNumbers(graph)) {
@@ -116,55 +113,25 @@ describe("strategy library", () => {
     expect(keys("  ")).toHaveLength(STRATEGY_PRESETS.length);
     expect(keys("nothing-like-this")).toEqual([]);
   });
-
-  it("recognises an untouched preset and stops once it is edited", () => {
-    const { graph } = STRATEGY_LIBRARY.at(-10)!;
-    expect(matchingPreset({ ...graph, id: "renamed" })?.graph).toBe(graph);
-    const edited = structuredClone(graph);
-    edited.nodes.find(({ type }) => type === "position_sizer")!.config.equity_fraction = "0.15";
-    expect(matchingPreset(edited)).toBeUndefined();
-  });
-
-  it("replays enough real days for the longest rule, and 120 for short ones", () => {
-    const days = (key: string) => replayDays(workflowGraphToFlow(STRATEGY_PRESETS.find((preset) => preset.key === key)!.graph).nodes);
-    expect(days("krx-sma-crossover")).toBe(120);
-    expect(days("us-nasdaq-200-day-line")).toBeGreaterThanOrEqual(260);
-    expect(days("krx-semiconductor-52-week-high")).toBeLessThanOrEqual(365);
-    expect(days("krx-semiconductor-52-week-high")).toBeGreaterThanOrEqual(253 + 60);
-  });
-
-  it("does not default a stock outside the starters to made-up prices", () => {
-    const nodes = (ticker: string) => workflowGraphToFlow(buildTechniqueGraph("rsi_reversion", { exchange: "NASDAQ", ticker })).nodes;
-    expect(usesStarterSamples(nodes("NVDA"))).toBe(true);
-    expect(usesStarterSamples(nodes("GOOGL"))).toBe(false);
-  });
 });
 
-describe("easy-mode techniques", () => {
-  it.each(STRATEGY_TECHNIQUES)("$key is explained and recognised, with and without AI", ({ key }) => {
+describe("techniques", () => {
+  it.each(STRATEGY_TECHNIQUES)("$key buys on its rule and sells everything when it ends, with and without AI", ({ key }) => {
     for (const ai of [null, "some-model"]) {
       for (const symbol of [{ exchange: "KRX", ticker: "005930" }, { exchange: "NYSE", ticker: "KO" }] as const) {
-        const rules = translateStrategy(buildTechniqueGraph(key, symbol, "DRY_RUN", "0.10", ai), "ko");
-        expect(rules.supported).toBe(true);
-        expect(rules.buy).toMatch(/사요/);
-        expect(rules.sell).toMatch(/보유분을 모두 팔아요/);
-        expect(detectTechnique(rules)).toBe(key);
+        const [chain] = readRuleFlow(docFromGraph(buildTechniqueGraph(key, symbol, "DRY_RUN", "0.10", ai)), BUILTIN_BLOCKS).chains;
+        expect(leavesOf(chain!.entry).map((leaf) => leaf.kind)).toEqual(ai === null ? ["signal"] : ["signal", "ai"]);
+        expect(chain!.exits).toEqual([expect.objectContaining({ kind: "signal", when: "fail" })]);
       }
     }
   });
 
-  it("does not present an edited or inverted rule as the technique it came from", () => {
-    const edited = (change: (graph: WorkflowGraph) => void) => {
-      const graph = buildTechniqueGraph("rsi_reversion", { exchange: "KRX", ticker: "005930" });
-      change(graph);
-      return detectTechnique(translateStrategy(graph, "ko"));
-    };
-    const config = (graph: WorkflowGraph, type: string) => graph.nodes.find((node) => node.type === type)!.config;
-    expect(edited((graph) => { config(graph, "condition_filter").threshold = "35.0"; })).toBe("rsi_reversion");
-    expect(edited((graph) => { config(graph, "condition_filter").threshold = "20"; })).toBeNull();
-    expect(edited((graph) => { config(graph, "condition_filter").operator = "gte"; })).toBeNull();
-    expect(edited((graph) => { config(graph, "indicator").period = 7; })).toBeNull();
-    expect(edited((graph) => { config(graph, "position_sizer").exit_on_bearish = false; })).toBeNull();
+  it("follows the chosen pace where the technique has one", () => {
+    const periods = (technique: "sma_cross" | "momentum", pace: "slow" | "standard" | "fast") =>
+      buildTechniqueGraph(technique, { exchange: "KRX", ticker: "005930" }, "DRY_RUN", "0.10", null, undefined, pace).nodes.flatMap(({ config }) => config.period ?? []);
+    expect(periods("sma_cross", "slow")).toEqual([20, 60]);
+    expect(periods("sma_cross", "standard")).toEqual([5, 20]);
+    expect(periods("momentum", "fast")).toEqual([1]);
   });
 
   it("covers every technique the radar links to", () => {

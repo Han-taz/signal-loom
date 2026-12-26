@@ -10,7 +10,7 @@ import {
  * Python writes small decimals in scientific notation, for example "0E-8" for an unchanged
  * price. Expand it exactly, because one rejected value discards the whole briefing.
  */
-const WireDecimalSchema = z
+export const WireDecimalSchema = z
   .string()
   .transform((raw) => {
     const match = /^(-?)(\d+)(?:\.(\d+))?E([+-]?\d{1,2})$/i.exec(raw);
@@ -107,6 +107,13 @@ export const RadarBriefingResponseSchema = z.object({
   generated_at_utc: z.string().datetime({ offset: true }),
   scan: RadarScanSummarySchema.nullable().default(null),
   is_scanning: z.boolean().default(false),
+  progress: z.object({
+    scope: RadarScanScopeSchema,
+    done: z.number().int().nonnegative(),
+    total: z.number().int().nonnegative(),
+    /** Null until enough symbols were read to tell. */
+    eta_seconds: z.number().int().nonnegative().nullable(),
+  }).nullable().default(null),
   bellwethers: z.array(BellwetherQuoteSchema).default([]),
   signals: z.array(RadarSignalSchema).default([]),
   total_signals: z.number().int().nonnegative().default(0),

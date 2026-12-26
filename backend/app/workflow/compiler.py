@@ -8,6 +8,7 @@ from typing import Any, Literal, cast
 from pydantic import ValidationError
 
 from app.domain.models import Symbol
+from app.workflow.formula_rules import condition_of, formula_of
 from app.workflow.models import (
     ExecutionPolicy,
     UIPosition,
@@ -15,9 +16,11 @@ from app.workflow.models import (
     WorkflowGraph,
     WorkflowNodeSpec,
 )
+from app.workflow.nodes import CONDITION_NODE_TYPES
 from app.workflow.registry import validate_graph_nodes
 from app.workflow.strategy_spec import (
     _THRESHOLD_BOUNDS,
+    FORMULA_KINDS,
     AIGuardSpec,
     CompareOp,
     EntryRuleSpec,
@@ -29,10 +32,11 @@ from app.workflow.strategy_spec import (
     SizingSpec,
     StrategySpec,
 )
+from app.workflow.warmup import macd_periods
 
 _CROSS_OPS: frozenset[str] = frozenset({"crosses_above", "crosses_below"})
 _EXTRA_BAR_INDICATORS: frozenset[str] = frozenset(
-    {"rsi", "momentum_pct", "donchian_high", "donchian_low", "atr_pct"}
+    {"rsi", "momentum_pct", "donchian_high", "donchian_low", "atr_pct", *FORMULA_KINDS}
 )
 
 _QUANT_4 = Decimal("0.0001")
@@ -63,8 +67,7 @@ NODE_ORDER_INTENT = "dna_order_intent"
 def _indicator_warmup(indicator: IndicatorKind, period: int, *, needs_prev: bool) -> int:
     """Return exact minimum bars required so the indicator yields a valid value (and previous if needed)."""
     if indicator == "macd_hist":
-        slow = max(period + 1, (period * 26 + 6) // 12)
-        signal = max(2, (period * 9 + 6) // 12)
+        slow, signal = macd_periods(period)
         base = slow + signal - 1
     elif indicator in _EXTRA_BAR_INDICATORS:
         base = period + 1
@@ -119,7 +122,6 @@ def _build_condition_nodes(
     cond_id: str,
     emit_direction: Literal["bullish", "bearish"],
     else_direction: Literal["neutral", "bearish"],
-    rationale: str,
     y_pos: int,
     nodes: list[WorkflowNodeSpec],
     edges: list[WorkflowEdgeSpec],
@@ -128,6 +130,23 @@ def _build_condition_nodes(
     def _add_edge(src: str, dst: str) -> None:
         edge_counter[0] += 1
         edges.append(WorkflowEdgeSpec(id=f"dna_e_{edge_counter[0]}", source=src, target=dst))
+
+    if (expression := formula_of(cond)) is not None:
+        nodes.append(
+            WorkflowNodeSpec(
+                id=cond_id,
+                type="formula_condition",
+                config={
+                    "source_node_id": data_node_id,
+                    "expression": expression,
+                    "emit_direction": emit_direction,
+                    "else_direction": else_direction,
+                },
+                ui_position=UIPosition(x=560, y=y_pos),
+            )
+        )
+        _add_edge(data_node_id, cond_id)
+        return
 
     nodes.append(
         WorkflowNodeSpec(
@@ -152,7 +171,6 @@ def _build_condition_nodes(
             "threshold": str(cond.threshold),
             "emit_direction": emit_direction,
             "else_direction": else_direction,
-            "rationale": rationale,
         }
         nodes.append(
             WorkflowNodeSpec(
@@ -186,7 +204,6 @@ def _build_condition_nodes(
             "right_field": "value",
             "emit_direction": emit_direction,
             "else_direction": else_direction,
-            "rationale": rationale,
         }
         nodes.append(
             WorkflowNodeSpec(
@@ -207,7 +224,6 @@ def _build_condition_nodes(
             "right_field": "value",
             "emit_direction": emit_direction,
             "else_direction": else_direction,
-            "rationale": rationale,
         }
         nodes.append(
             WorkflowNodeSpec(
@@ -256,7 +272,6 @@ def compile_strategy_spec(spec: StrategySpec) -> WorkflowGraph:
             cond_id=cond_id,
             emit_direction="bullish",
             else_direction=entry_else_dir,
-            rationale=f"entry[{idx}]: {cond.indicator}({cond.period}) {cond.operator}",
             y_pos=40 + idx * 150,
             nodes=nodes,
             edges=edges,
@@ -304,7 +319,6 @@ def compile_strategy_spec(spec: StrategySpec) -> WorkflowGraph:
             cond_id=NODE_EXIT_COND,
             emit_direction="bearish",
             else_direction="neutral",
-            rationale=f"exit: {exit_cond.indicator}({exit_cond.period}) {exit_cond.operator}",
             y_pos=exit_y,
             nodes=nodes,
             edges=edges,
@@ -366,7 +380,6 @@ def compile_strategy_spec(spec: StrategySpec) -> WorkflowGraph:
                     "right_field": "value",
                     "emit_direction": "bullish",
                     "else_direction": "bearish" if rf.on_fail == "exit_all" else "neutral",
-                    "rationale": f"regime: {rf.benchmark_symbol.canonical} {rf.operator} {rf.indicator}({rf.period})",
                 },
                 ui_position=UIPosition(x=560, y=regime_y),
             )
@@ -442,6 +455,7 @@ def compile_strategy_spec(spec: StrategySpec) -> WorkflowGraph:
         "signal_node_id": signal_head,
         "sizing_mode": spec.sizing.mode,
         "exit_on_bearish": True,
+        "own_shares_only": spec.own_shares_only,
     }
     if spec.sizing.mode == "percent_of_equity":
         assert spec.sizing.equity_fraction is not None
@@ -500,6 +514,8 @@ def _decompile_condition(
     node_map: dict[str, WorkflowNodeSpec],
 ) -> IndicatorConditionSpec | None:
     cfg = cond_node.config
+    if cond_node.type == "formula_condition":
+        return condition_of(str(cfg.get("expression", "")))
     left_id = str(cfg.get("left_node_id", ""))
     left_field = str(cfg.get("left_field", "value"))
     operator = cast(CompareOp, str(cfg.get("operator", "")))
@@ -577,7 +593,7 @@ def decompile_workflow_to_spec(graph: WorkflowGraph) -> StrategySpec | None:
                 for nid, node in node_map.items()
                 if nid.startswith(NODE_ENTRY_COND_PREFIX)
                 and nid[len(NODE_ENTRY_COND_PREFIX) :].isdigit()
-                and node.type == "condition_filter"
+                and node.type in CONDITION_NODE_TYPES
             ),
             key=lambda item: item[0],
         )
@@ -604,7 +620,7 @@ def decompile_workflow_to_spec(graph: WorkflowGraph) -> StrategySpec | None:
         # Optional explicit exit condition
         signal_exit: IndicatorConditionSpec | None = None
         exit_cond_node = node_map.get(NODE_EXIT_COND)
-        if exit_cond_node is not None and exit_cond_node.type == "condition_filter":
+        if exit_cond_node is not None and exit_cond_node.type in CONDITION_NODE_TYPES:
             signal_exit = _decompile_condition(exit_cond_node, node_map)
             if signal_exit is None:
                 return None
@@ -705,7 +721,7 @@ def decompile_workflow_to_spec(graph: WorkflowGraph) -> StrategySpec | None:
                 fixed_quantity=Decimal(str(s_cfg["fixed_quantity"])),
             )
 
-        order_kind = cast(Literal["market", "limit"], str(intent_node.config.get("order_kind", "limit")))
+        order_kind = cast(Literal["market", "limit"], str(intent_node.config.get("order_kind", "market")))
 
         return StrategySpec(
             schema_version=1,
@@ -715,6 +731,7 @@ def decompile_workflow_to_spec(graph: WorkflowGraph) -> StrategySpec | None:
             symbol=symbol,
             execution_policy=ExecutionPolicy(graph.execution_policy),
             order_kind=order_kind,
+            own_shares_only=s_cfg.get("own_shares_only") is not False,
             entry=entry_spec,
             regime_filter=regime_spec,
             exit=exit_spec,

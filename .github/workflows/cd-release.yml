@@ -39,6 +39,7 @@ jobs:
         run: |
           python3 scripts/verify_docs.py
           python3 scripts/verify_invariants.py
+          python3 scripts/verify_ui_text.py
           python3 scripts/test_harness_gates.py
 
   verify-backend:
@@ -69,7 +70,7 @@ jobs:
           uv sync --frozen
           uv run ruff check .
           uv run mypy --strict app
-          uv run pytest
+          uv run pytest -n auto
 
   verify-frontend:
     name: verify-frontend

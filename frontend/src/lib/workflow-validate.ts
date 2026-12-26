@@ -3,8 +3,8 @@
  * rejects (backend/app/workflow/semantic_validator.py and nodes.py); a `warning` saves
  * but would silently do nothing.
  */
-import { parseScaled } from "@/lib/format";
-import { DecimalStringSchema, ExchangeSchema } from "@/lib/schemas";
+import { addDecimal, compareDecimal, parseScaled, percent } from "@/lib/format";
+import { DecimalStringSchema, ExchangeSchema, SymbolSchema } from "@/lib/schemas";
 import { COMPARABLE_FIELDS, type BlockCatalog, type LocalizedText } from "@/lib/workflow-blocks";
 import { linksInto, MAX_NODES, sourcesOf, type EditorDoc } from "@/lib/workflow-editor";
 import type { StrategyFlowNode } from "@/lib/workflow-graph";
@@ -24,13 +24,7 @@ function decimalText(value: unknown): string | null {
   return parsed.success ? parsed.data : null;
 }
 
-function compare(left: string, right: string): number {
-  const a = parseScaled(left);
-  const b = parseScaled(right);
-  const scale = Math.max(a.scale, b.scale);
-  const difference = a.value * 10n ** BigInt(scale - a.scale) - b.value * 10n ** BigInt(scale - b.scale);
-  return difference < 0n ? -1 : difference > 0n ? 1 : 0;
-}
+const compare = compareDecimal;
 
 interface Range {
   readonly ko: string;
@@ -40,11 +34,9 @@ interface Range {
   /** The minimum itself is not allowed. */
   readonly above?: boolean;
   readonly optional?: boolean;
-  /** Shown after the range, for fractions people tend to type as percentages. */
-  readonly hint?: LocalizedText;
+  /** Stored as a fraction and typed as a percentage, so the range is stated in percent. */
+  readonly fraction?: boolean;
 }
-
-const AS_FRACTION: LocalizedText = { ko: " 10%는 0.10으로 입력해요.", en: " Enter 10% as 0.10." };
 
 function checkDecimal(value: unknown, range: Range, report: Report) {
   if (value === undefined || value === null) {
@@ -56,11 +48,14 @@ function checkDecimal(value: unknown, range: Range, report: Report) {
     && compare(text, range.min) >= (range.above ? 1 : 0)
     && (range.max === undefined || compare(text, range.max) <= 0);
   if (inRange) return;
-  const { min, max, above, hint = { ko: "", en: "" } } = range;
+  const { above } = range;
+  const shown = (bound: string) => range.fraction ? percent(bound) : bound;
+  const min = shown(range.min);
+  const max = range.max === undefined ? undefined : shown(range.max);
   const ko = max === undefined ? `${min}보다 ${above ? "커야" : "크거나 같아야"} 해요.`
     : `${min}${above ? "보다 크고" : " 이상"} ${max} 이하여야 해요.`;
   const en = `must be ${above ? "above" : "at least"} ${min}${max === undefined ? "" : ` and at most ${max}`}.`;
-  report("error", `${range.ko} 값은 ${ko}${hint.ko}`, `${range.en} ${en}${hint.en}`);
+  report("error", `${range.ko} 값은 ${ko}`, `${range.en} ${en}`);
 }
 
 function checkInteger(value: unknown, ko: string, en: string, min: number, max: number, report: Report) {
@@ -79,7 +74,7 @@ function checkSymbol(value: unknown, report: Report) {
 }
 
 /** Bars an indicator needs before it produces a value. Mirrors compiler.py `_indicator_warmup`. */
-function barsNeeded(indicator: unknown, period: number): number {
+export function barsNeeded(indicator: unknown, period: number): number {
   if (indicator === "macd_hist") {
     const slow = Math.max(period + 1, Math.floor((period * 26 + 6) / 12));
     return slow + Math.max(2, Math.floor((period * 9 + 6) / 12)) - 1;
@@ -100,7 +95,7 @@ function checkSettings(node: StrategyFlowNode, report: Report) {
       if (typeof config.filed_at_utc !== "string" || Number.isNaN(Date.parse(config.filed_at_utc))) {
         report("error", "공시가 나온 시각을 입력하세요.", "Enter when the filing came out.");
       }
-      checkDecimal(config.allocation_weight, { ko: "투자 비중", en: "Weight", min: "0", max: "1", above: true, optional: true, hint: AS_FRACTION }, report);
+      checkDecimal(config.allocation_weight, { ko: "투자 비중", en: "Weight", min: "0", max: "1", above: true, optional: true, fraction: true }, report);
       if (config.hold_calendar_days !== undefined) checkInteger(config.hold_calendar_days, "보유 기간", "Holding period", 1, 730, report);
       return;
     case "indicator":
@@ -121,6 +116,12 @@ function checkSettings(node: StrategyFlowNode, report: Report) {
         report("error", "묶은 신호 중에서 기준 신호를 고르세요.", "Choose the main signal from the combined signals.");
       }
       return;
+    case "formula_condition":
+      checkFormula(config.expression, report);
+      return;
+    case "universe_rank":
+      checkRank(config, report);
+      return;
     case "position_guard": {
       const limits = [
         ["stop_loss_pct", "손절 기준", "Stop-loss", "0.50"],
@@ -131,10 +132,10 @@ function checkSettings(node: StrategyFlowNode, report: Report) {
         report("error", "손절, 익절, 추적 손절 중 하나는 정해야 해요.", "Set a stop-loss, take-profit or trailing stop.");
       }
       for (const [key, ko, en, max] of limits) {
-        checkDecimal(config[key], { ko, en, min: "0", max, above: true, optional: true, hint: AS_FRACTION }, report);
+        checkDecimal(config[key], { ko, en, min: "0", max, above: true, optional: true, fraction: true }, report);
       }
       if (config.reentry_cooldown_bars !== undefined) {
-        checkInteger(config.reentry_cooldown_bars, "재진입 대기", "Re-entry wait", 0, 60, report);
+        checkInteger(config.reentry_cooldown_bars, "다시 사기 전 쉬는 날", "Re-entry wait", 0, 60, report);
       }
       return;
     }
@@ -169,18 +170,84 @@ function checkDecimalPresence(threshold: unknown, report: Report) {
 
 function checkSizing(config: Record<string, unknown>, report: Report) {
   const mode = config.sizing_mode ?? "percent_of_equity";
-  const fraction = { min: "0", above: true, hint: AS_FRACTION };
+  const fraction = { min: "0", above: true, fraction: true };
   const used = (value: string) => mode !== value;
   checkDecimal(config.fixed_quantity, { ko: "고정 수량", en: "Fixed quantity", min: "0", above: true, optional: used("fixed_qty") }, report);
   checkDecimal(config.equity_fraction, { ...fraction, ko: "자산 비중", en: "Equity fraction", max: "1", optional: used("percent_of_equity") }, report);
   checkDecimal(config.tranche_fraction, { ...fraction, ko: "1회 매수 비중", en: "Fraction per step", max: "0.50", optional: used("tranche_of_equity") }, report);
-  checkDecimal(config.max_equity_fraction, { ...fraction, ko: "최대 비중", en: "Maximum fraction", max: "1", optional: used("tranche_of_equity") }, report);
-  checkDecimal(config.min_drop_from_avg_cost_pct, { ko: "추가 매수 하락폭", en: "Drop before adding", min: "0", max: "0.50", optional: true, hint: AS_FRACTION }, report);
+  checkDecimal(config.max_equity_fraction, { ...fraction, ko: "최대 비중", en: "Maximum fraction", max: "1", optional: used("tranche_of_equity") && used("volatility_target") }, report);
+  checkDecimal(config.target_volatility, { ...fraction, ko: "목표 변동성", en: "Target volatility", max: "1", optional: used("volatility_target") }, report);
+  if (config.volatility_lookback !== undefined) checkInteger(config.volatility_lookback, "변동성 계산 기간", "Volatility lookback", 20, 252, report);
+  checkDecimal(config.min_drop_from_avg_cost_pct, { ko: "추가 매수 하락폭", en: "Drop before adding", min: "0", max: "0.50", optional: true, fraction: true }, report);
   const step = decimalText(config.tranche_fraction);
   const most = decimalText(config.max_equity_fraction);
   if (mode === "tranche_of_equity" && step && most && compare(step, most) > 0) {
     report("error", "1회 매수 비중은 최대 비중보다 클 수 없어요.", "The fraction per step cannot exceed the maximum fraction.");
   }
+}
+
+const FORMULA_NAMES = new Set([
+  "open", "high", "low", "close", "volume", "sma", "ema", "rsi", "atr", "stdev", "highest", "lowest", "change",
+  "abs", "min", "max", "crosses_above", "crosses_below", "and", "or", "not",
+]);
+
+/** Catches slips while typing. The server parses the whole formula when it checks or saves it. */
+function checkFormula(value: unknown, report: Report) {
+  const text = typeof value === "string" ? value.trim() : "";
+  if (!text || text.length > 500) {
+    report("error", "수식을 1~500자로 적으세요.", "Write a formula of 1 to 500 characters.");
+    return;
+  }
+  const odd = /[^\w\s.,()[\]<>=+\-*/]/u.exec(text);
+  if (odd) report("error", `수식에 쓸 수 없는 글자가 있습니다: ${odd[0]}`, `The formula cannot contain “${odd[0]}”.`);
+  const unknown = (text.match(/[A-Za-z_]\w*/g) ?? []).find((name) => !FORMULA_NAMES.has(name));
+  if (unknown) report("error", `수식에 모르는 말이 있습니다: ‘${unknown}’`, `“${unknown}” is not a known name.`);
+  let depth = 0;
+  for (const char of text) {
+    depth += char === "(" ? 1 : char === ")" ? -1 : 0;
+    if (depth < 0) break;
+  }
+  if (depth !== 0) report("error", "수식의 괄호가 맞지 않습니다.", "The parentheses do not match.");
+  if (!/[<>]|crosses_(above|below)/.test(text)) {
+    report("error", "수식은 참이나 거짓이 되어야 합니다. 예: close > sma(close, 20)", "The formula must be true or false, such as close > sma(close, 20).");
+  }
+}
+
+function checkRank(config: Record<string, unknown>, report: Report) {
+  const symbols = SymbolSchema.array().safeParse(config.symbols).data;
+  if (!symbols || symbols.length < 3 || symbols.length > 50) {
+    report("error", `순위를 매길 종목을 3~50개 고르세요. 지금은 ${symbols?.length ?? 0}개입니다.`, `Choose 3 to 50 stocks to rank. You have ${symbols?.length ?? 0}.`);
+  } else {
+    if (new Set(symbols.map(({ exchange, ticker }) => `${exchange}:${ticker}`)).size !== symbols.length) {
+      report("error", "같은 종목이 두 번 들어 있습니다.", "The same stock is listed twice.");
+    }
+    if (new Set(symbols.map(({ exchange }) => exchange === "KRX" || exchange === "NXT")).size > 1) {
+      report("error", "한국과 미국 종목은 함께 순위를 매길 수 없습니다.", "Korean and US stocks cannot be ranked together.");
+    }
+  }
+  const factors = Array.isArray(config.factors) ? config.factors.filter((item): item is Record<string, unknown> => typeof item === "object" && item !== null) : [];
+  if (factors.length < 1 || factors.length > 4) report("error", "순위 기준을 1~4개 정하세요.", "Use 1 to 4 ranking factors.");
+  let total = "0";
+  for (const factor of factors) {
+    checkInteger(factor.lookback, "순위 기준 기간", "Factor lookback", 20, 504, report);
+    if (factor.skip_recent !== undefined) checkInteger(factor.skip_recent, "최근 제외 일수", "Recent days to skip", 0, 42, report);
+    checkDecimal(factor.weight, { ko: "기준 비중", en: "Factor weight", min: "0", max: "1", above: true, fraction: true }, report);
+    total = addDecimal(total, decimalText(factor.weight) ?? "0");
+  }
+  if (factors.length && compare(total, "1") !== 0) {
+    report("error", "순위 기준의 비중을 모두 더하면 1(100%)이어야 합니다.", "Factor weights must add up to 1 (100%).");
+  }
+  const count = symbols?.length ?? 50;
+  checkInteger(config.top_n, "보유 종목 수", "Stocks to hold", 1, 50, report);
+  checkInteger(config.keep_rank, "계속 보유할 순위", "Rank to keep", 1, 50, report);
+  if (typeof config.top_n === "number" && typeof config.keep_rank === "number" && (config.top_n > config.keep_rank || (count >= 3 && config.keep_rank > count))) {
+    report("error", "보유 종목 수 ≤ 계속 보유할 순위 ≤ 전체 종목 수여야 합니다.", "Stocks to hold ≤ rank to keep ≤ number of stocks is required.");
+  }
+  if (config.require_positive_momentum === true && !factors.some(({ kind }) => kind === "momentum")) {
+    report("error", "오른 종목만 사려면 순위 기준에 수익률이 있어야 합니다.", "Holding only rising stocks needs a momentum factor.");
+  }
+  checkDecimal(config.cash_buffer, { ko: "남겨 둘 현금", en: "Cash buffer", min: "0", max: "0.5", optional: true, fraction: true }, report);
+  if (config.reconcile_sessions !== undefined) checkInteger(config.reconcile_sessions, "나눠 맞출 거래일", "Sessions to trade", 1, 10, report);
 }
 
 function checkWeights(config: Record<string, unknown>, report: Report) {
@@ -192,7 +259,7 @@ function checkWeights(config: Record<string, unknown>, report: Report) {
     if (!validSymbol(exchange, ticker.join(":"))) {
       report("error", `종목 ‘${key}’을 KRX:005930 형식으로 적어 주세요.`, `Write “${key}” like NASDAQ:AAPL.`);
     }
-    checkDecimal(weight, { ko: `${key || "새 종목"} 비중`, en: `${key || "New stock"} weight`, min: "0", max: "1", hint: AS_FRACTION }, report);
+    checkDecimal(weight, { ko: `${key || "새 종목"} 비중`, en: `${key || "New stock"} weight`, min: "0", max: "1", fraction: true }, report);
     const text = decimalText(weight);
     if (text === null) continue;
     const { value, scale } = parseScaled(text);
@@ -205,7 +272,7 @@ function checkWeights(config: Record<string, unknown>, report: Report) {
   if (total.value > 10n ** BigInt(total.scale)) {
     report("error", "목표 비중을 모두 더하면 1(100%)을 넘어요.", "Target weights add up to more than 1 (100%).");
   }
-  checkDecimal(config.drift_threshold, { ko: "허용 편차", en: "Drift threshold", min: "0", max: "0.5", optional: true, hint: AS_FRACTION }, report);
+  checkDecimal(config.drift_threshold, { ko: "허용 편차", en: "Drift threshold", min: "0", max: "0.5", optional: true, fraction: true }, report);
 }
 
 const INPUT_NAMES: Readonly<Record<string, LocalizedText>> = {
@@ -324,13 +391,15 @@ export function validateDoc(doc: EditorDoc, catalog: BlockCatalog): Issue[] {
   if (hasCycle(doc)) {
     strategy("error", "블록들이 서로 물고 돌고 있어요. 되돌아가는 연결선을 지우세요.", "The blocks form a loop. Remove the line that goes back.");
   }
+  // A strategy that only knows its stock is new, not broken.
+  const isNew = doc.nodes.every(({ data }) => data.nodeType === "ohlcv_data");
   for (const node of doc.nodes) {
     const report = reportFor(node.id);
     checkInputs(doc, catalog, node, report);
     checkSettings(node, report);
     const feedsAnother = doc.edges.some(({ source }) => source === node.id);
     const { category } = catalog.get(node.data.nodeType) ?? node.data;
-    if (!feedsAnother && category !== "execution" && category !== "rebalance") {
+    if (!isNew && !feedsAnother && category !== "execution" && category !== "rebalance") {
       report("warning", "이 블록의 결과를 쓰는 블록이 없어요. 다음 블록을 연결하세요.", "Nothing uses this block. Connect it to the next one.");
     }
   }

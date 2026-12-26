@@ -43,6 +43,7 @@ export type DecisionOutcome = z.infer<typeof DecisionOutcomeSchema>;
 
 export const ReasonCodeSchema = z.enum([
   "CONDITION_MET",
+  "MANUAL_ORDER",
   "CONDITION_NOT_MET",
   "INSUFFICIENT_BARS",
   "ALREADY_AT_TARGET",

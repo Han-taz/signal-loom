@@ -42,9 +42,14 @@ from app.domain.receipts import (
     ReasonCode,
 )
 from app.engine.execution import ExecutionEngine
-from app.engine.market_hours import is_regular_market_open
+from app.engine.market_hours import (
+    exchange_trading_date,
+    is_regular_market_open,
+    session_close_utc,
+)
 from app.engine.risk import RiskManager
 from app.notifications.base import AlertEvent, AlertSeverity, CompositeNotifier, Notifier
+from app.notifications.wording import MODE_WORD
 from app.scheduler.models import StrategySchedule
 from app.shadow.gates import evaluate_graduation_gates
 from app.shadow.hashing import compute_workflow_version_hash
@@ -75,6 +80,7 @@ from app.workflow.models import (
     WorkflowNodeSpec,
 )
 from app.workflow.registry import validate_graph_nodes
+from app.workflow.requirements import bars_needed, referenced_symbols
 from app.workflow.runner import WorkflowRunner
 
 ZERO = Decimal("0")
@@ -273,23 +279,15 @@ def _symbol_trading_date(symbol: Symbol, ts_utc: datetime) -> str:
 
 
 def _extract_symbols_and_lookback(graph: WorkflowGraph) -> tuple[set[Symbol], int]:
-    symbols: set[Symbol] = set()
-    max_lookback = 60
-    for node in graph.nodes:
-        raw_sym = node.config.get("symbol")
-        if isinstance(raw_sym, dict):
-            with contextlib.suppress(Exception):
-                symbols.add(Symbol.model_validate(raw_sym))
-        raw_weights = node.config.get("target_weights")
-        if isinstance(raw_weights, dict):
-            for key in raw_weights:
-                if isinstance(key, str):
-                    with contextlib.suppress(Exception):
-                        symbols.add(Symbol.parse(key))
-        raw_lookback = node.config.get("lookback")
-        if isinstance(raw_lookback, int) and raw_lookback > max_lookback:
-            max_lookback = min(raw_lookback, 500)
-    return symbols, max_lookback
+    lookbacks = [
+        min(raw, 500)
+        for node in graph.nodes
+        if isinstance(raw := node.config.get("lookback"), int)
+    ]
+    # An invalid graph still ticks, so that its entry reports the node error.
+    with contextlib.suppress(ValueError, LookupError):
+        lookbacks.extend(bars_needed(graph).values())
+    return set(referenced_symbols(graph)), max(60, *lookbacks) if lookbacks else 60
 
 
 def _compute_evidence_hash(
@@ -421,6 +419,7 @@ def _build_starter_samsung_workflows() -> tuple[WorkflowGraph, ...]:
                     "sizing_mode": "percent_of_equity",
                     "equity_fraction": "0.80",
                     "exit_on_bearish": True,
+                    "own_shares_only": True,
                 },
                 ui_position=UIPosition(x=740, y=120),
             ),
@@ -480,6 +479,7 @@ def _build_starter_samsung_workflows() -> tuple[WorkflowGraph, ...]:
                     "sizing_mode": "percent_of_equity",
                     "equity_fraction": "0.60",
                     "exit_on_bearish": True,
+                    "own_shares_only": True,
                 },
                 ui_position=UIPosition(x=760, y=120),
             ),
@@ -537,6 +537,7 @@ def _build_starter_samsung_workflows() -> tuple[WorkflowGraph, ...]:
                     "sizing_mode": "percent_of_equity",
                     "equity_fraction": "0.70",
                     "exit_on_bearish": True,
+                    "own_shares_only": True,
                 },
                 ui_position=UIPosition(x=760, y=120),
             ),
@@ -1016,10 +1017,10 @@ class ShadowArenaService:
                         AlertEvent(
                             kind="shadow_version_drift",
                             severity=AlertSeverity.WARNING,
-                            title=f"[Shadow Arena] 전략 규칙 변경 감지: {row['workflow_name']}",
+                            title=f"모의 경주: 규칙이 바뀐 전략 {row['workflow_name']}",
                             message=(
-                                "참가 등록 이후 전략 그래프가 수정되어 승격이 잠겼습니다. "
-                                "새 버전으로 0일부터 재참가(포크)하세요."
+                                "경주를 시작한 뒤 규칙을 고쳐서 운용으로 넘길 수 없습니다. "
+                                "바뀐 규칙으로 다시 넣어 처음부터 재세요."
                             ),
                             details={
                                 "arena_id": arena.arena_id,
@@ -1182,11 +1183,10 @@ class ShadowArenaService:
                     AlertEvent(
                         kind="shadow_graduation_ready",
                         severity=AlertSeverity.INFO,
-                        title=f"[Shadow Arena] 승격 자격 달성: {view.workflow_name}",
+                        title=f"모의 경주: 운용으로 넘길 수 있는 전략 {view.workflow_name}",
                         message=(
-                            f"모든 승격 관문({view.graduation.required_passed_count}/"
-                            f"{view.graduation.required_total_count})을 통과했습니다. "
-                            "실거래는 자동 전환되지 않으며, 운영자의 명시적 승인 검토 후 스케줄로 승격할 수 있습니다."
+                            f"조건 {view.graduation.required_total_count}개를 모두 채웠습니다. "
+                            "저절로 넘어가지는 않습니다. 앱의 모의 경주 화면에서 넘기세요."
                         ),
                         details={
                             "arena_id": arena.arena_id,
@@ -1223,6 +1223,24 @@ class ShadowArenaService:
             newly_graduated_entry_ids=tuple(newly_graduated),
             invalidated_entry_ids=tuple(invalidated_ids),
         )
+
+    async def _load_last_exits(self, entry_id: str) -> dict[Symbol, datetime]:
+        """The daily bar of each symbol's newest virtual sale, for the re-entry cooldown."""
+        rows = await self._store.fetch_all(
+            """
+            SELECT symbol, MAX(filled_at_utc) AS sold_at FROM shadow_fills
+            WHERE entry_id = ? AND side = 'sell' GROUP BY symbol
+            """,
+            (entry_id,),
+        )
+        exits: dict[Symbol, datetime] = {}
+        for row in rows:
+            symbol = Symbol.parse(row["symbol"])
+            sold_on = exchange_trading_date(
+                symbol.exchange, datetime.fromisoformat(row["sold_at"])
+            )
+            exits[symbol] = session_close_utc(symbol.exchange, sold_on)
+        return exits
 
     async def _execute_single_entry_tick(
         self,
@@ -1261,6 +1279,7 @@ class ShadowArenaService:
             fill_timing="same_close",
             order_seq=int(entry_row["order_seq"]),
             current_day=last_day,
+            last_exits=await self._load_last_exits(entry_id),
         )
         bt_broker.advance_bar(latest_bars, now_utc)
 
@@ -1781,7 +1800,7 @@ class ShadowArenaService:
                 )
 
         schedule_id = f"shadow-{entry_id[:16]}"
-        schedule_name = req.schedule_name or f"[Shadow승격] {entry_view.workflow_name}"
+        schedule_name = req.schedule_name or f"{entry_view.workflow_name} (모의 경주에서)"
         saved_sched = await self._store.upsert_schedule(
             schedule_id=schedule_id,
             workflow_id=workflow_id,
@@ -1810,10 +1829,9 @@ class ShadowArenaService:
             AlertEvent(
                 kind="shadow_promoted",
                 severity=AlertSeverity.INFO,
-                title=f"[Shadow Arena] 전략 승격 완료: {entry_view.workflow_name}",
+                title=f"모의 경주에서 운용으로 넘김: {entry_view.workflow_name}",
                 message=(
-                    f"스케줄 {schedule.schedule_id} ({req.target_policy.value})로 승격되었습니다. "
-                    f"현재 거래 모드({effective_mode.value})는 변경되지 않았습니다."
+                    f"{MODE_WORD[effective_mode]} 계좌에서 운용합니다. 매매 모드는 바뀌지 않았습니다."
                 ),
                 details={
                     "arena_id": arena.arena_id,
@@ -1832,8 +1850,7 @@ class ShadowArenaService:
             schedule=schedule,
             trading_mode=effective_mode,
             message=(
-                f"'{entry_view.workflow_name}' 전략이 {req.target_policy.value} 정책으로 승격되었습니다 "
-                f"(거래 모드 {effective_mode.value} 유지)."
+                f"'{entry_view.workflow_name}' 전략을 {MODE_WORD[effective_mode]} 계좌의 운용으로 넘겼습니다."
             ),
         )
 

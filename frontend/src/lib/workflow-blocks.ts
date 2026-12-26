@@ -19,7 +19,7 @@ export type BlockCatalog = ReadonlyMap<string, Block>;
 
 export const localized = (text: LocalizedText, ko: boolean) => (ko ? text.ko : text.en);
 
-const SIGNALS = ["condition_filter", "logic_gate", "position_guard", "ai_signal"];
+const SIGNALS = ["condition_filter", "formula_condition", "logic_gate", "position_guard", "ai_signal"];
 
 function one(port: string, accepts: string[], required = true): NodeInput {
   return { port, accepts, required, many: false };
@@ -49,6 +49,13 @@ const BUILTIN: readonly Block[] = [
       one("left_node_id", ["ohlcv_data", "indicator", "ai_signal"]),
       one("right_node_id", ["ohlcv_data", "indicator", "ai_signal"], false),
     ],
+  },
+  {
+    type: "formula_condition", category: "signal",
+    label: { ko: "수식 조건", en: "Formula condition" },
+    description: { ko: "시가·고가·저가·종가·거래량으로 직접 쓴 수식이 맞으면 신호를 냅니다.", en: "Makes a signal when a formula over prices and volume is true." },
+    keywords: "수식 공식 거래량 직접 formula expression volume custom",
+    inputs: [one("source_node_id", ["ohlcv_data"])],
   },
   {
     type: "logic_gate", category: "signal",
@@ -81,7 +88,7 @@ const BUILTIN: readonly Block[] = [
   {
     type: "order_intent", category: "execution",
     label: { ko: "주문 생성", en: "Order" },
-    description: { ko: "시장가나 지정가 주문을 제안해요. 위험 검사를 거친 뒤 실행돼요.", en: "Proposes a market or limit order, which must pass risk checks." },
+    description: { ko: "살 때의 주문 종류를 정해요. 팔 때는 항상 시장가로 주문해요. 위험 검사를 거친 뒤 실행돼요.", en: "Sets the order type for purchases. Sales always go out as market orders. Every order must pass risk checks." },
     keywords: "매수 매도 시장가 지정가 order buy sell market limit",
     inputs: [one("source_node_id", ["position_sizer", "rebalance_allocator"])],
   },
@@ -90,6 +97,13 @@ const BUILTIN: readonly Block[] = [
     label: { ko: "비중 리밸런싱", en: "Portfolio rebalance" },
     description: { ko: "여러 종목을 정한 비중대로 유지해요. 이 블록 하나로 완성돼요.", en: "Keeps several stocks at target weights. Works on its own." },
     keywords: "리밸런싱 자산배분 비중 포트폴리오 allocation weight",
+    inputs: [],
+  },
+  {
+    type: "universe_rank", category: "rebalance",
+    label: { ko: "종목 순위 투자", en: "Rank a universe" },
+    description: { ko: "여러 종목에 점수를 매겨 상위 몇 개만 보유합니다. 이 블록 하나로 완성됩니다.", en: "Scores several stocks and holds the best few. Works on its own." },
+    keywords: "순위 랭킹 모멘텀 상위 로테이션 팩터 rank rotation factor momentum top",
     inputs: [],
   },
   {
@@ -134,8 +148,16 @@ export function searchBlocks(blocks: readonly Block[], query: string): Block[] {
 /** Block types that can directly read the output of `type`. */
 export function blocksAfter(blocks: readonly Block[], type: string): Block[] {
   // A rebalance emits its own orders. An order block accepts its output but would do nothing.
-  if (type === "rebalance_allocator") return [];
+  if (type === "rebalance_allocator" || type === "universe_rank") return [];
   return blocks.filter(({ inputs }) => inputs.some(({ accepts }) => accepts.includes(type)));
+}
+
+/** Block types that can sit on a line from `source` into `port` of `target`. */
+export function blocksBetween(blocks: readonly Block[], catalog: BlockCatalog, source: string, target: string, port: string): Block[] {
+  const accepted = catalog.get(target)?.inputs.find((input) => input.port === port)?.accepts ?? [];
+  const signal = catalog.get(source)?.category === "signal";
+  // A condition reads a number, so putting it behind a signal would discard the signal's direction.
+  return blocksAfter(blocks, source).filter(({ type }) => accepted.includes(type) && !(signal && type === "condition_filter"));
 }
 
 /** Starting settings for a new block. Connections are added by the editor, never guessed here. */
@@ -147,6 +169,8 @@ export function defaultConfig(type: string): Record<string, unknown> {
       return { indicator: "sma", period: 20 };
     case "condition_filter":
       return { operator: "gt", emit_direction: "bullish", else_direction: "bearish" };
+    case "formula_condition":
+      return { expression: "close > sma(close, 20)", emit_direction: "bullish", else_direction: "bearish" };
     case "logic_gate":
       return { source_node_ids: [], operator: "and", bearish_policy: "any" };
     case "position_guard":
@@ -160,20 +184,40 @@ export function defaultConfig(type: string): Record<string, unknown> {
         backtest_behavior: "pass_through",
       };
     case "position_sizer":
-      return { sizing_mode: "percent_of_equity", equity_fraction: "0.10", exit_on_bearish: true };
+      return { sizing_mode: "percent_of_equity", equity_fraction: "0.10", exit_on_bearish: true, own_shares_only: true };
     case "order_intent":
       return { order_kind: "market", limit_offset_bps: "0" };
     case "rebalance_allocator":
       return {
         target_weights: { "NASDAQ:AAPL": "0.10", "NASDAQ:MSFT": "0.10" },
         drift_threshold: "0.05",
-        order_kind: "limit",
+        order_kind: "market",
+        own_shares_only: true,
+      };
+    case "universe_rank":
+      return {
+        symbols: [], factors: [{ kind: "momentum", lookback: 126, skip_recent: 21, weight: "1" }],
+        top_n: 3, keep_rank: 5, cadence: "monthly", weighting: "equal", require_positive_momentum: true, order_kind: "market",
       };
     case "disclosure_replay":
       return { symbol: { exchange: "KRX", ticker: "005930" }, allocation_weight: "0.10", hold_calendar_days: 90 };
     default:
       return {};
   }
+}
+
+/** The settings each way of sizing needs. The others are removed, because the server rejects a mix-up. */
+export const SIZING_DEFAULTS: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
+  percent_of_equity: { equity_fraction: "0.10" },
+  tranche_of_equity: { tranche_fraction: "0.10", max_equity_fraction: "0.30", min_drop_from_avg_cost_pct: "0.05" },
+  volatility_target: { target_volatility: "0.10", max_equity_fraction: "0.20", volatility_lookback: 60 },
+  fixed_qty: { fixed_quantity: "1" },
+};
+
+/** Every sizing setting for `mode`; undefined removes a setting of another mode. */
+export function sizingChanges(mode: string): Record<string, unknown> {
+  const cleared = Object.fromEntries(Object.values(SIZING_DEFAULTS).flatMap(Object.keys).map((key) => [key, undefined]));
+  return { ...cleared, sizing_mode: mode, ...SIZING_DEFAULTS[mode] };
 }
 
 /** Output fields a condition can compare, by the type of block that produces them. */

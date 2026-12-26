@@ -45,10 +45,6 @@ function formatScaled(dec: ScaledDecimal, decimals: number): string {
   return decimals > 0 ? `${sign}${intWithCommas}.${fracRaw}` : `${sign}${intWithCommas}`;
 }
 
-export function formatMoney(raw: string, currency: Currency): string {
-  return scaledMoney(parseScaled(raw), currency);
-}
-
 function scaledMoney(amount: ScaledDecimal, currency: Currency): string {
   const decimals = currency === "KRW" ? 0 : 2;
   const formatted = formatScaled(amount, decimals);
@@ -127,4 +123,80 @@ export function computePositionMetrics(pos: Position): {
     isPositive: pnlScaled.value > 0n,
     isNegative: pnlScaled.value < 0n,
   };
+}
+
+export function compareDecimal(left: string, right: string): -1 | 0 | 1 {
+  const a = parseScaled(left);
+  const b = parseScaled(right);
+  const scale = Math.max(a.scale, b.scale);
+  const x = a.value * 10n ** BigInt(scale - a.scale);
+  const y = b.value * 10n ** BigInt(scale - b.scale);
+  return x < y ? -1 : x > y ? 1 : 0;
+}
+
+export function multiplyDecimal(left: string, right: string): string {
+  const a = parseScaled(left);
+  const b = parseScaled(right);
+  const scale = a.scale + b.scale;
+  return formatScaled({ value: a.value * b.value, scale }, scale).replaceAll(",", "");
+}
+
+export function subtractDecimal(left: string, right: string): string {
+  const a = parseScaled(left);
+  const b = parseScaled(right);
+  const scale = Math.max(a.scale, b.scale);
+  const value = a.value * 10n ** BigInt(scale - a.scale) - b.value * 10n ** BigInt(scale - b.scale);
+  return formatScaled({ value, scale }, scale).replaceAll(",", "");
+}
+
+export function addDecimal(left: string, right: string): string {
+  return subtractDecimal(left, right.trim().startsWith("-") ? right.trim().slice(1) : `-${right.trim()}`);
+}
+
+/** Moves the decimal point, exactly. `shiftDecimal("7.5", -2)` is `"0.075"`. */
+export function shiftDecimal(raw: string, places: number): string {
+  const { value, scale } = parseScaled(raw);
+  const shifted = scale - places;
+  const decimal = shifted < 0 ? { value: value * 10n ** BigInt(-shifted), scale: 0 } : { value, scale: shifted };
+  return compactDecimal(formatScaled(decimal, decimal.scale).replaceAll(",", ""));
+}
+
+/** `(value - base) / base` as a fraction, or null when the base cannot divide. */
+export function changeFraction(value: string, base: string): string | null {
+  if (decimalSign(base) <= 0) return null;
+  const difference = parseScaled(subtractDecimal(value, base));
+  const divisor = parseScaled(base);
+  const scale = Math.max(difference.scale, divisor.scale);
+  return ratio(
+    difference.value * 10n ** BigInt(scale - difference.scale),
+    divisor.value * 10n ** BigInt(scale - divisor.scale),
+  );
+}
+
+export function signedPercent(fraction: string, decimals = 2): string {
+  const { value, scale } = parseScaled(fraction);
+  const text = formatScaled({ value: value * 100n, scale }, decimals);
+  return `${decimalSign(text) > 0 ? "+" : ""}${text}%`;
+}
+
+/** A price without its currency, for columns whose header or row already names the market. */
+export function formatPrice(raw: string, currency: Currency): string {
+  return formatScaled(parseScaled(raw), currency === "KRW" ? 0 : 2);
+}
+
+export function formatAmount(raw: string, currency: Currency, locale: "ko" | "en" = "ko"): string {
+  const text = formatPrice(raw, currency);
+  if (currency === "KRW") return locale === "ko" ? `${text}원` : `₩${text}`;
+  return text.startsWith("-") ? `-$${text.slice(1)}` : `$${text}`;
+}
+
+export function signedAmount(raw: string, currency: Currency, locale: "ko" | "en" = "ko"): string {
+  const text = formatAmount(raw, currency, locale);
+  return `${decimalSign(formatPrice(raw, currency)) > 0 ? "+" : ""}${text}`;
+}
+
+/** Text color class for a price direction. Red and blue mean nothing else in this app. */
+export function directionClass(raw: string | null | undefined): string {
+  const sign = raw ? decimalSign(raw) : 0;
+  return sign > 0 ? "text-profit" : sign < 0 ? "text-loss" : "text-muted-foreground";
 }

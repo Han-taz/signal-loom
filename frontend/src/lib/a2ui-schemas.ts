@@ -85,26 +85,6 @@ export const ToolCallTraceSchema = z.object({
 });
 export type ToolCallTrace = z.infer<typeof ToolCallTraceSchema>;
 
-export const CopilotTurnResponseSchema = z.object({
-  turn_id: z.string(),
-  thread_id: z.string().nullable().optional(),
-  intent: z.string(),
-  reply_text: z.string(),
-  surfaces: z.array(A2UIEnvelopeSchema).default([]),
-  suggestions: z.array(z.string()).default([]),
-  tool_calls: z.array(ToolCallTraceSchema).default([]),
-  skills_used: z.array(z.string()).default([]),
-  proposal_id: z.string().nullable().optional(),
-  proposal_signature: z.string().nullable().optional(),
-  candidate_graph: WorkflowGraphSchema.nullable().optional(),
-  diff: WorkflowGraphDiffSchema.nullable().optional(),
-  order_draft: OrderDraftPayloadSchema.nullable().optional(),
-  delete_target_id: z.string().nullable().optional(),
-  llm_used: z.boolean().default(false),
-  model_used: z.string().nullable().optional(),
-});
-export type CopilotTurnResponse = z.infer<typeof CopilotTurnResponseSchema>;
-
 export const CopilotActionResponseSchema = z.object({
   ok: z.boolean(),
   action_name: z.string(),
@@ -150,7 +130,6 @@ export const CopilotStoredMessageSchema = z.object({
   proposal_expired: z.boolean().default(false),
   created_at_utc: z.string(),
 });
-export type CopilotStoredMessage = z.infer<typeof CopilotStoredMessageSchema>;
 
 export const CopilotThreadDetailSchema = z.object({
   thread_id: z.string(),
@@ -161,7 +140,6 @@ export const CopilotThreadDetailSchema = z.object({
   updated_at_utc: z.string(),
   messages: z.array(CopilotStoredMessageSchema).default([]),
 });
-export type CopilotThreadDetail = z.infer<typeof CopilotThreadDetailSchema>;
 
 export const CopilotThreadDeleteResponseSchema = z.object({
   deleted: z.boolean(),

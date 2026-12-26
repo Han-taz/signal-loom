@@ -3,18 +3,67 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Literal
+from decimal import Decimal
+from typing import TYPE_CHECKING, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.domain.models import TradingMode
 from app.workflow.models import ExecutionPolicy
 
+if TYPE_CHECKING:
+    from app.db.share_records import ShareStatus
+    from app.scheduler.ownership import OutsideStock
+
 
 def _require_utc(value: datetime) -> datetime:
     if value.tzinfo is None or value.utcoffset() is None:
         raise ValueError("Timestamp must be timezone-aware (UTC recommended).")
     return value.astimezone(UTC)
+
+
+class ShareProtection(BaseModel):
+    """One stock of a strategy: what it bought, and what its stops can sell."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    strategy_id: str
+    symbol: str
+    bought: Decimal
+    guarded: Decimal
+    # `outside_sale`: shares were sold outside the app and may have been these. `account_changed`: the
+    # broker's list does not explain the account yet, and nothing is sold until it does.
+    reason: Literal["outside_sale", "account_changed"] | None
+    updated_at_utc: datetime
+    # Send it back with the owner's word about these shares.
+    state: str
+    # What the strategy paid for a share. Its stops compare with this, not with the account's average.
+    avg_cost: Decimal | None = None
+
+    @classmethod
+    def of(cls, status: ShareStatus) -> Self:
+        return cls.model_validate({
+            "strategy_id": status.strategy_id, "symbol": status.symbol, "bought": status.bought,
+            "guarded": Decimal("0") if status.reason == "account_changed" else status.guarded,
+            "reason": status.reason or None, "updated_at_utc": status.updated_at_utc,
+            "state": status.state, "avg_cost": status.avg_cost,
+        })  # fmt: skip
+
+
+class OutsideTrading(BaseModel):
+    """Orders of the last 30 days on one stock that this app did not send."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    symbol: str
+    orders: int
+    last_order_at_utc: datetime
+
+    @classmethod
+    def of(cls, stock: OutsideStock) -> Self:
+        return cls(
+            symbol=stock.symbol.canonical, orders=stock.orders, last_order_at_utc=stock.last_order_at_utc
+        )
 
 
 class StrategySchedule(BaseModel):
@@ -29,9 +78,20 @@ class StrategySchedule(BaseModel):
     interval_seconds: int = Field(default=300, ge=10, le=86400)
     market_hours_only: bool = True
     execution_policy: ExecutionPolicy = ExecutionPolicy.DRY_RUN
+    # What a run really uses: the stricter of this schedule and its workflow. None when the
+    # workflow is missing, so nothing can run.
+    effective_execution_policy: ExecutionPolicy | None = None
     last_run_at_utc: datetime | None = None
     last_status: str | None = None
     last_error: str | None = None
+    # What the owner should know about the last run although nothing failed, as `code:SYMBOL`.
+    notices: tuple[str, ...] = ()
+    holdings: tuple[ShareProtection, ...] = ()
+    outside_trading: tuple[OutsideTrading, ...] = ()
+    # Stocks of which this strategy sells every share of the account, whoever bought them.
+    whole_positions: tuple[str, ...] = ()
+    # The upgrade limited this strategy to the shares it bought.
+    changed_by_upgrade: bool = False
     created_at_utc: datetime
     updated_at_utc: datetime
 
@@ -58,18 +118,22 @@ class ScheduleCreateRequest(BaseModel):
     interval_seconds: int = Field(default=300, ge=10, le=86400)
     market_hours_only: bool = True
     execution_policy: ExecutionPolicy = ExecutionPolicy.DRY_RUN
+    # The owner read that a stock of this strategy is also traded outside the app.
+    confirm_outside_trading: bool = False
 
 
 class ScheduleToggleRequest(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     enabled: bool
+    confirm_outside_trading: bool = False
 
 
 class ScheduleRunNowRequest(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    force_market_hours: bool = True
+    force_market_hours: bool = False
+    confirm_outside_trading: bool = False
 
 
 ScheduleRunStatus = Literal[
@@ -100,6 +164,7 @@ class StrategyRunSummary(BaseModel):
     orders_rejected: int = Field(ge=0)
     halted_reason: str | None = None
     messages: tuple[str, ...] = ()
+    notices: tuple[str, ...] = ()
 
     @field_validator("as_of_utc")
     @classmethod

@@ -1,0 +1,69 @@
+{
+ "tr_id": "VTTC8434R",
+ "tr_cont": "D",
+ "body": {
+  "ctx_area_fk100": "                                                                                                    ",
+  "ctx_area_nk100": "                                                                                                    ",
+  "output1": [
+   {
+    "pdno": "000660",
+    "prdt_name": "SK하이닉스",
+    "trad_dvsn_name": "현금",
+    "bfdy_buy_qty": "3",
+    "bfdy_sll_qty": "0",
+    "thdt_buyqty": "0",
+    "thdt_sll_qty": "0",
+    "hldg_qty": "3",
+    "ord_psbl_qty": "3",
+    "pchs_avg_pric": "200000.0000",
+    "pchs_amt": "600000",
+    "prpr": "201000",
+    "evlu_amt": "603000",
+    "evlu_pfls_amt": "3000",
+    "evlu_pfls_rt": "0.50",
+    "evlu_erng_rt": "0.50000000",
+    "loan_dt": "",
+    "loan_amt": "0",
+    "stln_slng_chgs": "0",
+    "expd_dt": "",
+    "fltt_rt": "0.50000000",
+    "bfdy_cprs_icdc": "1000",
+    "item_mgna_rt_name": "20%",
+    "grta_rt_name": "",
+    "sbst_pric": "0",
+    "stck_loan_unpr": "0.0000"
+   }
+  ],
+  "output2": [
+   {
+    "dnca_tot_amt": "5000000",
+    "nxdy_excc_amt": "4399920",
+    "prvs_rcdl_excc_amt": "4399920",
+    "cma_evlu_amt": "0",
+    "bfdy_buy_amt": "600000",
+    "thdt_buy_amt": "0",
+    "nxdy_auto_rdpt_amt": "0",
+    "bfdy_sll_amt": "0",
+    "thdt_sll_amt": "0",
+    "d2_auto_rdpt_amt": "0",
+    "bfdy_tlex_amt": "80",
+    "thdt_tlex_amt": "0",
+    "tot_loan_amt": "0",
+    "scts_evlu_amt": "603000",
+    "tot_evlu_amt": "5002920",
+    "nass_amt": "5002920",
+    "fncg_gld_auto_rdpt_yn": "",
+    "pchs_amt_smtl_amt": "600000",
+    "evlu_amt_smtl_amt": "603000",
+    "evlu_pfls_smtl_amt": "3000",
+    "tot_stln_slng_chgs": "0",
+    "bfdy_tot_asst_evlu_amt": "5000000",
+    "asst_icdc_amt": "2920",
+    "asst_icdc_erng_rt": "0.05840000"
+   }
+  ],
+  "rt_cd": "0",
+  "msg_cd": "20310000",
+  "msg1": "모의투자 조회가 완료되었습니다."
+ }
+}

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 from app.db.store import StateStore
 from app.notifications.base import AlertEvent, AlertSeverity, CompositeNotifier, Notifier
@@ -11,10 +12,14 @@ from app.notifications.base import AlertEvent, AlertSeverity, CompositeNotifier,
 logger = logging.getLogger(__name__)
 
 _BACKOFF_SECONDS = (30, 120, 300, 600, 1200)
+_NEVER_GIVE_UP = 2**31
 
 
 class DurableOutboxNotifier:
-    """Wraps a Notifier so failed WARNING/CRITICAL deliveries are persisted and retried."""
+    """Keeps every WARNING and CRITICAL alert for the app and retries those that did not arrive.
+
+    Without a channel nothing arrives, so the stored alert is the only one the owner can see.
+    """
 
     def __init__(
         self,
@@ -45,24 +50,38 @@ class DurableOutboxNotifier:
 
     async def send(self, event: AlertEvent) -> None:
         try:
+            await self._deliver_or_store(event, max_attempts=self._max_attempts)
+        except Exception:
+            logger.exception("Alert kind=%s was neither delivered nor stored", event.kind)
+
+    async def send_or_raise(self, event: AlertEvent) -> None:
+        """Deliver the alert or store it for retries that do not give up.
+
+        Raises when it could do neither, so that the caller keeps the alert.
+        """
+        await self._deliver_or_store(event, max_attempts=_NEVER_GIVE_UP)
+
+    async def _deliver_or_store(self, event: AlertEvent, *, max_attempts: int) -> None:
+        status: Literal["pending", "delivered", "no_channel"] = "delivered"
+        error = ""
+        try:
             await self._deliver_once(event)
         except Exception as exc:
+            status, error = "pending", str(exc)[:500]
             logger.warning(
                 "Alert delivery failed for kind=%s severity=%s; persisting to outbox: %s",
                 event.kind,
                 event.severity.value,
                 exc,
             )
-            if event.severity in (AlertSeverity.WARNING, AlertSeverity.CRITICAL):
-                try:
-                    await self._store.enqueue_alert_outbox(
-                        event,
-                        max_attempts=self._max_attempts,
-                        next_retry_at_utc=datetime.now(UTC) + timedelta(seconds=_BACKOFF_SECONDS[0]),
-                        last_error=str(exc)[:500],
-                    )
-                except Exception:
-                    logger.exception("Failed to persist alert event into SQLite outbox")
+        if event.severity in (AlertSeverity.WARNING, AlertSeverity.CRITICAL):
+            await self._store.enqueue_alert_outbox(
+                event,
+                max_attempts=max_attempts,
+                next_retry_at_utc=datetime.now(UTC) + timedelta(seconds=_BACKOFF_SECONDS[0]),
+                last_error=error,
+                status=status if self.channels else "no_channel",
+            )
 
     async def drain_due(self, now_utc: datetime | None = None, *, limit: int = 20) -> int:
         """Retry due persisted outbox alerts. Returns count successfully delivered."""

@@ -252,11 +252,11 @@ class SleepMorningDigestService:
                 AlertEvent(
                     kind="macro_calendar_stale",
                     severity=AlertSeverity.WARNING,
-                    title="Macro event calendar is stale or empty",
+                    title="경제지표 일정이 오래됨",
                     message=(
-                        "No upcoming builtin FOMC/CPI/NFP events remain in the offline calendar. "
-                        "Sleep Mode time windows and protective SELL exits continue normally, "
-                        "but automatic macro blackouts require a calendar update or custom events."
+                        "앱에 들어 있는 미국 금리 결정, 물가, 고용 발표 일정이 모두 지났습니다. 야간 보호의 "
+                        "시간대와 매도는 그대로 작동합니다. 발표 전후에 매수를 막으려면 앱을 최신 버전으로 "
+                        "바꾸거나 설정의 야간 보호에서 일정을 직접 넣으세요."
                     ),
                     details={
                         "kst_date": kst_date,
@@ -364,11 +364,10 @@ class SleepMorningDigestService:
         return AlertEvent(
             kind="sleep_morning_digest",
             severity=AlertSeverity.INFO,
-            title=f"Sleep Mode Morning Summary ({digest.kst_date} KST)",
+            title=f"밤사이 야간 보호 요약 ({digest.kst_date})",
             message=(
-                f"Overnight Sleep Mode blocked {total_blocked} buy(s), "
-                f"capped {digest.capped_buy_count} buy(s), and allowed "
-                f"{digest.protective_sell_count} protective sell(s)."
+                f"매수 {total_blocked}건을 막고 {digest.capped_buy_count}건의 수량을 줄였습니다. "
+                f"매도 {digest.protective_sell_count}건은 그대로 보냈습니다."
             ),
             details=details,
             occurred_at_utc=digest.generated_at_utc,

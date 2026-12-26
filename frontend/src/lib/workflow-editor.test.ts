@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import { blocksAfter, BUILTIN_BLOCKS, buildBlockCatalog, searchBlocks } from "@/lib/workflow-blocks";
 import {
-  autoLayout,
+  blockedGate,
   canvasEdges,
   connect,
   connectionProblem,
@@ -212,6 +212,25 @@ describe("deleting blocks", () => {
     expect(errors(rewired)).toEqual([]);
   });
 
+  it("refuses a selling condition where it would replace the buying one", () => {
+    const doc = gateDoc({ macd_ok: { emit_direction: "bearish", else_direction: "neutral" }, sizer: { signal_node_id: "rsi_ok" } });
+    const link = { source: "macd_ok", target: "sizer", port: "signal_node_id" };
+    expect(connectionProblem(doc, catalog, link)?.ko).toContain("지금의 사는 조건이 빠져요");
+    expect(connect(doc, catalog, link)).toBe(doc);
+    const buys = updateConfig(doc, "macd_ok", { emit_direction: "bullish" });
+    expect(config(connect(buys, catalog, link), "sizer")).toMatchObject({ signal_node_id: "macd_ok" });
+  });
+
+  it("finds the gate that waits for a buy and a sell on the same day", () => {
+    const found = (operator: string, emit_direction: string) => {
+      const { nodes, ...doc } = gateDoc({ macd_ok: { emit_direction, else_direction: "neutral" }, gate: { source_node_ids: ["rsi_ok", "macd_ok"], operator } });
+      return blockedGate({ ...doc, nodes: nodes.filter(({ id }) => id !== "inner") }, catalog);
+    };
+    expect(found("and", "bearish")).toBe("gate");
+    expect(found("or", "bearish")).toBeNull();
+    expect(found("and", "bullish")).toBeNull();
+  });
+
   it("clears a gate and its reader when every signal goes", () => {
     const next = removeNodes(gateDoc({}), catalog, ["rsi_ok", "macd_ok"]);
     expect(next.nodes.some(({ id }) => id === "gate")).toBe(false);
@@ -263,9 +282,9 @@ describe("adding blocks", () => {
     expect(validateDoc(doc, catalog)).toEqual([]);
   });
 
-  it("uses a limit order for US stocks", () => {
+  it("fills at once for US stocks too", () => {
     const { doc, id } = insertBlock(preset("us-aapl-momentum"), catalog, { type: "order_intent", after: "sizer" });
-    expect(config(doc, id)).toMatchObject({ order_kind: "limit" });
+    expect(config(doc, id)).toMatchObject({ order_kind: "market" });
   });
 
   it("never rewires existing blocks when the palette pick was not tied to a selected block", () => {
@@ -281,17 +300,6 @@ describe("adding blocks", () => {
     expect(lines(copy.doc)).toEqual(expect.arrayContaining([`fast_sma>${copy.id}`, `slow_sma>${copy.id}`]));
     expect(config(copy.doc, "sizer")).toEqual(config(doc, "sizer"));
   });
-});
-
-it("lays blocks out left to right without overlaps and without touching settings", () => {
-  const doc = preset("krx-samsung-ai-hybrid");
-  const piled = { ...doc, nodes: doc.nodes.map((node) => ({ ...node, position: { x: 0, y: 0 } })) };
-  const tidy = autoLayout(piled);
-  const at = new Map(tidy.nodes.map(({ id, position }) => [id, position]));
-  for (const { source, target } of tidy.edges) expect(at.get(source)!.x).toBeLessThan(at.get(target)!.x);
-  expect(new Set([...at.values()].map(({ x, y }) => `${x},${y}`)).size).toBe(at.size);
-  expect(saved(tidy).nodes.map((node) => node.config)).toEqual(saved(doc).nodes.map((node) => node.config));
-  expect(autoLayout(tidy).nodes).toEqual(tidy.nodes);
 });
 
 describe("block catalog", () => {
