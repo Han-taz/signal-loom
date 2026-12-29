@@ -1,6 +1,6 @@
 // @vitest-environment node
 // The proxy runs on the server, where Request and AbortSignal come from Node.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { forwardApiRequest } from "@/lib/api-proxy";
 
@@ -155,6 +155,29 @@ describe("Same-origin API proxy (/api/v1/[...path])", () => {
     });
     expect(res.status).toBe(504);
     expect((await res.json()).code).toBe("backend_timeout");
+  });
+
+  it.each([
+    [["orders", "intents"], 201],
+    [["approvals", "a1", "approve"], 201],
+    [["quotes", "KRX", "005930"], 504],
+  ])("lets %j answer after 60 seconds: %i", async (segments, status) => {
+    vi.useFakeTimers();
+    try {
+      const slowFetch: typeof fetch = (_input, init) =>
+        new Promise<Response>((resolve, reject) => {
+          setTimeout(() => resolve(new Response("{}", { status: 201 })), 60_000);
+          init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+        });
+      const sent = forwardApiRequest(new Request("https://macmini.example/api/v1/x"), segments, {
+        backendBaseUrl: "http://backend:8000",
+        fetchImpl: slowFetch,
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect((await sent).status).toBe(status);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("cancels a chat turn upstream when the browser stops it, but lets an order finish", async () => {
