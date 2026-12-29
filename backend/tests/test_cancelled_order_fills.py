@@ -156,6 +156,8 @@ async def test_reconciliation_settles_an_unknown_final_fill(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, problem: str
 ) -> None:
     monkeypatch.setattr("app.engine.execution._FINAL_FILL_SECONDS", 0.05, raising=False)
+    # During a session cancelled orders stay in the check, so the last count depends on the clock.
+    monkeypatch.setattr("app.engine.execution.is_regular_market_open", lambda *_: False)
     async with open_order(tmp_path / "c.db", filled=2) as desk:
         broker = desk.broker
         if problem == "error":
