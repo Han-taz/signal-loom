@@ -43,4 +43,4 @@ Review checks for `backend/app/workflow/`, `backend/app/api/`, and WebSocket ser
 - **Defect prevented:** A user cannot stop a stalled chat answer, or stops it on screen while the server keeps calling the model.
 - **Review check:**
   - Chat turn routes run through `_run_turn_while_connected`, which cancels the turn on client disconnect.
-  - The frontend proxy forwards a browser abort only for `copilot/turn` and `copilot/stream`. Orders and other writes finish so their outcome is recorded. `orders` and `approvals` get 90 seconds instead of 30, because simultaneous orders wait for each other.
+  - The frontend proxy forwards a browser abort only for `copilot/turn` and `copilot/stream`. Orders and other writes finish so their outcome is recorded. `orders`, `approvals` and `schedules` (run now) get 90 seconds instead of 30, because simultaneous orders wait for each other.

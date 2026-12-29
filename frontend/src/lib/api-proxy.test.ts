@@ -160,6 +160,7 @@ describe("Same-origin API proxy (/api/v1/[...path])", () => {
   it.each([
     [["orders", "intents"], 201],
     [["approvals", "a1", "approve"], 201],
+    [["schedules", "s1", "run-now"], 201],
     [["quotes", "KRX", "005930"], 504],
   ])("lets %j answer after 60 seconds: %i", async (segments, status) => {
     vi.useFakeTimers();

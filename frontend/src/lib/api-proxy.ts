@@ -5,7 +5,7 @@ const EXTENDED_PROXY_TIMEOUT_MS = 90_000;
 const EXTENDED_TIMEOUT_PREFIXES = new Set([
   "copilot", "agent", "ai", "gurus", "radar", "smart-money", "shadow",
   // The backend sends orders one after another, about ten seconds each on a paper account.
-  "orders", "approvals",
+  "orders", "approvals", "schedules",
 ]);
 
 export interface ProxyOptions {
